@@ -25,7 +25,7 @@ mod captcha;
 #[path = "login_guard/tests.rs"]
 mod tests;
 
-const AAD: &str = "platform/login-guard/v1";
+pub(crate) const AAD: &str = "platform/login-guard/v1";
 const WINDOW: i64 = 15 * 60 * 1000;
 const THRESHOLD: i64 = 5;
 const CAPACITY: u64 = 20_000;

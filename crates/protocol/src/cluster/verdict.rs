@@ -28,12 +28,77 @@ pub enum Condition {
     TestRestore,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Switching {
     #[default]
     Unavailable,
     Manual,
     VerifiedAutomatic,
+}
+
+pub const AUTOMATIC_SWITCH: bool = false;
+
+impl Switching {
+    pub fn from_protection(protected: bool, reachable: bool, current_copy: Option<bool>) -> Self {
+        if !protected || !reachable || current_copy != Some(true) {
+            Self::Unavailable
+        } else if AUTOMATIC_SWITCH {
+            Self::VerifiedAutomatic
+        } else {
+            Self::Manual
+        }
+    }
+}
+
+/// Safe to include in member reports and the platform overview.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct UpgradeSummary {
+    pub version: String,
+    pub phase: String,
+    pub outcome: Option<String>,
+    pub lossless_return: bool,
+    pub writes_allowed: bool,
+    pub failed: bool,
+    pub generation: u64,
+    pub next_command: Option<String>,
+}
+
+pub const CERTIFICATE_WARNING_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
+
+#[derive(Deserialize)]
+pub struct ElectionReading {
+    reachable: bool,
+    record: ElectionRecord,
+}
+
+#[derive(Deserialize)]
+struct ElectionRecord {
+    epoch: u64,
+    phase: serde_json::Value,
+    protected: bool,
+    primary: Option<ElectionPrimary>,
+    maintenance: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct ElectionPrimary {
+    member_id: u64,
+}
+
+impl ElectionReading {
+    pub fn confirms(&self, epoch: u64, primary: &str) -> bool {
+        self.reachable
+            && self.record.epoch == epoch
+            && self.record.protected
+            && self.record.phase == "active"
+            && self.record.maintenance.is_none()
+            && self
+                .record
+                .primary
+                .as_ref()
+                .is_some_and(|copy| Some(copy.member_id) == primary.parse().ok())
+    }
 }
 
 #[derive(Default)]
@@ -44,6 +109,7 @@ pub struct Facts {
     pub links_ready: Option<bool>,
     pub entry_redundant: Option<bool>,
     pub switching: Switching,
+    pub suspended: bool,
     pub backup_current: bool,
     pub backup_off_machine: bool,
     pub test_restore_current: bool,
@@ -104,13 +170,16 @@ pub fn evaluate(facts: &Facts) -> Verdict {
         (Links, facts.links_ready),
         (Entry, facts.entry_redundant),
     ];
-    let level = if facts.database_copies_current == Some(false)
+    let level = if facts.suspended {
+        Level::Grey
+    } else if facts.database_copies_current == Some(false)
         || facts.files_without_copies.is_some_and(|count| count > 0)
     {
         Level::Red
     } else if protection.iter().any(|(_, result)| result.is_none()) {
         Level::Grey
-    } else if facts.switching == Switching::VerifiedAutomatic
+    } else if AUTOMATIC_SWITCH
+        && facts.switching == Switching::VerifiedAutomatic
         && protection.iter().all(|(_, result)| *result == Some(true))
     {
         Level::Green
@@ -123,8 +192,16 @@ pub fn evaluate(facts: &Facts) -> Verdict {
         .collect();
     conditions.extend(
         [
-            (Switch, facts.switching != Switching::Unavailable),
-            (AutomaticSwitch, facts.switching != Switching::Manual),
+            (
+                Switch,
+                !facts.suspended && facts.switching != Switching::Unavailable,
+            ),
+            (
+                AutomaticSwitch,
+                !facts.suspended
+                    && AUTOMATIC_SWITCH
+                    && facts.switching == Switching::VerifiedAutomatic,
+            ),
             (Backup, facts.backup_current),
             (BackupPlace, facts.backup_off_machine),
             (TestRestore, facts.test_restore_current),
@@ -152,7 +229,8 @@ mod tests {
                                 Switching::Manual,
                                 Switching::VerifiedAutomatic,
                             ] {
-                                for backup in 0..8 {
+                                for flags in 0..16 {
+                                    let suspended = flags & 8 != 0;
                                     let verdict = evaluate(&Facts {
                                         all_members_online: members,
                                         database_copies_current: db,
@@ -160,12 +238,14 @@ mod tests {
                                         links_ready: links,
                                         entry_redundant: entry,
                                         switching,
-                                        backup_current: backup & 1 != 0,
-                                        backup_off_machine: backup & 2 != 0,
-                                        test_restore_current: backup & 4 != 0,
+                                        suspended,
+                                        backup_current: flags & 1 != 0,
+                                        backup_off_machine: flags & 2 != 0,
+                                        test_restore_current: flags & 4 != 0,
                                     });
                                     let known = [members, db, files.map(|n| n == 0), links, entry];
                                     let expected = match (db, files, known, switching) {
+                                        _ if suspended => Level::Grey,
                                         (Some(false), _, _, _) | (_, Some(1..), _, _) => Level::Red,
                                         (_, _, items, _) if items.contains(&None) => Level::Grey,
                                         (
@@ -179,7 +259,7 @@ mod tests {
                                                 Some(true),
                                             ],
                                             Switching::VerifiedAutomatic,
-                                        ) => Level::Green,
+                                        ) if AUTOMATIC_SWITCH => Level::Green,
                                         _ => Level::Amber,
                                     };
                                     assert_eq!(verdict.level, expected);
@@ -197,11 +277,13 @@ mod tests {
                                     ];
                                     let met =
                                         known.into_iter().map(|fact| fact == Some(true)).chain([
-                                            switching != Switching::Unavailable,
-                                            switching != Switching::Manual,
-                                            backup & 1 != 0,
-                                            backup & 2 != 0,
-                                            backup & 4 != 0,
+                                            !suspended && switching != Switching::Unavailable,
+                                            !suspended
+                                                && AUTOMATIC_SWITCH
+                                                && switching == Switching::VerifiedAutomatic,
+                                            flags & 1 != 0,
+                                            flags & 2 != 0,
+                                            flags & 4 != 0,
                                         ]);
                                     assert_eq!(
                                         verdict.conditions,
@@ -216,6 +298,64 @@ mod tests {
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn switching_needs_protection_reachable_primary_and_measured_current_copy() {
+        for protected in [false, true] {
+            for reachable in [false, true] {
+                for copy in [None, Some(false), Some(true)] {
+                    let expected = if protected && reachable && copy == Some(true) {
+                        if AUTOMATIC_SWITCH {
+                            Switching::VerifiedAutomatic
+                        } else {
+                            Switching::Manual
+                        }
+                    } else {
+                        Switching::Unavailable
+                    };
+                    assert_eq!(
+                        Switching::from_protection(protected, reachable, copy),
+                        expected
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn election_confirmation_is_bound_to_active_primary_epoch_and_maintenance() {
+        for epoch in [4, 5] {
+            for primary in [8, 9] {
+                for phase in ["active", "disabled", "empty"] {
+                    for flags in 0..8 {
+                        let reachable = flags & 1 != 0;
+                        let protected = flags & 2 != 0;
+                        let maintenance = flags & 4 != 0;
+                        let reading: ElectionReading = serde_json::from_value(serde_json::json!({
+                            "reachable": reachable,
+                            "record": {
+                                "epoch": epoch,
+                                "phase": phase,
+                                "protected": protected,
+                                "primary": {"member_id": primary},
+                                "maintenance": maintenance.then(|| serde_json::json!({})),
+                            },
+                        }))
+                        .unwrap();
+                        assert_eq!(
+                            reading.confirms(5, "9"),
+                            reachable
+                                && protected
+                                && !maintenance
+                                && epoch == 5
+                                && primary == 9
+                                && phase == "active"
+                        );
                     }
                 }
             }

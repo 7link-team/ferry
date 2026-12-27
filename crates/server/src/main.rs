@@ -12,6 +12,7 @@ mod backup;
 mod blueprint;
 mod client_updates;
 mod cluster;
+mod cluster_maintenance;
 mod collaboration;
 mod content_assets;
 mod credentials;
@@ -86,6 +87,13 @@ struct Config {
     /// Member id assigned by the cluster to this server.
     #[arg(long, env = "FERRY_CLUSTER_MEMBER")]
     cluster_member: Option<String>,
+    #[arg(
+        long,
+        env = "FERRY_CLUSTER_MANAGED",
+        default_value_t = false,
+        hide = true
+    )]
+    cluster_managed: bool,
     /// PEM bundle of additional NATS root certificates. Requires TLS.
     #[arg(long, env = "FERRY_NATS_CA_FILE")]
     nats_ca_file: Option<PathBuf>,
@@ -174,10 +182,7 @@ impl Config {
                     .is_some_and(|id| !id.is_empty()),
                 "FERRY_CLUSTER_LINK requires FERRY_CLUSTER_MEMBER"
             );
-            anyhow::ensure!(
-                master_key,
-                "cluster mode requires a shared FERRY_MASTER_KEY"
-            );
+            anyhow::ensure!(master_key, "cluster mode requires a shared Vault key");
         }
         Ok(())
     }
@@ -209,6 +214,8 @@ enum AdminCommand {
         target: String,
         #[arg(long)]
         control: PathBuf,
+        #[arg(long, hide = true)]
+        id: Option<String>,
         #[arg(long)]
         s3_credentials: Option<PathBuf>,
     },
@@ -229,17 +236,48 @@ enum AdminCommand {
     Restore {
         #[arg(long)]
         source: String,
-        #[arg(long)]
-        identity_file: PathBuf,
+        #[arg(long, required_unless_present = "preserve_cluster")]
+        identity_file: Option<PathBuf>,
+        #[arg(long, conflicts_with = "identity_file", hide = true)]
+        preserve_cluster: bool,
         #[arg(long)]
         node_id: i64,
         #[arg(long)]
         s3_credentials: Option<PathBuf>,
     },
+    #[command(hide = true)]
+    BackupRecord {
+        #[arg(long)]
+        target: String,
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        record: PathBuf,
+        #[arg(long)]
+        s3_credentials: Option<PathBuf>,
+    },
+    #[command(hide = true)]
+    RecoverCopy {
+        #[arg(long)]
+        identity_file: PathBuf,
+        #[arg(long)]
+        node_id: i64,
+        #[arg(long)]
+        old_cluster: String,
+    },
     /// 重置账号密码：新密码从标准输入读取一行，并使该账号所有会话失效。
     ResetPassword { email: String },
     /// 重置管理员的密码和二次验证，并退出全部会话。
-    RecoverAdministrator { email: String },
+    RecoverAdministrator {
+        email: String,
+        #[arg(long, hide = true)]
+        machine_name: Option<String>,
+    },
+    #[command(hide = true)]
+    RotateClusterSecrets {
+        #[arg(long)]
+        input: PathBuf,
+    },
     /// 只升级数据库然后退出，供集群在启动副本前执行。
     Migrate {
         /// 仅 MySQL：接管由指定进程留下的未完成升级。
@@ -249,6 +287,8 @@ enum AdminCommand {
         #[arg(long, requires = "take_over")]
         confirm_stopped: bool,
     },
+    #[command(hide = true)]
+    CheckSchema,
     /// 增加集群 NATS 存储桶的副本数（只升不降），完成后再改各副本的 FERRY_NATS_REPLICAS。
     NatsReplicas {
         /// 目标副本数：1、3 或 5。
@@ -286,6 +326,8 @@ async fn main() -> anyhow::Result<()> {
             AdminCommand::Backup { .. }
                 | AdminCommand::VerifyBackup { .. }
                 | AdminCommand::Restore { .. }
+                | AdminCommand::BackupRecord { .. }
+                | AdminCommand::RecoverCopy { .. }
         ))
     ) && let Some(Command::Admin(command)) = cfg.command.take()
     {
@@ -301,9 +343,9 @@ async fn main() -> anyhow::Result<()> {
     if let Some(Command::Admin(command)) = cfg.command.take() {
         return admin(&cfg, command).await;
     }
-    cfg.validate_cluster_options(
-        std::env::var("FERRY_MASTER_KEY").is_ok_and(|key| !key.is_empty()),
-    )?;
+    let keys = vault::KeySources::read()?;
+    let shared_key = keys.current().is_some();
+    cfg.validate_cluster_options(shared_key)?;
     anyhow::ensure!(
         !artifact_store::cluster_selected() || cfg.cluster_link.is_some(),
         "cluster file storage requires Direct"
@@ -318,6 +360,7 @@ async fn main() -> anyhow::Result<()> {
         cfg.cluster_member
             .as_deref()
             .is_some_and(|id| !id.is_empty()),
+        keys.current(),
     )?;
     let lock = std::fs::OpenOptions::new()
         .create(true)
@@ -329,8 +372,20 @@ async fn main() -> anyhow::Result<()> {
         .map_err(|_| anyhow::anyhow!("该数据目录已有服务运行，不能重复启动。"))?;
 
     let instance_id = instance_id(&cfg.data_dir)?;
+    let maintenance_fence = cluster_maintenance::Fence::managed(cfg.cluster_managed);
+    if maintenance_fence.closed() {
+        if let Ok(url) = std::env::var("FERRY_CLUSTER_MAINTENANCE_DATABASE_URL") {
+            cfg.database_url = Some(url);
+        }
+        let db = connect(&cfg).await?;
+        let _database_in_use = schema::start(&db, cfg.cluster_managed).await?;
+        let _vault = vault::Vault::open(&cfg.data_dir, cfg.server_mode)?;
+        let listener = tokio::net::TcpListener::bind(cfg.bind).await?;
+        return cluster_maintenance::serve(db, listener, cfg.cluster_member.as_deref()).await;
+    }
     let mut db = connect(&cfg).await?;
-    let _database_in_use = schema::migrate(&db, None).await?;
+    let _database_in_use = schema::start(&db, cfg.cluster_managed).await?;
+    maintenance_fence.bound_drain();
     let restore_mark = if cfg.cluster_link.is_some() || cfg.restore_isolated {
         restore::state(&db).await?
     } else {
@@ -359,10 +414,14 @@ async fn main() -> anyhow::Result<()> {
                 || cfg.cluster_link.is_some(),
         )?;
     }
-    let vault = vault::Vault::open(&cfg.data_dir, cfg.server_mode)?;
+    let vault = vault::Vault::open_with(&cfg.data_dir, cfg.server_mode, keys)?;
     let listener = tokio::net::TcpListener::bind(cfg.bind).await?;
+    let database_route = cfg
+        .cluster_link
+        .as_deref()
+        .map(cluster::database_route::DatabaseRoute::new);
     let worker = Arc::new(
-        worker::Worker::allocate(&db, &instance_id)
+        worker::Worker::allocate_on_route(&db, &instance_id, database_route.as_deref())
             .await
             .map_err(|error| anyhow::anyhow!("无法分配安全的 worker id，拒绝启动: {error}"))?,
     );
@@ -424,7 +483,8 @@ async fn main() -> anyhow::Result<()> {
                 .cluster_member
                 .as_deref()
                 .expect("validated cluster member");
-            match cluster::direct::start(db.clone(), directory, member).await {
+            let route = database_route.clone().expect("configured cluster link");
+            match cluster::direct::start(db.clone(), directory, member, route).await {
                 Ok(cluster) => Some(cluster),
                 Err(error) => {
                     let _ = heartbeat_stop.send(true);
@@ -439,10 +499,7 @@ async fn main() -> anyhow::Result<()> {
                 cfg.database_url.is_some(),
                 "cluster mode requires a shared database URL"
             );
-            anyhow::ensure!(
-                std::env::var("FERRY_MASTER_KEY").is_ok_and(|key| !key.is_empty()),
-                "cluster mode requires a shared FERRY_MASTER_KEY"
-            );
+            anyhow::ensure!(shared_key, "cluster mode requires a shared Vault key");
             Some(
                 cluster::Cluster::connect_with_options(
                     url,
@@ -464,6 +521,7 @@ async fn main() -> anyhow::Result<()> {
                         members::require_file_activation(
                             &db,
                             cfg.cluster_member.as_deref().unwrap(),
+                            database_route.as_deref(),
                         )
                         .await
                         .map_err(|error| anyhow::anyhow!("{}", error.1))?;
@@ -535,7 +593,7 @@ async fn main() -> anyhow::Result<()> {
     if cfg.standby {
         // Before anything below, which takes what is unfinished in the
         // database for this server's own.
-        lifecycle::stand_by(&s, &worker, listener).await?;
+        lifecycle::stand_by(&s, &worker, listener, &maintenance_fence).await?;
         let _ = metrics_stop.send(true);
         metrics_task.await?;
         s.monitor.stop();
@@ -848,9 +906,16 @@ async fn main() -> anyhow::Result<()> {
             if s.cluster.as_ref().is_some_and(|cluster| cluster.direct_lost()) {
                 return cluster::unavailable().into_response();
             }
+            if !req.method().is_safe()
+                && s.cluster.as_ref().and_then(|cluster| cluster.database_route())
+                    .is_some()
+            {
+                return error::protected_mutation(next.run(req)).await;
+            }
             next.run(req).await
         }))
         .layer(middleware::from_fn_with_state(s.clone(), lifecycle::probes))
+        .layer(middleware::from_fn_with_state(maintenance_fence.clone(), cluster_maintenance::gate))
         .layer(middleware::from_fn(i18n::middleware))
         .layer(middleware::from_fn_with_state(s.clone(),platform_monitor::middleware))
         .layer(TraceLayer::new_for_http().make_span_with(|request: &Request| tracing::debug_span!("http", method=%request.method(), path=%if notification_path(request.uri().path()) { std::borrow::Cow::Borrowed("notification") } else { holes::redact(request.uri().path()) })))
@@ -875,6 +940,7 @@ async fn main() -> anyhow::Result<()> {
     let mut interrupt = false;
     let mut requested = false;
     tokio::select! {
+        _ = maintenance_fence.wait() => {}
         result = &mut http_task => early_result = Some(result),
         _ = cluster_ends.wait_for(|ended| *ended) => interrupt = true,
         _ = shutdown() => {
@@ -886,10 +952,15 @@ async fn main() -> anyhow::Result<()> {
             requested = true;
         }
     }
+    let maintaining = maintenance_fence.closed();
     // Take no new work and tell the load balancer and the other nodes so.
     s.scheduler.stop_claiming();
     worker.report();
+    if maintaining {
+        let _ = cluster_stop.send(true);
+    }
     if requested
+        && !maintaining
         && cfg.drain_seconds > 0
         && !s
             .cluster
@@ -987,7 +1058,7 @@ async fn main() -> anyhow::Result<()> {
             }
         },
     };
-    let cluster_lost = *cluster_ends.borrow();
+    let cluster_lost = *cluster_ends.borrow() && !maintaining;
     let _ = cluster_stop.send(true);
     if let Some(task) = wake_task {
         let _ = task.await;
@@ -1045,11 +1116,12 @@ async fn connect(cfg: &Config) -> anyhow::Result<sea_orm::DatabaseConnection> {
 /// Operator commands share the database and master key with the server but
 /// start no HTTP listener or background work, so they run beside it.
 async fn admin(cfg: &Config, command: AdminCommand) -> anyhow::Result<()> {
-    let (email, recover) = match command {
+    let account_or_rotation = match command {
         AdminCommand::Backup {
             target,
             control,
             s3_credentials,
+            id,
         } => {
             let vault = backup::vault(&cfg.data_dir)?;
             let db = connect(cfg).await?;
@@ -1060,6 +1132,7 @@ async fn admin(cfg: &Config, command: AdminCommand) -> anyhow::Result<()> {
                 &target,
                 s3_credentials.as_deref(),
                 &control,
+                id,
             )
             .await?;
             println!("{}", manifest.report());
@@ -1098,29 +1171,77 @@ async fn admin(cfg: &Config, command: AdminCommand) -> anyhow::Result<()> {
             identity_file,
             node_id,
             s3_credentials,
+            preserve_cluster,
+        } => {
+            let vault = backup::vault(&cfg.data_dir)?;
+            let db = connect(cfg).await?;
+            let manifest = if preserve_cluster {
+                backup::restore_upgrade(
+                    &db,
+                    &cfg.data_dir,
+                    &source,
+                    s3_credentials.as_deref(),
+                    node_id,
+                    &vault,
+                )
+                .await?
+            } else {
+                let identity_file = identity_file.context("missing restore identity")?;
+                let identity = serde_json::from_slice(&std::fs::read(identity_file)?)?;
+                backup::restore(
+                    &db,
+                    &cfg.data_dir,
+                    &source,
+                    s3_credentials.as_deref(),
+                    &identity,
+                    node_id,
+                    &vault,
+                )
+                .await?
+            };
+            println!("{}", manifest.report());
+            return Ok(());
+        }
+        AdminCommand::BackupRecord {
+            target,
+            id,
+            record,
+            s3_credentials,
+        } => {
+            return backup::publish_upgrade_record(
+                &target,
+                s3_credentials.as_deref(),
+                &id,
+                &record,
+            )
+            .await;
+        }
+        AdminCommand::ResetPassword { email } => (email, false),
+        AdminCommand::RecoverCopy {
+            identity_file,
+            node_id,
+            old_cluster,
         } => {
             let identity = serde_json::from_slice(&std::fs::read(&identity_file)?)?;
             let vault = backup::vault(&cfg.data_dir)?;
             let db = connect(cfg).await?;
-            let manifest = backup::restore(
-                &db,
-                &cfg.data_dir,
-                &source,
-                s3_credentials.as_deref(),
-                &identity,
-                node_id,
-                &vault,
-            )
-            .await?;
-            println!("{}", manifest.report());
+            let missing =
+                backup::recover_copy(&db, &cfg.data_dir, &identity, node_id, &old_cluster, &vault)
+                    .await?;
+            println!("{}", serde_json::to_string(&missing)?);
             return Ok(());
         }
-        AdminCommand::ResetPassword { email } => (email, false),
-        AdminCommand::RecoverAdministrator { email } => (email, true),
+        command @ AdminCommand::ResetPassword { .. } => command,
+        command @ (AdminCommand::RecoverAdministrator { .. }
+        | AdminCommand::RotateClusterSecrets { .. }) => {
+            accounts::admin_cli::require_local_root()?;
+            command
+        }
         AdminCommand::Migrate {
             take_over,
             confirm_stopped,
         } => {
+            vault::KeySources::read()?;
             let db = connect(cfg).await?;
             let request = take_over.map(|owner| schema::TakeOver {
                 owner,
@@ -1128,6 +1249,12 @@ async fn admin(cfg: &Config, command: AdminCommand) -> anyhow::Result<()> {
             });
             schema::migrate(&db, request).await?;
             println!("数据库已是当前版本。");
+            db.close().await?;
+            return Ok(());
+        }
+        AdminCommand::CheckSchema => {
+            let db = connect(cfg).await?;
+            println!("{}", schema::report(&db).await?);
             db.close().await?;
             return Ok(());
         }
@@ -1156,15 +1283,28 @@ async fn admin(cfg: &Config, command: AdminCommand) -> anyhow::Result<()> {
         }
     };
     let mut password = String::new();
-    std::io::stdin().read_line(&mut password)?;
-    let password = password.trim_end_matches(['\r', '\n']).to_owned();
+    if !matches!(
+        &account_or_rotation,
+        AdminCommand::RotateClusterSecrets { .. }
+    ) {
+        std::io::stdin().read_line(&mut password)?;
+    }
+    let password = password.trim_end_matches(['\r', '\n']);
+    let vault = vault::Vault::open(&cfg.data_dir, cfg.server_mode)?;
     let db = connect(cfg).await?;
     let _database_in_use = schema::hold(&db).await?;
     let instance_id = instance_id(&cfg.data_dir)?;
     // Its own worker slot: the running server keeps issuing ids meanwhile.
-    let worker =
-        worker::Worker::allocate(&db, &format!("{instance_id}:admin:{}", std::process::id()))
-            .await?;
+    let database_route = cfg
+        .cluster_link
+        .as_deref()
+        .map(cluster::database_route::DatabaseRoute::new);
+    let worker = worker::Worker::allocate_on_route(
+        &db,
+        &format!("{instance_id}:admin:{}", std::process::id()),
+        database_route.as_deref(),
+    )
+    .await?;
     // Registered first, checked second, like a server.
     if let Err(error) = schema::verify(&db).await {
         worker.release(&db).await?;
@@ -1188,20 +1328,51 @@ async fn admin(cfg: &Config, command: AdminCommand) -> anyhow::Result<()> {
         server_mode: cfg.server_mode,
         secure_cookie: cfg.secure_cookie,
         bind: cfg.bind,
-        vault: vault::Vault::open(&cfg.data_dir, cfg.server_mode)?,
+        vault,
         ids: worker.generator.clone(),
     });
+    if let AdminCommand::RotateClusterSecrets { input } = &account_or_rotation {
+        let result = async {
+            let rotation = serde_json::from_slice(&std::fs::read(input)?)?;
+            members::rotation::apply(&s, rotation).await
+        }
+        .await;
+        worker.release(&db).await?;
+        println!("{}", result?);
+        return Ok(());
+    }
+    let recovering = matches!(
+        &account_or_rotation,
+        AdminCommand::RecoverAdministrator { .. }
+    );
     let outcome = accounts::sessions::RESET
         .scope((s.clone(), true), async {
-            if recover {
-                accounts::admin_cli::recover_administrator(&s, &email, &password).await
-            } else {
-                accounts::admin_cli::reset_password(&s, &email, &password).await
+            match account_or_rotation {
+                AdminCommand::RecoverAdministrator {
+                    email,
+                    machine_name,
+                } => {
+                    let machine_name = machine_name.unwrap_or_else(worker::hostname);
+                    accounts::admin_cli::recover_administrator(&s, &email, password, &machine_name)
+                        .await
+                }
+                AdminCommand::ResetPassword { email } => {
+                    accounts::admin_cli::reset_password(&s, &email, password).await
+                }
+                _ => unreachable!(),
             }
         })
         .await;
     worker.release(&db).await?;
     match outcome.map_err(|error| anyhow::anyhow!("{}", error.1))? {
+        accounts::admin_cli::Outcome::Reset if recovering => {
+            println!("{}", i18n::message("runner.recoverAdminDone"));
+            Ok(())
+        }
+        accounts::admin_cli::Outcome::NoSuchUser if recovering => {
+            eprintln!("{}", i18n::message("runner.recoverAdminMissing"));
+            std::process::exit(2);
+        }
         accounts::admin_cli::Outcome::Reset => {
             println!("密码已重置，该账号的所有登录会话已失效。");
             Ok(())

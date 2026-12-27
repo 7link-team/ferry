@@ -1,8 +1,8 @@
-use super::{ONLINE_MS, active, machine_report};
+use super::{ONLINE_MS, active, domain, health, machine_report, primary_member};
 use crate::{
     accounts::auth::Account,
     db,
-    entities::{deployment_target_states, deployments, nodes},
+    entities::{cluster_nodes as nodes, deployment_target_states, deployments},
     error::{ApiError, Json, Result, internal_fault},
     state::AppState,
 };
@@ -14,7 +14,9 @@ use axum::{
 };
 use ferry_protocol::cluster::{
     members::Place,
-    verdict::{Facts, current_database_copy, evaluate},
+    verdict::{
+        CERTIFICATE_WARNING_MS, ElectionReading, Facts, Switching, current_database_copy, evaluate,
+    },
 };
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use serde_json::{Value, json};
@@ -79,13 +81,70 @@ async fn overview(State(s): State<AppState>, _: SystemAdmin) -> Result<Json<Valu
     let now = db::now();
     let nodes = active(&s.db).await?;
     let reports: Vec<_> = nodes.iter().map(machine_report).collect();
-    let primary = nodes.iter().position(|node| node.role == "database");
-    let replicas = primary
+    let route = s
+        .cluster
+        .as_ref()
+        .and_then(|cluster| cluster.database_route());
+    let decision = route.and_then(|route| route.snapshot());
+    let protected = decision.as_ref().is_some_and(|decision| decision.protected);
+    let leased = decision
+        .as_ref()
+        .is_some_and(|decision| decision.protected || decision.requires_lease);
+    let placement = super::replacement::placement(&s.db).await?;
+    let roles = super::ownership::database_roles(decision.as_ref(), &placement, &nodes);
+    let maintenance = decision
+        .as_ref()
+        .is_some_and(|decision| decision.maintenance);
+    let isolated = crate::restore::state(&s.db)
+        .await
+        .map_err(internal_fault)?
+        .is_some_and(|(_, released)| !released);
+    let primary = primary_member(decision.as_ref(), &nodes)
+        .and_then(|id| nodes.iter().position(|node| node.id == id));
+    let active_report = primary
         .filter(|&index| fresh(&nodes[index], now))
-        .and_then(|index| reports[index].replicas.as_deref());
-    let backup = primary
-        .filter(|&index| fresh(&nodes[index], now))
-        .and_then(|index| reports[index].backup.as_ref());
+        .map(|index| &reports[index]);
+    let stale = leased
+        && !decision
+            .as_ref()
+            .zip(active_report)
+            .is_some_and(|(decision, report)| {
+                decision.generation.is_some()
+                    && primary.is_some_and(|index| {
+                        decision.primary.as_deref() == Some(nodes[index].id.to_string().as_str())
+                    })
+                    && report.replica_epoch == Some(decision.epoch)
+            });
+    let replicas = active_report
+        .filter(|_| !stale && !maintenance && !isolated)
+        .and_then(|report| report.replicas.as_deref());
+    let backup = active_report.and_then(|report| report.backup.as_ref());
+    let election = active_report.and_then(|report| report.failover.as_ref());
+    let reachable = decision.as_ref().is_some_and(|decision| {
+        decision.primary.as_ref().is_some_and(|primary| {
+            election
+                .and_then(|report| serde_json::from_value::<ElectionReading>(report.clone()).ok())
+                .is_some_and(|reading| reading.confirms(decision.epoch, primary))
+        })
+    });
+    let health = health::all(&s.db).await?;
+    let certificate = domain::overview_status(&s).await.ok();
+    let certificate_warning = certificate.as_ref().is_some_and(|status| {
+        status.error.is_some()
+            || status
+                .valid_until
+                .is_some_and(|until| until.saturating_sub(now) <= CERTIFICATE_WARNING_MS)
+    });
+    let upgrade = active_report
+        .and_then(|report| report.upgrade.as_ref())
+        .or_else(|| {
+            nodes
+                .iter()
+                .zip(&reports)
+                .filter(|(node, _)| fresh(node, now))
+                .filter_map(|(_, report)| report.upgrade.as_ref())
+                .max_by_key(|upgrade| upgrade.generation)
+        });
     let files = match s
         .cluster
         .as_ref()
@@ -112,15 +171,22 @@ async fn overview(State(s): State<AppState>, _: SystemAdmin) -> Result<Json<Valu
             })
     });
     let current_replicas = replicas.and_then(|copies| {
-        current_database_copy(copies.iter(), |id| {
-            nodes
-                .iter()
-                .any(|node| node.id.to_string() == id && fresh(node, now))
-        })
+        current_database_copy(
+            copies.iter().filter(|copy| {
+                copy.member
+                    .parse()
+                    .is_ok_and(|id| roles.role(id) == Some("copy"))
+            }),
+            |id| {
+                nodes
+                    .iter()
+                    .any(|node| node.id.to_string() == id && fresh(node, now))
+            },
+        )
     });
     let mut facts = Facts {
         all_members_online: (!nodes.is_empty() && all_online).then_some(true),
-        database_copies_current: if nodes.len() == 1 && primary.is_some() {
+        database_copies_current: if nodes.len() == 1 && active_report.is_some() && !protected {
             Some(false)
         } else {
             current_replicas
@@ -128,7 +194,8 @@ async fn overview(State(s): State<AppState>, _: SystemAdmin) -> Result<Json<Valu
         files_without_copies: missing,
         links_ready: (paths_measured && all_online).then_some(all_links),
         entry_redundant: redundant_entry(&nodes, now).await,
-        // The current node program has no verified automatic database switching.
+        switching: Switching::from_protection(protected, reachable, current_replicas),
+        suspended: stale || maintenance || isolated || route.is_some() && decision.is_none(),
         ..Facts::default()
     };
     if let Some(backup) = backup {
@@ -138,6 +205,8 @@ async fn overview(State(s): State<AppState>, _: SystemAdmin) -> Result<Json<Valu
     let mut stopped_apps = Vec::new();
     for (index, node) in nodes.iter().enumerate() {
         let id = node.id.to_string();
+        let node_health = health.get(&id).filter(|_| fresh(node, now));
+        let database_role = roles.role(node.id);
         let loses_files = if missing.is_some_and(|count| count == 0) && nodes.len() > 1 {
             Some(0)
         } else if missing.is_some() {
@@ -163,9 +232,15 @@ async fn overview(State(s): State<AppState>, _: SystemAdmin) -> Result<Json<Valu
             files_without_copies: loses_files,
             links_ready: facts.links_ready,
             entry_redundant: facts.entry_redundant,
+            switching: facts.switching,
+            suspended: facts.suspended,
             ..Facts::default()
         });
         machines.push(json!({"id":id,"name":node.name,"verdict":impact,"online":fresh(node, now),
+            "database_role": database_role,
+            "health": node_health,
+            "clock_skewed": node_health.is_some_and(|health| health.clock_skewed()),
+            "disk_warning": node_health.is_some_and(|health| health.disk_warning()),
             "seconds_since_report": (node.seen_at > 0).then(|| now.saturating_sub(node.seen_at).max(0) / 1000)}));
         if !fresh(node, now) && node.host_id > 0 {
             let deployments_on_host = deployment_target_states::Entity::find()
@@ -191,13 +266,18 @@ async fn overview(State(s): State<AppState>, _: SystemAdmin) -> Result<Json<Valu
     }
     Ok(Json(json!({
         "verdict": evaluate(&facts),
+        "switching": facts.switching,
         "machines": machines,
         "files_without_copies": missing,
         "backup": backup,
         "stopped_apps": stopped_apps,
+        "upgrade": upgrade,
+        "restore_isolation": isolated.then(|| json!({"active": true, "release_path": "/"})),
+        "certificate_warning": certificate_warning,
         "details": {
             "database_copies": replicas,
-            "database_election": primary.and_then(|index| reports[index].failover.as_ref()),
+            "database_election": election,
+            "certificate": certificate,
             "links": nodes.iter().zip(&reports).map(|(node, report)| json!({"machine":node.name,"paths":report.paths})).collect::<Vec<_>>(),
         },
     })))

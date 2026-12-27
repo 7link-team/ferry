@@ -17,6 +17,28 @@ fn operator() -> LocalOperator {
     LocalOperator(machine_actor("test machine (local root)"))
 }
 
+#[test]
+fn current_primary_overrides_the_bootstrap_role_for_database_access() {
+    let folder = tempfile::tempdir().unwrap();
+    let route = DatabaseRoute::new(folder.path());
+    let path = folder.path().join("database-route.json");
+    assert!(database_host(None, 1, "database"));
+    assert!(!database_host(Some(&route), 1, "database"));
+    std::fs::write(
+        &path,
+        br#"{"protected":false,"primary":"1","generation":"before"}"#,
+    )
+    .unwrap();
+    assert!(database_host(Some(&route), 1, "database"));
+    std::fs::write(
+        &path,
+        br#"{"protected":true,"primary":"2","generation":"after"}"#,
+    )
+    .unwrap();
+    assert!(!database_host(Some(&route), 1, "database"));
+    assert!(database_host(Some(&route), 2, "server"));
+}
+
 fn signed(key: &str, id: &str, path: &str, payload: impl serde::Serialize) -> Json<SignedCall> {
     let mut proof = SignedCall {
         id: id.into(),
@@ -51,6 +73,7 @@ impl Host {
     fn ask(&self, token: &str, clock: i64) -> SignedJoin {
         let request = serde_json::to_string(&Join {
             token: Secret(token.into()),
+            replace: None,
             clock,
             node: self.applicant.clone(),
         })
@@ -87,8 +110,74 @@ async fn first(s: &AppState) -> (Host, Identity) {
     (host, identity)
 }
 
+#[tokio::test]
+async fn rotation_is_repeatable_and_refuses_multiple_members() {
+    let (_dir, s) = setup().await;
+    let (previous, own) = first(&s).await;
+    let authority = create_authority("c-1").unwrap();
+    let replacement = host("10.0.0.1");
+    let next = certificates::issue(
+        "c-1",
+        &authority,
+        &replacement.applicant.public_key,
+        Some(&own.id),
+        vec!["10.0.0.1".into()],
+        certificates::NODE_DAYS,
+    )
+    .unwrap();
+    let current = info::Entity::find_by_id(1)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let request = serde_json::json!({
+        "rotation_id": "test-rotation",
+        "cluster_id": "c-1",
+        "member_id": own.id,
+        "previous_ca": current.ca_certificate,
+        "ca_certificate": authority.certificate,
+        "ca_key": authority.key,
+        "public_key": replacement.applicant.public_key,
+        "certificate": next.certificate,
+        "certificate_serial": next.serial,
+        "certificate_until": next.valid_until,
+        "host_token": replacement.applicant.host_token.0,
+        "runner_key": random().unwrap(),
+        "old_runner_key": null,
+    });
+    let invited = token(&s, 60).await;
+    let proof = signed(&previous.key, &own.id, "/sync", ());
+    authenticate_call(&s.db, "/sync", &proof.0).await.unwrap();
+    for _ in 0..2 {
+        let rotation = serde_json::from_value(request.clone()).unwrap();
+        assert_eq!(rotation::apply(&s, rotation).await.unwrap(), 0);
+    }
+    assert!(authenticate_call(&s.db, "/sync", &proof.0).await.is_err());
+    let signed = signed(&replacement.key, &own.id, "/sync", ());
+    authenticate_call(&s.db, "/sync", &signed.0).await.unwrap();
+    let second = host("10.0.0.2");
+    assert!(
+        decide(&s, &second.ask(&invited, db::now()), db::now())
+            .await
+            .unwrap()
+            .is_err()
+    );
+    let invited = token(&s, 60).await;
+    decide(&s, &second.ask(&invited, db::now()), db::now())
+        .await
+        .unwrap()
+        .unwrap();
+    let error = rotation::apply(&s, serde_json::from_value(request).unwrap())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("multiple machines"));
+}
+
 async fn token(s: &AppState, minutes: u32) -> String {
-    let body = NewToken { minutes };
+    let body = NewToken {
+        minutes,
+        replace: None,
+    };
     let answer = create_token(State(s.clone()), operator(), Json(body)).await;
     answer.unwrap().0.secret.0
 }
@@ -101,7 +190,11 @@ async fn members(s: &AppState, key: &str, id: &str, version: i64) -> Synced {
         backup: None,
         id: id.into(),
         paths: vec![],
+        clock: None,
+        clock_offset_ms: None,
+        disks: Default::default(),
         version,
+        ..Default::default()
     };
     sync(
         State(s.clone()),
@@ -113,6 +206,103 @@ async fn members(s: &AppState, key: &str, id: &str, version: i64) -> Synced {
     .0
 }
 
+#[tokio::test]
+async fn signed_health_report_tracks_per_filesystem_limits_and_blocks_skewed_renewal() {
+    use ferry_protocol::cluster::members::{Filesystem, Space};
+    let (_dir, s) = setup().await;
+    let (host, enrolled) = first(&s).await;
+    let report = Sync {
+        id: enrolled.id.clone(),
+        paths: Vec::new(),
+        clock: Some(db::now()),
+        clock_offset_ms: Some(30_001),
+        disks: [
+            (
+                Filesystem::State,
+                Space {
+                    available: 10,
+                    total: 100,
+                },
+            ),
+            (
+                Filesystem::Docker,
+                Space {
+                    available: 9,
+                    total: 100,
+                },
+            ),
+            (
+                Filesystem::Database,
+                Space {
+                    available: 0,
+                    total: 0,
+                },
+            ),
+        ]
+        .into(),
+        version: 0,
+        ..Default::default()
+    };
+    let Json(Synced::Members(members)) = sync(
+        State(s.clone()),
+        NodeProgram,
+        signed(&host.key, &enrolled.id, "/sync", &report),
+    )
+    .await
+    .unwrap() else {
+        panic!("expected membership")
+    };
+    let health = &members.active[0].health;
+    assert_eq!(health.disks.len(), 2);
+    assert!(health.disk_warning() && health.disk_blocked() && health.clock_skewed());
+    let renewal = Renew {
+        id: enrolled.id.clone(),
+        public_key: host.applicant.public_key,
+    };
+    assert_eq!(
+        renew(
+            State(s.clone()),
+            NodeProgram,
+            signed(&host.key, &enrolled.id, "/renew", &renewal),
+        )
+        .await
+        .unwrap_err()
+        .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+
+    let recovered = Sync {
+        clock_offset_ms: Some(-30_000),
+        disks: [(
+            Filesystem::Docker,
+            Space {
+                available: 10,
+                total: 100,
+            },
+        )]
+        .into(),
+        ..report
+    };
+    let Json(Synced::Members(members)) = sync(
+        State(s.clone()),
+        NodeProgram,
+        signed(&host.key, &enrolled.id, "/sync", &recovered),
+    )
+    .await
+    .unwrap() else {
+        panic!("expected membership")
+    };
+    let health = &members.active[0].health;
+    assert!(health.disk_warning() && !health.disk_blocked() && !health.clock_skewed());
+    renew(
+        State(s),
+        NodeProgram,
+        signed(&host.key, &enrolled.id, "/renew", &renewal),
+    )
+    .await
+    .unwrap();
+}
+
 #[test]
 fn only_the_holder_of_the_master_key_is_a_node_program() {
     let secret = internal_secret("key");
@@ -121,6 +311,37 @@ fn only_the_holder_of_the_master_key_is_a_node_program() {
     assert!(!allowed(Some(&secret), None));
     assert!(!allowed(None, Some(&secret)), "no cluster, nobody");
     assert!(!allowed(None, None));
+}
+
+#[test]
+fn displayed_copies_come_from_placement_until_the_database_needs_a_lease() {
+    use ferry_protocol::cluster::members::{Replacement, ReplicaPlacement};
+    let placement = ReplicaPlacement {
+        assigned: vec!["2".into(), "3".into()],
+        replacing: Some(Replacement {
+            old: "3".into(),
+            new: "4".into(),
+        }),
+    };
+    let legacy = ownership::database_roles(None, &placement, &[]);
+    assert_eq!(legacy.role(2), Some("copy"));
+    assert_eq!(legacy.role(4), Some("copy"));
+    let switching = serde_json::from_value(serde_json::json!({
+        "protected": true, "requires_lease": true, "primary": null,
+        "generation": null, "epoch": 2, "listed": ["1", "2", "3"]
+    }))
+    .unwrap();
+    let roles = ownership::database_roles(Some(&switching), &placement, &[]);
+    assert_eq!(roles.role(1), Some("copy"));
+    assert_eq!(roles.role(4), None);
+    let switched = serde_json::from_value(serde_json::json!({
+        "protected": true, "requires_lease": true, "primary": "2",
+        "generation": "open", "epoch": 2, "listed": ["1", "2", "3"]
+    }))
+    .unwrap();
+    let roles = ownership::database_roles(Some(&switched), &placement, &[]);
+    assert_eq!(roles.role(1), Some("copy"));
+    assert_eq!(roles.role(2), Some("primary"));
 }
 
 #[tokio::test]
@@ -164,6 +385,8 @@ async fn workspace_owners_do_not_have_system_access_on_a_cluster() {
                 ("POST", "ferry-system/backups/run"),
                 ("PUT", "ferry-system/backups/target"),
                 ("POST", "ferry-system/backups/recovery"),
+                ("GET", "domain-certificate"),
+                ("PUT", "domain-certificate"),
                 ("GET", "machines"),
                 ("GET", "machines/20"),
                 ("POST", "machines/20/share"),
@@ -189,6 +412,11 @@ async fn workspace_owners_do_not_have_system_access_on_a_cluster() {
                     "ferry-system/backups/recovery",
                     &admin.token,
                 ))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            let response = app
+                .call(request("PUT", "domain-certificate", &admin.token))
                 .await
                 .unwrap();
             assert_eq!(response.status(), StatusCode::FORBIDDEN);

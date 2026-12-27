@@ -200,11 +200,12 @@ fn postgres(db: &DatabaseConnection) -> Result<()> {
 }
 
 pub(crate) fn vault(data: &Path) -> Result<Vault> {
+    let keys = crate::vault::KeySources::read()?;
     ensure!(
-        std::env::var_os("FERRY_MASTER_KEY").is_some(),
+        keys.current().is_some(),
         "backup needs the configured cluster Vault key"
     );
-    Vault::open(data, true)
+    Vault::open_with(data, true, keys)
 }
 
 /// The shared transaction lock lives across filesystem deletion. The exclusive
@@ -354,6 +355,7 @@ pub(crate) async fn create(
     target: &str,
     credentials: Option<&Path>,
     control: &Path,
+    requested_id: Option<String>,
 ) -> Result<Manifest> {
     postgres(db)?;
     crate::schema::verify(db).await?;
@@ -374,10 +376,30 @@ pub(crate) async fn create(
             "backup control directory is not fresh"
         );
     }
-    let id = uuid::Uuid::new_v4().simple().to_string();
+    let upgrade = requested_id.is_some();
+    let id = requested_id.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
+    ensure!(hex_id(&id, 32), "invalid backup ID");
+    let manifest_key = format!("{id}/{MANIFEST}");
+    if upgrade && repository.exists(&manifest_key).await? {
+        let manifest = Manifest::read(&repository.manifest(&manifest_key).await?, &id)?;
+        ensure!(
+            cluster(db).await?.cluster_id == manifest.cluster_id,
+            "backup cluster mismatch"
+        );
+        verify_version(&manifest)?;
+        manifest.check_keys(vault)?;
+        return Ok(manifest);
+    }
     acquire(db, &id).await?;
+    let snapshot = async {
+        // A terminated backup may leave its dump without publishing the manifest.
+        if upgrade && matches!(&repository, Repository::Local(_)) {
+            repository.remove(&format!("{id}/{DUMP}")).await?;
+        }
+        prepare(db, data, vault, &repository, control, &id).await
+    };
     let prepared = tokio::select! {
-        outcome = prepare(db, data, vault, &repository, control, &id) => outcome,
+        outcome = snapshot => outcome,
         error = keep_held(db, &id) => Err(error.expect_err("renewal loop returned")),
     };
     // Keep collectors blocked while the final publication runs. Renewing in
@@ -411,6 +433,26 @@ pub(crate) async fn create(
         tracing::warn!(%error, "backup hold release failed");
     }
     result
+}
+
+pub(crate) async fn publish_upgrade_record(
+    target: &str,
+    credentials: Option<&Path>,
+    id: &str,
+    record: &Path,
+) -> Result<()> {
+    ensure!(hex_id(id, 32), "invalid upgrade operation ID");
+    let repository = Repository::open(target, credentials)?;
+    let key = format!("upgrade/{id}.json");
+    let bytes = fs::read(record).await?;
+    if !repository.exists(&key).await? {
+        repository.publish(&key, bytes.clone()).await?;
+    }
+    ensure!(
+        repository.manifest(&key).await?.as_ref() == bytes.as_slice(),
+        "upgrade recovery record differs from the published record"
+    );
+    Ok(())
 }
 
 async fn prepare(
@@ -744,15 +786,12 @@ async fn verify_database(
     Ok(())
 }
 
-pub(crate) async fn restore(
+async fn restore_source(
     db: &DatabaseConnection,
-    data: &Path,
     source: &str,
     credentials: Option<&Path>,
-    identity: &crate::restore::Identity,
-    node_id: i64,
     vault: &Vault,
-) -> Result<Manifest> {
+) -> Result<(Repository, Manifest)> {
     let (repository, manifest, _) = open(source, credentials).await?;
     verify_version(&manifest)?;
     manifest.check_keys(vault)?;
@@ -764,6 +803,66 @@ pub(crate) async fn restore(
         )
         .await?;
     verify_database(db, &manifest, vault).await?;
+    Ok((repository, manifest))
+}
+
+pub(crate) async fn restore_upgrade(
+    db: &DatabaseConnection,
+    data: &Path,
+    source: &str,
+    credentials: Option<&Path>,
+    node_id: i64,
+    vault: &Vault,
+) -> Result<Manifest> {
+    let (repository, manifest) = restore_source(db, source, credentials, vault).await?;
+    let marker = fs::read_to_string("/old-data/cluster-files/volume").await?;
+    let prefix = format!("{}/{node_id}/", manifest.cluster_id);
+    let volume = marker
+        .strip_prefix(&prefix)
+        .filter(|volume| valid_id(volume))
+        .context("upgrade rollback file volume identity mismatch")?;
+    let attempts: BTreeMap<_, _> = file_copies::Entity::find()
+        .filter(file_copies::Column::NodeId.eq(node_id))
+        .filter(file_copies::Column::State.eq("durable"))
+        .filter(file_copies::Column::VolumeId.eq(volume))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|row| (row.object_id, row.attempt_id))
+        .collect();
+    let root = data.join("cluster-files");
+    space(&[(
+        &root,
+        manifest.objects_bytes.saturating_add(4 * 1024 * 1024),
+    )])?;
+    fs::create_dir(&root)
+        .await
+        .context("restore needs an empty file volume")?;
+    for object in &manifest.objects {
+        let attempt = attempts
+            .get(&object.id)
+            .filter(|attempt| valid_id(attempt))
+            .context("backup has no durable local file attempt")?;
+        let file = root.join(&object.id).join(attempt);
+        repository
+            .verify(&manifest.object_key(object), &object.digest, Some(&file))
+            .await?;
+    }
+    write_new(&root.join("volume"), marker.as_bytes()).await?;
+    write_new(&root.join(LEGACY_IMPORT_MARKER), marker.as_bytes()).await?;
+    Ok(manifest)
+}
+
+pub(crate) async fn restore(
+    db: &DatabaseConnection,
+    data: &Path,
+    source: &str,
+    credentials: Option<&Path>,
+    identity: &crate::restore::Identity,
+    node_id: i64,
+    vault: &Vault,
+) -> Result<Manifest> {
+    let (repository, manifest) = restore_source(db, source, credentials, vault).await?;
     ensure!(
         identity.cluster_id != manifest.cluster_id,
         "restore needs a new cluster identity"
@@ -788,6 +887,79 @@ pub(crate) async fn restore(
     let marker = format!("{}/{node_id}/{volume}", identity.cluster_id);
     write_new(&root.join("volume"), marker.as_bytes()).await?;
     write_new(&root.join(LEGACY_IMPORT_MARKER), marker.as_bytes()).await?;
+    install_recovered_copies(db, identity, node_id, vault, &volume, copied).await?;
+    Ok(manifest)
+}
+
+pub(crate) async fn recover_copy(
+    db: &DatabaseConnection,
+    data: &Path,
+    identity: &crate::restore::Identity,
+    node_id: i64,
+    old_cluster: &str,
+    vault: &Vault,
+) -> Result<Vec<String>> {
+    let source_cluster = cluster(db).await?;
+    ensure!(
+        source_cluster.cluster_id == old_cluster && identity.cluster_id != old_cluster,
+        "database copy has the wrong cluster identity"
+    );
+    let source = Path::new("/survivor/cluster-files");
+    let root = data.join("cluster-files");
+    fs::create_dir(&root).await?;
+    let volume = uuid::Uuid::new_v4().simple().to_string();
+    let mut copied = Vec::new();
+    let mut missing = Vec::new();
+    let objects = catalogue(db).await?;
+    for object in &objects {
+        if let Some(source) = verified_copy(&source.join(&object.id), &object.digest).await? {
+            let attempt = uuid::Uuid::new_v4().simple().to_string();
+            transfer_local(
+                &source,
+                Some(&root.join(&object.id).join(&attempt)),
+                Some(&object.digest),
+            )
+            .await?;
+            copied.push((&object.id, attempt));
+        } else {
+            missing.push(object.id.clone());
+        }
+    }
+    let marker = format!("{}/{node_id}/{volume}", identity.cluster_id);
+    write_new(&root.join("volume"), marker.as_bytes()).await?;
+    write_new(&root.join(LEGACY_IMPORT_MARKER), marker.as_bytes()).await?;
+    install_recovered_copies(db, identity, node_id, vault, &volume, copied).await?;
+    Ok(missing)
+}
+
+async fn verified_copy(dir: &Path, expected: &Digest) -> Result<Option<std::path::PathBuf>> {
+    match fs::symlink_metadata(dir).await {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }
+    let mut entries = fs::read_dir(dir).await?;
+    while let Some(entry) = entries.next_entry().await? {
+        let path = entry.path();
+        if entry.file_type().await?.is_file()
+            && entry.file_name().to_str().is_some_and(valid_id)
+            && transfer_local(&path, None, Some(expected)).await.is_ok()
+        {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
+async fn install_recovered_copies(
+    db: &DatabaseConnection,
+    identity: &crate::restore::Identity,
+    node_id: i64,
+    vault: &Vault,
+    volume: &str,
+    copied: Vec<(&String, String)>,
+) -> Result<()> {
     let tx = db.begin().await?;
     crate::restore::prepare(&tx, identity, node_id, vault).await?;
     let now = crate::db::now();
@@ -797,7 +969,7 @@ pub(crate) async fn restore(
                 object_id: object_id.clone(),
                 node_id,
                 attempt_id,
-                volume_id: volume.clone(),
+                volume_id: volume.to_owned(),
                 writer_boot: format!("{node_id}.restore"),
                 state: "durable".into(),
                 created_at: now,
@@ -811,7 +983,7 @@ pub(crate) async fn restore(
         .await?;
     }
     tx.commit().await?;
-    Ok(manifest)
+    Ok(())
 }
 
 #[cfg(test)]

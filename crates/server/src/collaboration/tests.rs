@@ -997,6 +997,39 @@ async fn read(s: &AppState, id: Id) -> Value {
 }
 
 #[tokio::test]
+async fn unsharing_stops_a_work_item_agent_turn() {
+    use sea_orm::TransactionTrait;
+    let (dir, s) = setup().await;
+    let agent = test_agent(&s, dir.path()).await;
+    let item = create_item(&s, admin(1), json!({
+        "kind": "task", "title": "Work on the shared host", "assignee_kind": "agent", "assignee_id": agent,
+    })).await;
+    let id = id_of(&item);
+    let started = execute_as(&s, admin(1), id, "").await.unwrap();
+    let room: Id = serde_json::from_value(started["conversation_id"].clone()).unwrap();
+    let turn = turns_of(&s, room.into()).await.pop().unwrap();
+    let (running, _, _) = crate::conversations::run::claim(&s, turn.id.into())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(running.state, "running");
+
+    let tx = s.db.begin().await.unwrap();
+    crate::conversations::cancel_machine_turns(&s, &tx, 1, 1)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let item = read(&s, id).await;
+    assert_eq!(item["status"], "in_progress");
+    assert_eq!(item["blocked"]["kind"], "stopped");
+    let stopped = turns_of(&s, room.into()).await.pop().unwrap();
+    assert_eq!(
+        crate::i18n::decode_stored(&stopped.error).unwrap().key,
+        "execution.machinePermissionRevoked"
+    );
+}
+
+#[tokio::test]
 async fn agents_work_items_in_a_shared_room_and_their_turns_move_the_item() {
     let (dir, s) = setup().await;
     let agent = test_agent(&s, dir.path()).await;

@@ -11,8 +11,8 @@ mod tests;
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub(in crate::cluster) struct CopyId {
-    pub(super) member_id: u64,
-    pub(super) replica_id: String,
+    pub(in crate::cluster) member_id: u64,
+    pub(in crate::cluster) replica_id: String,
 }
 
 impl CopyId {
@@ -23,46 +23,50 @@ impl CopyId {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub(in crate::cluster) struct Fork {
-    epoch: u64,
-    promoted: CopyId,
-    at: u64,
+    pub(super) epoch: u64,
+    pub(super) promoted: CopyId,
+    pub(super) at: u64,
+    #[serde(default)]
+    pub(super) restored: bool,
 }
 
 #[derive(Clone, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub(in crate::cluster) struct Position {
-    lsn: u64,
-    lineage: Vec<Fork>,
+    pub(super) lsn: u64,
+    pub(super) lineage: Vec<Fork>,
 }
 
 impl Position {
     fn valid_in(&self, epoch: u64) -> bool {
-        self.lineage
-            .iter()
-            .all(|fork| fork.epoch > 0 && fork.epoch <= epoch && fork.promoted.valid())
-            && self
-                .lineage
-                .windows(2)
-                .all(|pair| pair[0].epoch < pair[1].epoch && pair[0].at <= pair[1].at)
+        self.lineage.iter().enumerate().all(|(index, fork)| {
+            fork.epoch > 0
+                && fork.epoch <= epoch
+                && fork.promoted.valid()
+                && (!fork.restored || (index == 0 && fork.at == 0))
+        }) && self
+            .lineage
+            .windows(2)
+            .all(|pair| pair[0].epoch < pair[1].epoch && pair[0].at <= pair[1].at)
             && self.lineage.last().is_none_or(|fork| fork.at <= self.lsn)
     }
 
     // A prefix of the source lineage is usable only up to the next fork.
-    #[cfg(test)]
-    fn can_follow(&self, source: &Self) -> bool {
+    pub(super) fn can_follow(&self, source: &Self) -> bool {
         source.lineage.starts_with(&self.lineage)
             && self.lsn <= source.lsn
             && source
                 .lineage
                 .get(self.lineage.len())
-                .is_none_or(|fork| self.lsn <= fork.at)
+                .is_none_or(|fork| !fork.restored && self.lsn <= fork.at)
     }
 
-    fn promotion(&self, copy: &CopyId, epoch: u64) -> Vec<Fork> {
+    pub(super) fn promotion(&self, copy: &CopyId, epoch: u64) -> Vec<Fork> {
         let mut lineage = self.lineage.clone();
         lineage.push(Fork {
             epoch,
             promoted: copy.clone(),
             at: self.lsn,
+            restored: false,
         });
         lineage
     }
@@ -70,15 +74,15 @@ impl Position {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub(in crate::cluster) struct Progress {
-    copy: CopyId,
-    position: Position,
+    pub(super) copy: CopyId,
+    pub(super) position: Position,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(in crate::cluster) struct Barrier {
-    primary: Progress,
-    standby: Progress,
-    follows_epoch: u64,
+    pub(super) primary: Progress,
+    pub(super) standby: Progress,
+    pub(super) follows_epoch: u64,
 }
 
 impl Barrier {
@@ -101,10 +105,10 @@ impl Barrier {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(in crate::cluster) struct Report {
-    progress: Progress,
-    refused_through: u64,
-    receiving: bool,
-    received_lsn: u64,
+    pub(super) progress: Progress,
+    pub(super) refused_through: u64,
+    pub(super) receiving: bool,
+    pub(super) received_lsn: u64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -112,6 +116,43 @@ pub(in crate::cluster) struct Report {
 pub(in crate::cluster) enum Command {
     Mirror {
         primary: CopyId,
+    },
+    BeginMaintenance {
+        epoch: u64,
+        primary: CopyId,
+        fence: MaintenanceFence,
+        checkpoint: String,
+    },
+    CheckpointMaintenance {
+        epoch: u64,
+        fence: MaintenanceFence,
+        checkpoint: String,
+    },
+    AllowMaintenanceWrites {
+        epoch: u64,
+        fence: MaintenanceFence,
+    },
+    EndMaintenance {
+        epoch: u64,
+        fence: MaintenanceFence,
+    },
+    Restore {
+        epoch: u64,
+        fence: MaintenanceFence,
+        restored: CopyId,
+    },
+    EmergencySwitch {
+        epoch: u64,
+        fence: MaintenanceFence,
+        target: Option<u64>,
+    },
+    Protect {
+        epoch: u64,
+        barriers: [Barrier; 2],
+    },
+    Switch {
+        epoch: u64,
+        target: Option<u64>,
     },
     Disable {
         epoch: u64,
@@ -137,6 +178,19 @@ pub(in crate::cluster) enum Command {
     List {
         epoch: u64,
         barrier: Barrier,
+    },
+    StageReplacement {
+        epoch: u64,
+        barrier: Barrier,
+    },
+    Retire {
+        epoch: u64,
+        member_id: u64,
+        replacement: Option<u64>,
+    },
+    FinishRetirement {
+        epoch: u64,
+        member_id: u64,
     },
     BeginLeaving {
         epoch: u64,
@@ -185,11 +239,14 @@ pub(in crate::cluster) enum Refusal {
     NotEnoughCopies,
     ListFull,
     CounterExhausted,
+    MaintenanceHeld,
+    WrongMaintenanceFence,
+    MaintenanceWritesAllowed,
 }
 
 #[derive(Clone, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Phase {
+pub(super) enum Phase {
     #[default]
     Empty,
     Active,
@@ -198,28 +255,103 @@ enum Phase {
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
-struct Leaving {
-    attempt: u64,
-    copy: CopyId,
-    wait_set_applied: bool,
+pub(super) struct Leaving {
+    pub(super) attempt: u64,
+    pub(super) copy: CopyId,
+    pub(super) wait_set_applied: bool,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+pub(in crate::cluster) struct Retirement {
+    pub(in crate::cluster) member_id: u64,
+    pub(in crate::cluster) replacement: Option<u64>,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+pub(in crate::cluster) struct MaintenanceFence {
+    pub(in crate::cluster) operation: String,
+    pub(in crate::cluster) generation: u64,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+pub(in crate::cluster) struct Maintenance {
+    pub(in crate::cluster) fence: MaintenanceFence,
+    pub(in crate::cluster) primary: CopyId,
+    pub(in crate::cluster) checkpoint: Option<String>,
+    pub(in crate::cluster) writes_allowed: bool,
+    pub(in crate::cluster) restored: Option<CopyId>,
+    previous_replicas: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub(in crate::cluster) struct Record {
-    epoch: u64,
-    phase: Phase,
-    pub(super) primary: Option<CopyId>,
-    primary_lineage: Vec<Fork>,
-    listed: BTreeMap<u64, CopyId>,
-    leaving: Option<Leaving>,
+    pub(in crate::cluster) epoch: u64,
+    pub(super) phase: Phase,
+    pub(in crate::cluster) primary: Option<CopyId>,
+    pub(super) primary_lineage: Vec<Fork>,
+    pub(in crate::cluster) listed: BTreeMap<u64, CopyId>,
+    pub(super) leaving: Option<Leaving>,
     last_attempt: u64,
-    round: u64,
-    reports: BTreeMap<u64, Progress>,
-    floor: u64,
+    pub(super) round: u64,
+    pub(super) reports: BTreeMap<u64, Progress>,
+    pub(super) floor: u64,
+    #[serde(default)]
+    pub(in crate::cluster) protected: bool,
+    #[serde(default)]
+    pub(super) target: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) replacement: Option<CopyId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::cluster) retiring: Option<Retirement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::cluster) maintenance: Option<Maintenance>,
+    #[serde(default)]
+    pub(in crate::cluster) last_maintenance_generation: u64,
 }
 
 impl Record {
+    #[cfg(target_os = "linux")]
+    pub(in crate::cluster) fn can_reuse_copy(&self, member: u64, replica: &str) -> bool {
+        let Phase::Selected(candidate) = &self.phase else {
+            return false;
+        };
+        self.reports.get(&member).is_some_and(|report| {
+            report.copy.replica_id == replica && report.position.can_follow(&candidate.position)
+        })
+    }
+
+    pub(in crate::cluster) fn replication_lineage(&self) -> Vec<Fork> {
+        match &self.phase {
+            Phase::Selected(candidate) => candidate.position.promotion(&candidate.copy, self.epoch),
+            _ => self.primary_lineage.clone(),
+        }
+    }
+
+    pub(in crate::cluster) fn requires_lease(&self) -> bool {
+        self.protected
+            || self
+                .maintenance
+                .as_ref()
+                .is_some_and(|held| held.restored.is_some())
+    }
+
     pub(super) fn apply(&mut self, command: Command) -> Result<(), Refusal> {
+        if self.maintenance.is_some()
+            && matches!(
+                &command,
+                Command::Switch { .. }
+                    | Command::StageReplacement { .. }
+                    | Command::Retire { .. }
+                    | Command::FinishRetirement { .. }
+                    | Command::BeginLeaving { .. }
+                    | Command::CancelLeaving { .. }
+                    | Command::ConfirmWaitSet { .. }
+                    | Command::FinishLeaving { .. }
+                    | Command::List { .. }
+            )
+        {
+            return Err(Refusal::MaintenanceHeld);
+        }
         match command {
             Command::Mirror { primary } => {
                 if !primary.valid() {
@@ -240,8 +372,176 @@ impl Record {
                 self.primary = Some(primary.clone());
                 self.listed = BTreeMap::from([(primary.member_id, primary)]);
             }
+            Command::BeginMaintenance {
+                epoch,
+                primary,
+                fence,
+                checkpoint,
+            } => {
+                self.check_epoch(epoch)?;
+                if self.active_copy() != Some(&primary)
+                    || self.leaving.is_some()
+                    || self.retiring.is_some()
+                    || self.replacement.is_some()
+                {
+                    return Err(Refusal::WrongPhase);
+                }
+                if fence.operation.is_empty() || fence.generation == 0 {
+                    return Err(Refusal::WrongMaintenanceFence);
+                }
+                if let Some(held) = &mut self.maintenance {
+                    if held.fence == fence && held.primary == primary {
+                        return Ok(());
+                    }
+                    if held.fence.operation != fence.operation
+                        || held.fence.generation >= fence.generation
+                    {
+                        return Err(Refusal::WrongMaintenanceFence);
+                    }
+                    self.last_maintenance_generation = fence.generation;
+                    held.fence = fence;
+                    held.primary = primary;
+                    held.checkpoint = Some(checkpoint);
+                } else {
+                    if !self.protected {
+                        return Err(Refusal::WrongPhase);
+                    }
+                    if self.last_maintenance_generation >= fence.generation {
+                        return Err(Refusal::WrongMaintenanceFence);
+                    }
+                    self.last_maintenance_generation = fence.generation;
+                    self.maintenance = Some(Maintenance {
+                        fence,
+                        primary,
+                        checkpoint: Some(checkpoint),
+                        writes_allowed: false,
+                        restored: None,
+                        previous_replicas: BTreeSet::new(),
+                    });
+                }
+            }
+            Command::CheckpointMaintenance {
+                epoch,
+                fence,
+                checkpoint,
+            } => {
+                self.check_epoch(epoch)?;
+                self.held(&fence)?;
+                self.maintenance.as_mut().unwrap().checkpoint = Some(checkpoint);
+            }
+            Command::AllowMaintenanceWrites { epoch, fence } => {
+                self.check_epoch(epoch)?;
+                self.held(&fence)?;
+                if !self.protected {
+                    return Err(Refusal::WrongPhase);
+                }
+                self.maintenance.as_mut().unwrap().writes_allowed = true;
+            }
+            Command::EndMaintenance { epoch, fence } => {
+                self.check_epoch(epoch)?;
+                if !self.held(&fence)?.writes_allowed || !self.protected {
+                    return Err(Refusal::WrongPhase);
+                }
+                self.maintenance = None;
+            }
+            Command::Restore {
+                epoch,
+                fence,
+                restored,
+            } => {
+                let held = self.held(&fence)?;
+                if held.writes_allowed {
+                    return Err(Refusal::MaintenanceWritesAllowed);
+                }
+                if held.restored.as_ref() == Some(&restored)
+                    && (epoch == self.epoch || epoch.checked_add(1) == Some(self.epoch))
+                {
+                    return Ok(());
+                }
+                self.check_epoch(epoch)?;
+                if !self.protected || held.restored.is_some() {
+                    return Err(Refusal::WrongPhase);
+                }
+                if !restored.valid()
+                    || restored.member_id != held.primary.member_id
+                    || self
+                        .listed
+                        .values()
+                        .any(|copy| copy.replica_id == restored.replica_id)
+                    || self
+                        .primary_lineage
+                        .iter()
+                        .any(|fork| fork.promoted.replica_id == restored.replica_id)
+                {
+                    return Err(Refusal::InvalidCopy);
+                }
+                let epoch = epoch.checked_add(1).ok_or(Refusal::CounterExhausted)?;
+                self.epoch = epoch;
+                self.primary_lineage = vec![Fork {
+                    epoch,
+                    promoted: restored.clone(),
+                    at: 0,
+                    restored: true,
+                }];
+                let previous_replicas = self
+                    .listed
+                    .values()
+                    .map(|copy| copy.replica_id.clone())
+                    .collect();
+                self.listed = BTreeMap::from([(restored.member_id, restored.clone())]);
+                self.primary = Some(restored.clone());
+                self.protected = false;
+                let held = self.maintenance.as_mut().unwrap();
+                held.primary = restored.clone();
+                held.restored = Some(restored);
+                held.previous_replicas = previous_replicas;
+            }
+            Command::EmergencySwitch {
+                epoch,
+                fence,
+                target,
+            } => {
+                self.check_epoch(epoch)?;
+                if self.maintenance.as_ref().map(|held| &held.fence) != Some(&fence) {
+                    return Err(Refusal::WrongMaintenanceFence);
+                }
+                self.switch(epoch, target)?;
+            }
+            Command::Protect { epoch, barriers } => {
+                self.check_epoch(epoch)?;
+                if self.phase != Phase::Active || self.protected || self.listed.len() != 1 {
+                    return Err(Refusal::WrongPhase);
+                }
+                let primary = self.primary.as_ref().ok_or(Refusal::WrongPhase)?;
+                let [first, second] = barriers;
+                if !first.covers(primary, epoch, &self.primary_lineage)
+                    || !second.covers(primary, epoch, &self.primary_lineage)
+                    || first.primary != second.primary
+                    || first.standby.copy.member_id == second.standby.copy.member_id
+                    || first.standby.copy.replica_id == second.standby.copy.replica_id
+                    || self.maintenance.as_ref().is_some_and(|held| {
+                        [&first, &second].iter().any(|barrier| {
+                            held.previous_replicas
+                                .contains(&barrier.standby.copy.replica_id)
+                        })
+                    })
+                {
+                    return Err(Refusal::Uncovered);
+                }
+                for barrier in [first, second] {
+                    let copy = barrier.standby.copy;
+                    self.listed.insert(copy.member_id, copy);
+                }
+                self.protected = true;
+            }
+            Command::Switch { epoch, target } => {
+                self.switch(epoch, target)?;
+            }
             Command::Disable { epoch } => {
                 self.check_epoch(epoch)?;
+                if self.maintenance.is_some() && self.phase == Phase::Active {
+                    return Err(Refusal::MaintenanceHeld);
+                }
                 if !matches!(self.phase, Phase::Active | Phase::Selected(_)) {
                     return Err(Refusal::WrongPhase);
                 }
@@ -250,6 +550,7 @@ impl Record {
                 }
                 self.reset_reports()?;
                 self.phase = Phase::Disabled;
+                self.replacement = None;
             }
             Command::NewRound { epoch, round } => {
                 self.check_round(epoch, round)?;
@@ -291,6 +592,12 @@ impl Record {
                 if !self.contains(&candidate.copy) {
                     return Err(Refusal::UnlistedCopy);
                 }
+                if self
+                    .target
+                    .is_some_and(|target| target != candidate.copy.member_id)
+                {
+                    return Err(Refusal::InvalidCopy);
+                }
                 if self.reports.len() < self.listed.len().saturating_sub(1).max(1) {
                     return Err(Refusal::TooFewReports);
                 }
@@ -303,6 +610,14 @@ impl Record {
                 }
                 if candidate.position.lsn < self.floor {
                     return Err(Refusal::BelowFloor);
+                }
+                if self.protected
+                    && !self
+                        .reports
+                        .values()
+                        .all(|report| report.position.can_follow(&candidate.position))
+                {
+                    return Err(Refusal::WrongLineage);
                 }
                 if candidate != *report {
                     return Err(Refusal::InvalidReport);
@@ -331,6 +646,7 @@ impl Record {
                 self.primary = Some(primary);
                 self.primary_lineage = lineage;
                 self.phase = Phase::Active;
+                self.target = None;
                 self.leaving = None;
                 self.reports.clear();
                 self.floor = 0;
@@ -345,10 +661,75 @@ impl Record {
                 }
                 let copy = barrier.standby.copy;
                 self.check_copy_owner(&copy)?;
-                if self.listed.contains_key(&copy.member_id) {
+                if self.listed.contains_key(&copy.member_id)
+                    || self
+                        .retiring
+                        .as_ref()
+                        .is_some_and(|retiring| retiring.member_id == copy.member_id)
+                {
                     return Err(Refusal::InvalidCopy);
                 }
                 self.listed.insert(copy.member_id, copy);
+            }
+            Command::StageReplacement { epoch, barrier } => {
+                let primary = self.active_primary(epoch)?;
+                if !self.protected || !barrier.covers(primary, epoch, &self.primary_lineage) {
+                    return Err(Refusal::Uncovered);
+                }
+                let copy = barrier.standby.copy;
+                self.check_copy_owner(&copy)?;
+                if self
+                    .retiring
+                    .as_ref()
+                    .is_some_and(|retiring| retiring.replacement != Some(copy.member_id))
+                {
+                    return Err(Refusal::InvalidCopy);
+                }
+                self.replacement = Some(copy);
+            }
+            Command::Retire {
+                epoch,
+                member_id,
+                replacement,
+            } => {
+                let primary = self.active_primary(epoch)?;
+                if !self.protected || member_id == 0 || member_id == primary.member_id {
+                    return Err(Refusal::InvalidCopy);
+                }
+                let requested = Retirement {
+                    member_id,
+                    replacement,
+                };
+                if let Some(retiring) = &self.retiring {
+                    return if *retiring == requested {
+                        Ok(())
+                    } else {
+                        Err(Refusal::WrongPhase)
+                    };
+                }
+                if replacement == Some(member_id)
+                    || replacement.is_some_and(|id| {
+                        self.replacement
+                            .as_ref()
+                            .is_none_or(|copy| copy.member_id != id)
+                    })
+                {
+                    return Err(Refusal::Uncovered);
+                }
+                self.retiring = Some(requested);
+            }
+            Command::FinishRetirement { epoch, member_id } => {
+                self.active_primary(epoch)?;
+                if self
+                    .retiring
+                    .as_ref()
+                    .is_none_or(|retiring| retiring.member_id != member_id)
+                    || self.listed.contains_key(&member_id)
+                {
+                    return Err(Refusal::InvalidCopy);
+                }
+                self.retiring = None;
+                self.replacement = None;
             }
             Command::BeginLeaving { epoch, copy } => {
                 let primary = self.active_primary(epoch)?;
@@ -373,8 +754,15 @@ impl Record {
                 });
             }
             Command::CancelLeaving { epoch, attempt } => {
-                self.leaving(epoch, attempt)?;
+                let member_id = self.leaving(epoch, attempt)?.copy.member_id;
                 self.leaving = None;
+                if self
+                    .retiring
+                    .as_ref()
+                    .is_some_and(|retiring| retiring.member_id == member_id)
+                {
+                    self.retiring = None;
+                }
             }
             Command::ConfirmWaitSet {
                 epoch,
@@ -416,6 +804,44 @@ impl Record {
                 self.leaving = None;
             }
         }
+        Ok(())
+    }
+
+    fn held(&self, fence: &MaintenanceFence) -> Result<&Maintenance, Refusal> {
+        let held = self
+            .maintenance
+            .as_ref()
+            .filter(|held| &held.fence == fence)
+            .ok_or(Refusal::WrongMaintenanceFence)?;
+        if self.active_copy() != Some(&held.primary) {
+            return Err(Refusal::WrongPhase);
+        }
+        Ok(held)
+    }
+
+    fn switch(&mut self, epoch: u64, target: Option<u64>) -> Result<(), Refusal> {
+        self.check_epoch(epoch)?;
+        if self.protected && self.phase == Phase::Disabled {
+            if target.is_some_and(|id| !self.listed.contains_key(&id)) {
+                return Err(Refusal::InvalidCopy);
+            }
+            if self.target != target {
+                self.reset_reports()?;
+                self.target = target;
+            }
+            return Ok(());
+        }
+        let primary = self.active_primary(epoch)?;
+        if !self.protected
+            || target == Some(primary.member_id)
+            || target.is_some_and(|id| !self.listed.contains_key(&id))
+        {
+            return Err(Refusal::InvalidCopy);
+        }
+        self.reset_reports()?;
+        self.phase = Phase::Disabled;
+        self.replacement = None;
+        self.target = target;
         Ok(())
     }
 
@@ -476,7 +902,7 @@ impl Record {
             .ok_or(Refusal::WrongAttempt)
     }
 
-    fn synchronous_standbys(&self, primary: &CopyId) -> BTreeSet<CopyId> {
+    pub(super) fn synchronous_standbys(&self, primary: &CopyId) -> BTreeSet<CopyId> {
         self.listed
             .values()
             .filter(|copy| {
@@ -490,13 +916,25 @@ impl Record {
             .collect()
     }
 
-    #[cfg(test)]
-    fn may_open(&self, epoch: u64, barrier: &Barrier) -> bool {
+    pub(super) fn may_open(&self, epoch: u64, barrier: &Barrier) -> bool {
         self.active_primary(epoch).is_ok_and(|primary| {
             self.synchronous_standbys(primary)
                 .contains(&barrier.standby.copy)
                 && barrier.covers(primary, epoch, &self.primary_lineage)
         })
+    }
+
+    pub(in crate::cluster) fn active_copy(&self) -> Option<&CopyId> {
+        (self.phase == Phase::Active)
+            .then_some(self.primary.as_ref())
+            .flatten()
+    }
+
+    pub(in crate::cluster) fn replication_source(&self) -> Option<&CopyId> {
+        match &self.phase {
+            Phase::Selected(candidate) => Some(&candidate.copy),
+            _ => self.active_copy(),
+        }
     }
 }
 

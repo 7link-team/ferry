@@ -109,6 +109,18 @@ class Client implements ApiClient {
     }
     if (path.contains('push-events')) return item(1);
     if (path.contains('preferences')) return {'version': 0, 'categories': []};
+    if (path == '/platform/machine-join-alerts') {
+      return {
+        'items': [
+          {
+            'id': '6',
+            'name': 'Test member',
+            'fingerprint': '9A:0B:1C:2D',
+            'created_at': 1000,
+          },
+        ],
+      };
+    }
     if (path.endsWith('count/1')) return {'unread': 201};
     if (path.endsWith('notification-inbox')) {
       final p = int.parse(query!['page']!);
@@ -155,6 +167,21 @@ class Client implements ApiClient {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class Auth extends Fake implements AuthRepository {
+  Auth(this.clusterMachineAlerts);
+  final bool clusterMachineAlerts;
+
+  @override
+  Stream<SessionState> watch(String serverId) => Stream.value(
+    SessionActive(
+      Identity({
+        'user': {'id': scope.userId},
+        'cluster_machine_alerts': clusterMachineAlerts,
+      }),
+    ),
+  );
 }
 
 void main() {
@@ -346,6 +373,7 @@ void main() {
     WidgetTester tester,
     Widget home, {
     bool online = true,
+    bool clusterMachineAlerts = false,
   }) async {
     tester.view.physicalSize = const Size(320, 800);
     tester.view.devicePixelRatio = 1;
@@ -355,6 +383,7 @@ void main() {
         overrides: [
           activeScopeProvider.overrideWithValue(scope),
           apiClientProvider.overrideWith((ref, id) => api),
+          authRepositoryProvider.overrideWithValue(Auth(clusterMachineAlerts)),
           activeWorkspaceProvider.overrideWithValue(
             const Workspace({'id': '3', 'name': 'Workspace'}),
           ),
@@ -379,6 +408,21 @@ void main() {
     await screen(tester, NotificationInboxScreen(onOpen: (_, _) {}));
     expect(find.text('Nothing here yet'), findsOneWidget);
     expect(find.byIcon(Icons.settings_outlined), findsOneWidget);
+    expect(api.calls, isNot(contains('GET /platform/machine-join-alerts')));
+  });
+  testWidgets('the cluster administrator inbox displays the join fingerprint', (
+    tester,
+  ) async {
+    api.empty = true;
+    await screen(
+      tester,
+      NotificationInboxScreen(onOpen: (_, _) {}),
+      clusterMachineAlerts: true,
+    );
+    expect(find.text('Machine joined'), findsOneWidget);
+    expect(find.text('Test member'), findsOneWidget);
+    expect(find.textContaining('9A:0B:1C:2D'), findsOneWidget);
+    expect(api.calls, contains('GET /platform/machine-join-alerts'));
   });
   testWidgets('offline hides actions', (tester) async {
     await screen(

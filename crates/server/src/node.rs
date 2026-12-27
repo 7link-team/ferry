@@ -38,6 +38,7 @@ pub fn configure(
     host_name: Option<String>,
     operator_token: Option<&Path>,
     cluster_member: bool,
+    master_key: Option<&str>,
 ) -> anyhow::Result<()> {
     if let Some(path) = setup_token {
         secret(&path)?;
@@ -50,7 +51,7 @@ pub fn configure(
     if host_token.is_some() || cluster_member {
         // Every cluster server answers membership requests. The database can be anywhere.
         let _ = CLUSTER_MACHINE.set(());
-        crate::members::configure();
+        crate::members::configure(master_key.context("cluster mode requires a shared Vault key")?);
     }
     if let Some(path) = operator_token {
         let _ = OPERATOR_TOKEN.set(secret(path)?);

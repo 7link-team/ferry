@@ -107,6 +107,8 @@ pub(super) async fn answer(
     mut stream: impl AsyncRead + AsyncWrite + Unpin,
     offer: &Offer,
 ) -> anyhow::Result<()> {
+    #[cfg(target_os = "linux")]
+    super::upgrade::ensure_open(&offer.store.dir)?;
     let talking = async {
         let nonce = secret()?;
         let challenge = Challenge {
@@ -153,14 +155,24 @@ struct Pending {
     authority: String,
     key: String,
     host_token: String,
+    #[serde(default)]
+    replace: Option<String>,
 }
 
 /// The same host as last time, if the operator still describes it the same.
-fn pending(dir: &Path, arguments: &Arguments, token: &Token) -> anyhow::Result<Pending> {
+fn pending(
+    dir: &Path,
+    arguments: &Arguments,
+    token: &Token,
+    replace: Option<String>,
+) -> anyhow::Result<Pending> {
     match std::fs::read(dir.join(PENDING)) {
         Ok(bytes) => {
             let found: Pending = journal::decode(&bytes).context("加入记录无法读取")?;
-            if found.arguments == *arguments && found.authority == token.authority {
+            if found.arguments == *arguments
+                && found.authority == token.authority
+                && found.replace == replace
+            {
                 return Ok(found);
             }
         }
@@ -172,6 +184,7 @@ fn pending(dir: &Path, arguments: &Arguments, token: &Token) -> anyhow::Result<P
         authority: token.authority.clone(),
         key: create_key()?,
         host_token: secret()?,
+        replace,
     };
     journal::write_versioned(dir, PENDING, &pending)?;
     Ok(pending)
@@ -195,8 +208,9 @@ pub(super) async fn join(
     addresses: &[SocketAddr],
     token: &Token,
     pause: Duration,
+    replace: Option<String>,
 ) -> anyhow::Result<Arc<Store>> {
-    let pending = pending(dir, arguments, token)?;
+    let pending = pending(dir, arguments, token, replace)?;
     let mut errors = vec![];
     for round in 0..ROUNDS {
         if round > 0 {
@@ -239,6 +253,7 @@ async fn ask(address: SocketAddr, pending: &Pending, token: &Token) -> anyhow::R
     let clock = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     let request = serde_json::to_string(&Join {
         token: token.secret.clone(),
+        replace: pending.replace.clone(),
         clock: i64::try_from(clock)?,
         node: pending
             .arguments
@@ -280,6 +295,7 @@ fn settle(
     certificates.accept(welcome.identity.issued)?;
     let node = Node {
         arguments: pending.arguments.clone(),
+        joined_to_replace: pending.replace.clone(),
         binds,
         cluster_id: welcome.cluster_id,
         id: welcome.identity.id,
@@ -299,6 +315,11 @@ fn settle(
         host_token: pending.host_token.clone(),
         certificates,
         database: None,
+        database_volume: None,
+        data_volume: None,
+        protection_intent: false,
+        promotion: None,
+        protected_record: None,
         raft_member: None,
         raft_retiring: None,
         #[cfg(target_os = "linux")]
@@ -308,6 +329,8 @@ fn settle(
             active: welcome.members,
             ..Default::default()
         },
+        address_change: None,
+        address_recovery: None,
         removed: false,
     };
     Ok(Arc::new(Store::create(dir, node)?))
@@ -318,6 +341,7 @@ fn explain(refused: &Refused) -> String {
         Refused::UnknownToken => "集群不认识这个令牌，请重新生成".into(),
         Refused::ExpiredToken => "令牌已过期，请用 cluster token 重新生成".into(),
         Refused::UsedToken => "令牌已被另一台主机使用，请为本机重新生成".into(),
+        Refused::ReplacementUnavailable => super::i18n::text("clusterReplacementCredential").into(),
         Refused::Removed => "本机曾用此令牌加入，之后已被移出；请重新生成令牌".into(),
         Refused::BadSignature => "集群无法核实本机的密钥".into(),
         Refused::Clock { ahead } => format!(
@@ -476,7 +500,7 @@ mod tests {
         let given = arguments("--private-ip 10.0.0.2").unwrap();
         let pause = Duration::from_millis(1);
         let binds = vec!["10.0.0.2".parse().unwrap()];
-        join(dir, &given, binds, addresses, token, pause)
+        join(dir, &given, binds, addresses, token, pause, None)
             .await
             .map(|store| store.get())
     }
@@ -545,7 +569,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let given = arguments("--private-ip 10.0.0.2").unwrap();
         // Stopped with the key written and nothing said.
-        let key = pending(dir.path(), &given, &lab.token).unwrap().key;
+        let key = pending(dir.path(), &given, &lab.token, None).unwrap().key;
         assert_eq!(lab.asked.load(Ordering::SeqCst), 0);
         let kept = std::fs::read(dir.path().join(PENDING)).unwrap();
         let first = attempt(dir.path(), &[lab.address], &lab.token)
@@ -557,9 +581,17 @@ mod tests {
         let image = Store::load(dir.path()).unwrap().unwrap().image().unwrap();
         let plan = first.plan("10.0.0.1".parse().unwrap(), &image, 1, false);
         assert_eq!(
-            plan.roles[0].env["FERRY_MASTER_KEY_PREVIOUS"].0,
-            "bc".repeat(32)
+            plan.roles[0].env["FERRY_MASTER_KEY_PREVIOUS_FILE"].0,
+            "/etc/ferry/master.previous"
         );
+        let previous = plan.roles[0]
+            .files
+            .iter()
+            .find(|file| file.path == "/etc/ferry/master.previous")
+            .unwrap();
+        assert_eq!(previous.content.0, "bc".repeat(32));
+        assert_eq!(previous.mode, 0o600);
+        assert!(!plan.roles[0].env.contains_key("FERRY_MASTER_KEY_PREVIOUS"));
         // Stopped after the answer, before it was written.
         std::fs::remove_file(dir.path().join("node.json")).unwrap();
         std::fs::write(dir.path().join(PENDING), kept).unwrap();

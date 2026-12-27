@@ -26,6 +26,20 @@ pub(super) struct Container {
 
 type Answer<T> = anyhow::Result<T>;
 
+#[cfg(target_os = "linux")]
+fn disk_usage(output: &str) -> Answer<ferry_protocol::cluster::members::Space> {
+    let mut values = output.lines().last().unwrap_or_default().split_whitespace();
+    let space = ferry_protocol::cluster::members::Space {
+        available: values.next().context("missing available bytes")?.parse()?,
+        total: values.next().context("missing filesystem size")?.parse()?,
+    };
+    ensure!(
+        values.next().is_none() && space.valid(),
+        "invalid filesystem size"
+    );
+    Ok(space)
+}
+
 pub(super) trait Host: Send + Sync + 'static {
     /// Whether Docker answers at all.
     fn available(&self) -> impl Future<Output = bool> + Send;
@@ -59,7 +73,15 @@ pub(super) trait Host: Send + Sync + 'static {
     fn ready(&self, role: &Role) -> impl Future<Output = Result<(), String>> + Send;
     #[cfg(target_os = "linux")]
     /// Where that container has its database, or where a new one would.
-    fn disk_free(&self, container: Option<&str>) -> impl Future<Output = Answer<u64>> + Send;
+    fn disk_usage(
+        &self,
+        container: Option<&str>,
+        probe_image: Option<&str>,
+    ) -> impl Future<Output = Answer<ferry_protocol::cluster::members::Space>> + Send;
+    #[cfg(target_os = "linux")]
+    fn disk_free(&self, container: Option<&str>) -> impl Future<Output = Answer<u64>> + Send {
+        async move { Ok(self.disk_usage(container, None).await?.available) }
+    }
     #[cfg(target_os = "linux")]
     fn primary_sql(&self, sql: &str) -> impl Future<Output = Answer<String>> + Send;
     #[cfg(target_os = "linux")]
@@ -84,12 +106,40 @@ const PULL: Duration = Duration::from_secs(3600);
 const PROBE: Duration = Duration::from_secs(5);
 
 pub(super) async fn docker(args: &[impl AsRef<OsStr>], limit: Duration) -> anyhow::Result<String> {
+    docker_input(args, limit, None).await
+}
+
+pub(super) async fn docker_input(
+    args: &[impl AsRef<OsStr>],
+    limit: Duration,
+    input: Option<&[u8]>,
+) -> anyhow::Result<String> {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+
     let action = args[0].as_ref().to_string_lossy().into_owned();
-    let output = tokio::process::Command::new("docker")
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output();
+    let output = async {
+        let mut child = tokio::process::Command::new("docker")
+            .args(args)
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let stdin = child.stdin.take();
+        let write = async {
+            if let (Some(mut stdin), Some(bytes)) = (stdin, input) {
+                // Docker may reject the command before it reads any stdin.
+                let _ = stdin.write_all(bytes).await;
+            }
+        };
+        let (output, ()) = tokio::join!(child.wait_with_output(), write);
+        output
+    };
     let output = tokio::time::timeout(limit, output)
         .await
         .with_context(|| format!("docker {action} 超过 {}s 未完成", limit.as_secs()))?
@@ -106,7 +156,7 @@ pub(super) async fn docker(args: &[impl AsRef<OsStr>], limit: Duration) -> anyho
 
 /// `None` when Docker says that the object does not exist, which is not the
 /// same as Docker not answering.
-async fn inspect(kind: &str, name: &str) -> anyhow::Result<Option<Value>> {
+pub(super) async fn inspect(kind: &str, name: &str) -> anyhow::Result<Option<Value>> {
     let args = [kind, "inspect", "--format", "{{json .}}", name];
     match docker(&args, QUICK).await {
         Ok(text) => Ok(Some(
@@ -332,31 +382,61 @@ impl Host for Docker {
     }
 
     #[cfg(target_os = "linux")]
-    async fn disk_free(&self, container: Option<&str>) -> Answer<u64> {
+    async fn disk_usage(
+        &self,
+        container: Option<&str>,
+        probe_image: Option<&str>,
+    ) -> Answer<ferry_protocol::cluster::members::Space> {
         // Asked from inside a container: this program may itself run in one
         // that does not see Docker's directories. A new container and a new
         // volume are both kept under Docker's root.
-        let df = ["df", "-B1", "--output=avail"];
-        let mut args = match container {
-            Some(name) => vec!["exec", name],
-            None => vec!["run", "--rm", "--network", "none", "--entrypoint", "df"],
+        let df = ["df", "-B1", "--output=avail,size"];
+        let output = if let Some(name) = container {
+            let args = [
+                "exec",
+                name,
+                df[0],
+                df[1],
+                df[2],
+                "/var/lib/postgresql/data",
+            ];
+            docker(&args, PROBE).await?
+        } else {
+            let root = docker(&["info", "--format", "{{.DockerRootDir}}"], PROBE).await?;
+            let root = root.trim();
+            if !Path::new("/.dockerenv").exists()
+                && std::env::var_os("DOCKER_HOST").is_none()
+                && std::env::var_os("DOCKER_CONTEXT").is_none()
+                && let Ok(space) = super::backup::filesystem_space(Path::new(root))
+            {
+                return Ok(space);
+            }
+            let mount = format!("type=bind,src={root},dst=/docker-data,readonly");
+            let image = probe_image.unwrap_or(super::database::IMAGE);
+            let args = [
+                "run",
+                "--rm",
+                "--pull=never",
+                "--network",
+                "none",
+                "--mount",
+                &mount,
+                "--entrypoint",
+                df[0],
+                image,
+                df[1],
+                df[2],
+                "/docker-data",
+            ];
+            docker(&args, PROBE).await?
         };
-        match container {
-            Some(_) => args.extend(df.into_iter().chain(["/var/lib/postgresql/data"])),
-            None => args.extend([super::database::IMAGE, df[1], df[2], "/"]),
-        }
-        let output = docker(&args, QUICK).await?;
-        let free = output.lines().last().unwrap_or_default().trim().parse();
-        free.context("无法检查数据库磁盘空间")
+        disk_usage(&output)
     }
 
     #[cfg(target_os = "linux")]
     async fn primary_sql(&self, sql: &str) -> Answer<String> {
-        // The existing primary has POSTGRES_PASSWORD. Its value never appears in an exec argument.
-        let shell = r#"export PGPASSWORD="$POSTGRES_PASSWORD"
-exec psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d postgres"#;
         let name = container::name(super::database::ROLE);
-        private_exec(&name, shell, sql).await
+        postgres_sql(&name, sql).await
     }
 
     #[cfg(target_os = "linux")]
@@ -444,7 +524,26 @@ fi"#;
 }
 
 #[cfg(target_os = "linux")]
-async fn private_exec(name: &str, shell: &str, input: &str) -> Answer<String> {
+pub(super) async fn postgres_sql(name: &str, sql: &str) -> Answer<String> {
+    database_sql(name, "postgres", sql).await
+}
+
+#[cfg(target_os = "linux")]
+pub(super) async fn database_sql(name: &str, database: &str, sql: &str) -> Answer<String> {
+    ensure!(
+        matches!(database, "postgres" | "ferry"),
+        "Unsupported database"
+    );
+    let shell = format!(
+        r#"export PGPASSWORD="${{POSTGRES_PASSWORD:-}}"
+export PGOPTIONS="-c synchronous_commit=local"
+exec psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d {database}"#
+    );
+    private_exec(name, &shell, sql).await
+}
+
+#[cfg(target_os = "linux")]
+pub(super) async fn private_exec(name: &str, shell: &str, input: &str) -> Answer<String> {
     use std::process::Stdio;
     use tokio::io::AsyncWriteExt;
     let call = async {

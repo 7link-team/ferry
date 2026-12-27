@@ -1,4 +1,5 @@
 {
+  "error.databaseOutcomeUnknown": "The database connection closed before confirmation. Check whether the change was saved before trying again.",
   "restore.cronJobs": "Cron schedules",
   "restore.schedulerTasks": "Scheduler tasks",
   "restore.marketplace": "Marketplace feeds",
@@ -110,6 +111,7 @@
   "error.database": "Could not save or read data. Please try again later; your entered content will be kept.",
   "error.file": "The file operation failed. Please check disk space and directory permissions.",
   "server.draining": "The service is shutting down safely. Please try again later.",
+  "server.clusterMaintenance": "The cluster is undergoing maintenance. Try again later.",
   "guard.host": "The request host address is invalid.",
   "guard.request": "The operation verification header is missing.",
   "guard.origin": "Requests from this origin are not allowed.",

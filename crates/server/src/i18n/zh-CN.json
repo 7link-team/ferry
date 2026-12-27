@@ -1,4 +1,5 @@
 {
+  "error.databaseOutcomeUnknown": "数据库连接中断，结果未知。请先核对变更，再决定是否重试。",
   "restore.cronJobs": "定时任务",
   "restore.schedulerTasks": "调度计划",
   "restore.marketplace": "市场来源",
@@ -110,6 +111,7 @@
   "error.database": "保存或读取数据失败，请稍后重试；已填写内容不会清空。",
   "error.file": "文件操作失败，请检查磁盘空间和目录权限。",
   "server.draining": "服务正在安全关闭，请稍后重试。",
+  "server.clusterMaintenance": "集群维护中，请稍后重试。",
   "guard.host": "请求的主机地址无效。",
   "guard.request": "缺少操作校验标识。",
   "guard.origin": "不允许此来源发起操作。",

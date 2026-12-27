@@ -604,6 +604,7 @@ pub async fn upload(
         )
     }));
     let channel = open(&s, &scope.workspace_id, &id).await?;
+    crate::members::health::require_host_disk(&s.db, s.cluster.as_deref(), id.into()).await?;
     let windows = path.as_bytes().get(1) == Some(&b':') || path.starts_with("\\\\");
     let split = if windows {
         path.rfind(['/', '\\'])

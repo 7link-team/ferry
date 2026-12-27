@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::{path::Path as FsPath, sync::Arc};
 
 pub(crate) mod cluster;
+pub(crate) const FILE_STORAGE_AAD: &str = "platform:file-storage";
 
 pub(crate) fn cluster_selected() -> bool {
     std::env::var("FERRY_ARTIFACT_STORE").is_ok_and(|kind| kind == "cluster")
@@ -250,9 +251,7 @@ impl Configuration {
     }
     pub(crate) fn read(s: &crate::state::State, sealed: Option<&str>) -> anyhow::Result<Self> {
         let mut config: Self = match sealed {
-            Some(value) => {
-                serde_json::from_str(&s.vault.open_secret(value, "platform:file-storage")?)?
-            }
+            Some(value) => serde_json::from_str(&s.vault.open_secret(value, FILE_STORAGE_AAD)?)?,
             None => Self::default(),
         };
         if config.kind.is_empty() {
@@ -423,7 +422,7 @@ impl Configuration {
         probe(&backend, local).await.map_err(Problem::rejected)?;
         let sealed = s.vault.seal(
             &serde_json::to_string(&config).map_err(|error| crate::error::internal_fault(error))?,
-            "platform:file-storage",
+            FILE_STORAGE_AAD,
         )?;
         forget_status();
         Ok(Some(sealed))
@@ -882,6 +881,13 @@ impl ArtifactStore {
             )
         {
             tracing::warn!(%error, "cluster file operation failed");
+            if let Some(unknown) = error
+                .chain()
+                .find_map(|cause| cause.downcast_ref::<sea_orm::DbErr>())
+                .and_then(crate::error::database_outcome_unknown)
+            {
+                return unknown;
+            }
             return storage_unavailable();
         }
         crate::error::ApiError::missing()

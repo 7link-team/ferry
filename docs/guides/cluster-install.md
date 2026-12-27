@@ -5,7 +5,7 @@
 ## 准备
 
 - 使用 Linux 主机和系统级 Docker Engine。系统服务方式还需要 systemd。`scripts/cluster-install.sh` 使用 curl、Node.js 和当前检出目录中的发行版公钥验证下载。
-- 为每台主机开放网页端口（默认 TCP 443）和集群端口（默认 TCP 7443）。若需手工指定地址，使用 `--private-ip` 或 `--public-ip`。`--port` 和 `--cluster-port` 可修改监听端口。
+- 为每台主机开放 HTTP 端口 TCP 80、HTTPS 网页端口（默认 TCP 443）和集群端口（默认 TCP 7443）。若需手工指定地址，使用 `--private-ip` 或 `--public-ip`。`--port` 和 `--cluster-port` 可修改后两个端口。
 - 使用容器时，将 `FERRY_NODE_IMAGE` 指向发行版公布的节点镜像标签。下文的 `10.0.0.11` 和 `10.0.0.12` 分别代表第一台和第二台的集群地址。
 
 ## 安装第一台
@@ -49,6 +49,21 @@ sudo cat /var/lib/ferry-cluster/setup-link
 ```
 
 `FERRY_NODE_STATE_DIR` 可改为另一个绝对路径，Compose 会将它挂载到容器内的相同路径。使用自定义目录时，在后续 `cluster` 管理命令中也传入 `--state-dir`。Compose 使用 `FERRY_NODE_PORT` 和 `FERRY_NODE_CLUSTER_PORT` 选择其他端口。`docker compose down` 停止和移除 Compose 的节点程序容器。要让本机停止参与集群，使用下文的 `cluster leave`。
+
+## 域名证书
+
+首次启动时传入 `--domain` 可启用 ACME 自动签发与续期。让该域名的 DNS 指向入口，并保持每台入口的 TCP 80 可访问。验证路径返回 HTTP-01 验证内容，其他请求跳转到 HTTPS。
+
+默认使用 Let's Encrypt 生产目录。需要指定其他目录时，在每台节点的启动环境设置 `FERRY_ACME_DIRECTORY`。systemd 使用服务的 `Environment` 配置，Docker 使用 `--env FERRY_ACME_DIRECTORY`，通过 sudo 启动 Compose 时使用 `--preserve-env=FERRY_NODE_IMAGE,FERRY_ACME_DIRECTORY`。
+
+可从初始节点上传证书及其私钥。证书文件包含叶证书与中间证书，私钥文件使用 PEM 格式。
+
+```sh
+sudo /var/lib/ferry-cluster/ferry-runner-service cluster set-certificate \
+  --domain example.com --certificate /path/to/fullchain.pem --private-key /path/to/privkey.pem
+```
+
+平台管理员可通过 `GET /api/platform/domain-certificate` 查看分发进度、当前证书的到期时间和最近的错误。
 
 ## 加入其他主机
 
@@ -100,6 +115,9 @@ Swarm 的全局服务负责在目标主机上创建普通节点容器。每台�
 | 操作 | 命令与结果 |
 | --- | --- |
 | 查看节点 | `cluster status` 查看本机状态和下一步，`cluster status --json` 输出机器可读状态，`cluster version` 查看本机选中的程序版本。 |
+| 查看日志或诊断 | `cluster logs --lines 100` 查看本机节点和集群容器日志。`cluster diagnose --output cluster.tar` 保存不含密钥的状态摘要。 |
+| 释放应急空间 | `cluster free-space` 删除本机 1 GiB 预留文件。 |
+| 更换副本机器 | 在主库机器运行 `cluster token --replace <旧成员编号>`，在新机器用此令牌运行 `cluster replace <旧成员编号> --join <地址> --token <文件>`，并加上常用的本机 IP 参数。新副本补齐后再移除旧机器。 |
 | 暂停或恢复 | `cluster pause` 保存暂停状态，Docker 重启后仍保持。运行 `cluster continue` 恢复。 |
 | 更换安装方式 | 停止旧安装者，再使用新的安装方式，以同一状态目录运行 `cluster start --takeover`。 |
 | 离开本机 | 多节点部署先在健康成员执行 `cluster remove <成员编号>`，再在本机运行 `cluster leave` 写入离开标记。重新运行旧容器和 Compose 配置时，离开标记仍生效。显式重新加入时使用新的加入令牌。 |

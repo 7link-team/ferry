@@ -284,6 +284,50 @@ async fn a_lost_answer_is_looked_up_by_its_revision() {
     assert!(a.look_up("y", held, lost()).await.is_err());
 }
 
+#[tokio::test]
+async fn a_protected_readback_writes_a_fence_at_the_exact_revision() {
+    let lab = Lab::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let a = lab.server("a").on_route(DatabaseRoute::new(dir.path()));
+    let held = a.create("x", "").await.unwrap().unwrap();
+    lab.db
+        .execute_unprepared("UPDATE cluster_leases SET updated_at = 0 WHERE name = 'x'")
+        .await
+        .unwrap();
+    let lost = || DbErr::Conn(sea_orm::RuntimeErr::Internal("lost".into()));
+    assert!(a.look_up("x", new_revision(), lost()).await.is_err());
+    let row = || leases::Entity::find_by_id("x").one(&lab.db);
+    assert_eq!(row().await.unwrap().unwrap().updated_at, 0);
+    assert_eq!(a.look_up("x", held, lost()).await.unwrap(), Some(held));
+    assert!(row().await.unwrap().unwrap().updated_at > 0);
+}
+
+#[tokio::test]
+async fn reopening_holds_takeover_but_allows_the_current_holder_to_renew() {
+    let lab = Lab::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("database-route.json"),
+        br#"{"protected":true,"primary":"1","generation":"first"}"#,
+    )
+    .unwrap();
+    let a = lab.server("a");
+    let b = lab.server("b").on_route(DatabaseRoute::new(dir.path()));
+    let held = a.create("x", "").await.unwrap().unwrap();
+    b.get("x").await.unwrap();
+    b.watched().get_mut("x").unwrap().since = Instant::now() - TAKEOVER_WINDOW;
+    std::fs::write(
+        dir.path().join("database-route.json"),
+        br#"{"protected":true,"primary":"1","generation":"second"}"#,
+    )
+    .unwrap();
+    assert_eq!(b.create("x", "b").await.unwrap(), None);
+    assert!(!b.remove_abandoned("x", held).await.unwrap());
+    assert_eq!(b.sweep(Duration::ZERO).await.unwrap(), 0);
+    assert!(a.update("x", "renewed", held).await.unwrap().is_some());
+    assert_eq!(b.get("x").await.unwrap().unwrap().value, "renewed");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn names_every_database_can_hold_are_the_only_ones() {
     let lab = Lab::new().await;

@@ -1,5 +1,5 @@
 use super::super::{
-    host::{Docker, docker},
+    host::{Docker, Host, docker},
     node, preflight,
 };
 use super::{Action, Arguments, Store, Token, ask, directory, follow, join, journal, runtime};
@@ -84,6 +84,28 @@ pub(crate) fn lock(root: &Path, name: &str) -> anyhow::Result<File> {
 
 pub(crate) fn active(root: &Path) -> anyhow::Result<bool> {
     Ok(Installation::load(root)?.is_some_and(|state| state.mode == Mode::Active))
+}
+
+pub(super) fn log_command(root: &Path, lines: &str) -> anyhow::Result<tokio::process::Command> {
+    let state = Installation::load(root)?.context(text("clusterDiagnosticsNodeMissing"))?;
+    Ok(match state.owner {
+        Owner::Service(name) => {
+            let mut command = tokio::process::Command::new("journalctl");
+            command.args([
+                "--unit",
+                &format!("{name}.service"),
+                "--lines",
+                lines,
+                "--no-pager",
+            ]);
+            command
+        }
+        Owner::Container => {
+            let mut command = tokio::process::Command::new("docker");
+            command.args(["logs", "--tail", lines, NODE_CONTAINER]);
+            command
+        }
+    })
 }
 
 pub(crate) fn service_owner(root: &Path, name: &str) -> anyhow::Result<Option<bool>> {
@@ -193,6 +215,7 @@ pub(super) fn start(
     container: bool,
     takeover: bool,
     restore: Option<super::Restore>,
+    replacement: Option<String>,
 ) -> anyhow::Result<()> {
     ensure!(unsafe { libc::geteuid() } == 0, "请以 root 运行");
     ensure!(root.is_absolute(), "--state-dir 必须是绝对路径");
@@ -225,6 +248,16 @@ pub(super) fn start(
     let dir = directory(&root);
     let store = Store::load(&dir)?;
     let previous = store.as_ref().map(Store::get);
+    if let Some(old) = &replacement {
+        ensure!(
+            previous
+                .as_ref()
+                .is_none_or(|node| node.joined_to_replace.as_ref() == Some(old))
+                || state.mode == Mode::Left,
+            "{}",
+            text("clusterReplacementNeedsNew"),
+        );
+    }
     if replacing_owner || state.mode == Mode::Left || store.is_none() {
         gate.try_lock().context("请先停止原有启动器")?;
     }
@@ -302,7 +335,8 @@ pub(super) fn start(
         }
         ensure!(
             store.get().arguments == arguments,
-            "启动参数与已安装节点不同，请使用原参数"
+            "{}",
+            text("clusterAddressStartMismatch")
         );
         if restore.is_some() {
             eprintln!("本机已有集群，未再次恢复。");
@@ -359,6 +393,7 @@ pub(super) fn start(
                     &join,
                     token,
                     Duration::from_secs(2),
+                    replacement,
                 ),
             )?,
             None if !rejoining && restore.is_some() => {
@@ -528,6 +563,111 @@ pub(crate) fn worker() -> anyhow::Result<()> {
         })
 }
 
+pub(super) fn recover(root: &Path, requested: Option<&str>) -> anyhow::Result<()> {
+    use crate::cluster::{backup::disaster, container, database};
+    let operation = lock(root, "operation.lock")?;
+    operation.try_lock()?;
+    let mut state = Installation::load(root)?.context("Cluster installation is missing")?;
+    ensure!(
+        state.mode != Mode::Left,
+        "{}",
+        super::recovery::message("runner.recoverUnavailable")
+    );
+    let dir = directory(root);
+    let _maintenance = runtime()?.block_on(crate::cluster::upgrade::ordinary_installation(&dir))?;
+    let stage = root.join("recovering");
+    let saved = root.join("recovering-original");
+    let cutover = root.join("recover-cutover");
+    if !cutover.try_exists()? {
+        let store =
+            Store::load(&dir)?.context(super::recovery::message("runner.recoverUnavailable"))?;
+        let node = store.get();
+        ensure!(
+            !node.removed,
+            "{}",
+            super::recovery::message("runner.recoverUnavailable")
+        );
+        let rt = runtime()?;
+        let copy = rt.block_on(disaster::show_and_select(&dir, &store, requested))?;
+        let copy_id = copy.id.clone();
+        eprintln!("{}", super::recovery::message("runner.recoverLoss"));
+        eprintln!("{}", super::recovery::message("runner.recoverPower"));
+        eprintln!("{}", super::recovery::message("runner.recoverConfirm"));
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        disaster::confirm(&answer)?;
+
+        state.mode = Mode::Paused;
+        state.save(root)?;
+        let worker = lock(root, "worker.lock")?;
+        let then = std::time::Instant::now();
+        while worker.try_lock().is_err() {
+            ensure!(then.elapsed() < WAIT, "Cluster worker did not stop");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let store =
+            Store::load(&dir)?.context(super::recovery::message("runner.recoverUnavailable"))?;
+        secure_dir(&stage)?;
+        rt.block_on(async {
+            let filter = format!("label={}={}", container::LABEL_CLUSTER, node.cluster_id);
+            let running = docker(&["ps", "-q", "--filter", &filter], WAIT).await?;
+            for id in running.lines() {
+                docker(&["stop", "--timeout", "5", id], WAIT).await?;
+            }
+            disaster::prepare(&stage, &store, copy).await
+        })?;
+        journal::write(root, "recover-cutover", copy_id.as_bytes())?;
+    } else if let Some(requested) = requested {
+        ensure!(
+            fs::read_to_string(&cutover)? == requested,
+            "{}",
+            super::recovery::message("runner.recoverSelect")
+        );
+    }
+    if stage.exists() {
+        ensure!(
+            state.mode == Mode::Paused && Store::load(&stage)?.is_some(),
+            "Prepared recovery is missing or the old installation is running"
+        );
+        let retired = disaster::retired(&stage)?.context("Missing retired cluster record")?;
+        runtime()?.block_on(async {
+            let host = Docker::new(&stage, &stage.join("sockets"))?;
+            for name in [
+                container::name(node::SERVER),
+                container::name(database::ROLE),
+            ] {
+                if let Some(found) = host.container(&name).await? {
+                    ensure!(
+                        found.cluster_id.as_deref() == Some(&retired.cluster_id) && !found.running,
+                        "Existing container is running or has unexpected ownership"
+                    );
+                    host.remove(&name).await?;
+                }
+            }
+            anyhow::Ok(())
+        })?;
+        if !saved.exists() {
+            crate::update::durable_rename(&dir, &saved, false)?;
+            File::open(root)?.sync_all()?;
+        }
+        crate::update::durable_rename(&stage, &dir, false)?;
+        File::open(root)?.sync_all()?;
+    }
+    let retired = disaster::retired(&dir)?.context("Missing retired cluster record")?;
+    let archive = root.join(format!("departed-{}", retired.cluster_id));
+    if saved.exists() {
+        crate::update::durable_rename(&saved, &archive, false)?;
+    }
+    state.mode = Mode::Active;
+    state.save(root)?;
+    if let Owner::Service(name) = state.owner {
+        crate::service::control_system(&name, "start")?;
+    }
+    remove_file(&cutover)?;
+    File::open(root)?.sync_all()?;
+    disaster::report(&dir)
+}
+
 pub(super) fn change(
     root: &Path,
     mode: Mode,
@@ -552,7 +692,22 @@ pub(super) fn change(
         return Ok(());
     }
     let dir = directory(root);
+    let _maintenance = runtime()?.block_on(crate::cluster::upgrade::ordinary_installation(&dir))?;
     let node = Store::load(&dir)?.map(|store| store.get());
+    if mode == Mode::Left
+        && let Some(node) = &node
+    {
+        ensure!(
+            node.removed
+                || (!node.protection_intent
+                    && node
+                        .protected_record
+                        .as_ref()
+                        .is_none_or(|record| !record.protected)),
+            "{}",
+            text("clusterRemoveBeforeLeave")
+        );
+    }
     state.mode = mode;
     state.save(root)?;
     remove_file(&root.join(CREDENTIAL))?;
@@ -640,6 +795,7 @@ pub(super) fn swarm_stack(
     join: &str,
     first: &str,
     secret: &str,
+    replace: Option<u64>,
 ) -> anyhow::Result<()> {
     for address in join.split(',') {
         join::address(address).map_err(anyhow::Error::msg)?;
@@ -659,12 +815,13 @@ pub(super) fn swarm_stack(
     let secret = stack_value(secret)?;
     let root = stack_value(root_text)?;
     let mount = stack_value(&format!("{parent}:{parent}"))?;
+    let replace = replace.map_or_else(String::new, |id| format!(", \"--replace\", \"{id}\""));
     println!(
         r#"version: "3.8"
 services:
   installer:
     image: {image}
-    command: ["cluster", "swarm-install", "--state-dir", {root}, "--image", {image}, "--join", {join}, "--first", {first}]
+    command: ["cluster", "swarm-install", "--state-dir", {root}, "--image", {image}, "--join", {join}, "--first", {first}{replace}]
     environment:
       SWARM_NODE_HOSTNAME: "{{{{.Node.Hostname}}}}"
     volumes:
@@ -693,6 +850,7 @@ pub(super) fn swarm_install(
     image: &str,
     join: &str,
     first: &str,
+    replace: Option<u64>,
 ) -> anyhow::Result<()> {
     let hostname = std::env::var("SWARM_NODE_HOSTNAME").context("缺少 Swarm 主机名")?;
     if hostname == first {
@@ -715,7 +873,7 @@ pub(super) fn swarm_install(
             // Check both Docker and the durable mark each time.
             tokio::select! {
                 _ = stopped.recv() => return Ok(()),
-                result = ensure_swarm_node(root, image, join, &credential) => { result?; }
+                result = ensure_swarm_node(root, image, join, &credential, replace) => { result?; }
             }
             tokio::select! {
                 _ = stopped.recv() => return Ok(()),
@@ -730,6 +888,7 @@ async fn ensure_swarm_node(
     image: &str,
     join: &str,
     credential: &Token,
+    replace: Option<u64>,
 ) -> anyhow::Result<()> {
     if let Some(state) = Installation::load(root)? {
         if state.mode != Mode::Active || state.owner != Owner::Container {
@@ -787,14 +946,21 @@ async fn ensure_swarm_node(
         "FERRY_CLUSTER_INSTALLATION=stack",
         image,
         "cluster",
-        "start",
+    ];
+    let old = replace.map(|id| id.to_string());
+    if let Some(old) = old.as_deref() {
+        args.extend(["replace", old]);
+    } else {
+        args.push("start");
+    }
+    args.extend([
         "--state-dir",
         root,
         "--join",
         join,
         "--token",
         credential_path,
-    ];
+    ]);
     if let Some(address) = &address {
         args.extend(["--private-ip", address.as_str()]);
     }
@@ -807,6 +973,37 @@ async fn ensure_swarm_node(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paused_installation_uses_its_local_log_source() {
+        let root = tempfile::tempdir().unwrap();
+        let mut installed = Installation {
+            owner: Owner::Service("local-node".into()),
+            mode: Mode::Paused,
+            used_token: None,
+        };
+        installed.save(root.path()).unwrap();
+        let command = log_command(root.path(), "25").unwrap();
+        assert_eq!(command.as_std().get_program(), "journalctl");
+        assert!(command.as_std().get_args().eq([
+            "--unit",
+            "local-node.service",
+            "--lines",
+            "25",
+            "--no-pager",
+        ]));
+
+        installed.owner = Owner::Container;
+        installed.save(root.path()).unwrap();
+        let command = log_command(root.path(), "25").unwrap();
+        assert_eq!(command.as_std().get_program(), "docker");
+        assert!(
+            command
+                .as_std()
+                .get_args()
+                .eq(["logs", "--tail", "25", NODE_CONTAINER])
+        );
+    }
 
     #[test]
     fn ownership_requires_an_explicit_handover_and_pause_survives_it() {

@@ -1,4 +1,5 @@
 {
+  "error.databaseOutcomeUnknown": "資料庫連線中斷，結果未知。請先核對變更，再決定是否重試。",
   "restore.cronJobs": "排程任務",
   "restore.schedulerTasks": "排程設定",
   "restore.marketplace": "市集來源",
@@ -110,6 +111,7 @@
   "error.database": "儲存或讀取資料失敗，請稍後重試；已填寫的內容不會清空。",
   "error.file": "檔案操作失敗，請檢查磁碟空間和目錄權限。",
   "server.draining": "服務正在安全關閉，請稍後重試。",
+  "server.clusterMaintenance": "叢集維護中，請稍後重試。",
   "guard.host": "請求的主機位址無效。",
   "guard.request": "缺少操作驗證標頭。",
   "guard.origin": "不允許此來源發起操作。",

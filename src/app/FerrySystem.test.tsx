@@ -31,14 +31,41 @@ it("shows the server verdict and unmet conditions, with links and terms under De
     files_without_copies: 2,
     details: { links: ["connection"], term: 8 },
   };
-  vi.spyOn(api, "api").mockResolvedValue(overview);
+  vi.spyOn(api, "api").mockImplementation(async path => {
+    if (path.endsWith("/protection")) return { switch_targets: [] };
+    if (path.endsWith("/domain-certificate")) return { phase: "failed", error: "validation", entries: 0, confirmed: 0 };
+    return overview;
+  });
   await act(async () => root.render(<FerrySystem route={{ ...route, item: "ferry-system" }} />));
   expect(host.querySelector('[data-verdict]')?.getAttribute("data-verdict")).toBe("red");
   expect(host.textContent).toContain("Files missing copies: 2");
+  expect(host.querySelector("[data-domain-certificate]")?.textContent).toContain("The issuer could not verify the domain.");
   expect(host.textContent).not.toContain("successful backup from the last");
   expect(host.querySelector("section details")?.hasAttribute("open")).toBe(false);
   expect(host.querySelector("details pre")?.textContent).toContain('"term": 8');
   expect(host.querySelector('a[href*="/workspaces/3/"]')?.textContent).toContain("App 1");
+});
+
+it("shows a failed upgrade and closes protection actions during maintenance", async () => {
+  const overview: OverviewData = {
+    verdict: { level: "grey", conditions: [] },
+    stopped_apps: [], machines: [], details: {},
+    upgrade: { version: "2.0.0", phase: "backup", failed: true, next_command: "ferry cluster upgrade --continue" },
+  };
+  vi.spyOn(api, "api").mockImplementation(async path => {
+    if (path.endsWith("/protection")) return { maintenance: true, can_protect: true, switch_targets: ["20"] };
+    if (path.endsWith("/domain-certificate")) return { phase: "unconfigured", entries: 0, confirmed: 0 };
+    return overview;
+  });
+  await act(async () => root.render(<FerrySystem route={{ ...route, item: "ferry-system" }} />));
+  const upgrade = host.querySelector("[data-system-upgrade]")!;
+  expect(upgrade.textContent).toContain("2.0.0");
+  expect(upgrade.textContent).toContain("Create backup");
+  expect(upgrade.querySelector("[role=alert]")).not.toBeNull();
+  expect(upgrade.querySelector("code")?.textContent).toBe("ferry cluster upgrade --continue");
+  const protection = host.querySelector("[data-database-protection]")!;
+  expect(protection.textContent).toContain("The database is under maintenance.");
+  expect(protection.querySelector("button, form")).toBeNull();
 });
 
 it("shows exact file loss and reauthentication before removal", async () => {
@@ -114,5 +141,8 @@ it("puts the join credential on stdin for every installation method", () => {
     expect(command.split(credential.secret)).toHaveLength(2);
     expect(command).toContain("10.0.0.1:7443");
     expect(command).not.toContain("--token abc.def");
+    const replacement = joinCommand(credential, way, "test/node:1", "first", "second", "20");
+    expect(replacement).toContain(way === "compose" ? '["cluster","replace","20","--join"'
+      : way === "stack" ? "--replace '20'" : "cluster replace '20' --join");
   }
 });

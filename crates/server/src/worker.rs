@@ -3,6 +3,7 @@
 mod resources;
 
 use crate::{
+    cluster::database_route::DatabaseRoute,
     lock,
     snowflake::{Generator, TTL},
 };
@@ -56,13 +57,23 @@ pub fn hostname() -> String {
 }
 
 impl Worker {
-    /// Replicas starting together can pick the same slot (MySQL snapshots) or
-    /// fail certification on a cluster; each retry sees the others' result.
+    #[cfg(test)]
     pub async fn allocate(db: &DatabaseConnection, instance: &str) -> anyhow::Result<Self> {
+        Self::allocate_on_route(db, instance, None).await
+    }
+
+    /// Retry contention for a slot, but leave an unanswered cluster commit for
+    /// the next authorized process to reconcile from its durable identity.
+    pub(crate) async fn allocate_on_route(
+        db: &DatabaseConnection,
+        instance: &str,
+        route: Option<&DatabaseRoute>,
+    ) -> anyhow::Result<Self> {
         let mut attempt = 0;
         loop {
-            match Self::try_allocate(db, instance).await {
-                Err(error) if attempt < 10 => {
+            let mut commit_started = false;
+            match Self::try_allocate(db, instance, route, &mut commit_started).await {
+                Err(error) if attempt < 10 && (route.is_none() || !commit_started) => {
                     attempt += 1;
                     tracing::debug!(%error, attempt, "retrying worker id allocation");
                     let jitter = u64::from(uuid::Uuid::new_v4().as_bytes()[0]);
@@ -72,7 +83,12 @@ impl Worker {
             }
         }
     }
-    async fn try_allocate(db: &DatabaseConnection, instance: &str) -> anyhow::Result<Self> {
+    async fn try_allocate(
+        db: &DatabaseConnection,
+        instance: &str,
+        route: Option<&DatabaseRoute>,
+        commit_started: &mut bool,
+    ) -> anyhow::Result<Self> {
         let started = Instant::now();
         let now = crate::db::now();
         let tx = db.begin().await?;
@@ -86,6 +102,7 @@ impl Worker {
             .order_by_asc(Column::WorkerId)
             .all(&tx)
             .await?;
+        let reclaim = route.is_none_or(DatabaseRoute::may_reclaim);
         let id = rows
             .iter()
             .find(|r| r.instance_id == instance)
@@ -93,7 +110,8 @@ impl Worker {
             .or_else(|| {
                 (0..1024).find(|id| {
                     rows.iter().all(|r| {
-                        r.worker_id != *id || r.heartbeat_at < now - TTL.as_millis() as i64
+                        r.worker_id != *id
+                            || (reclaim && r.heartbeat_at < now - TTL.as_millis() as i64)
                     })
                 })
             })
@@ -110,6 +128,10 @@ impl Worker {
             info: Some(identity.clone()),
         };
         if let Some(previous) = rows.iter().find(|r| r.worker_id == id) {
+            anyhow::ensure!(
+                previous.instance_id == instance || route.is_none_or(DatabaseRoute::may_reclaim),
+                "worker slot reuse is waiting for database recovery"
+            );
             let changed = Entity::update_many()
                 .set(ActiveModel {
                     instance_id: Set(instance.into()),
@@ -146,6 +168,7 @@ impl Worker {
             "lost worker-id allocation lock"
         );
         lock::release(&tx, "worker-id", instance).await?;
+        *commit_started = true;
         tx.commit().await?;
         let generator = Arc::new(Generator::new(id as u16, started)?);
         // Also refuse startup when a database operation took longer than TTL.
@@ -354,6 +377,33 @@ mod tests {
         assert_eq!(c.id, 0);
         c.release(&db).await.unwrap();
         assert_eq!(Worker::allocate(&db, "d").await.unwrap().id, 0);
+    }
+
+    #[tokio::test]
+    async fn a_reopened_cluster_uses_free_worker_slots_before_reclaiming_any() {
+        let (dir, db) = database().await;
+        crate::schema::migrate(&db, None).await.unwrap();
+        let a = Worker::allocate(&db, "a").await.unwrap();
+        Entity::update_many()
+            .col_expr(Column::HeartbeatAt, Expr::value(0))
+            .filter(Column::WorkerId.eq(a.id))
+            .exec(&db)
+            .await
+            .unwrap();
+        std::fs::write(
+            dir.path().join("database-route.json"),
+            br#"{"protected":true,"primary":"1","generation":"opened"}"#,
+        )
+        .unwrap();
+        let route = DatabaseRoute::new(dir.path());
+        let b = Worker::allocate_on_route(&db, "b", Some(&route))
+            .await
+            .unwrap();
+        assert_eq!(b.id, 1);
+        let a_again = Worker::allocate_on_route(&db, "a", Some(&route))
+            .await
+            .unwrap();
+        assert_eq!(a_again.id, 0);
     }
     #[tokio::test]
     async fn losing_the_worker_id_ends_the_heartbeat() {

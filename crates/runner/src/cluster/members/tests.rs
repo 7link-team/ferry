@@ -50,6 +50,12 @@ impl Lab {
         }
         for host in &mut lab.hosts {
             host.store.update_members(lab.members.clone()).unwrap();
+            host.store
+                .route
+                .send_replace(super::super::failover::route::Route {
+                    generation: Some("test".into()),
+                    ..Default::default()
+                });
             host.serve(database().await);
         }
         lab
@@ -67,6 +73,7 @@ impl Lab {
         self.members.active.push(Member {
             id: node.id.clone(),
             name: format!("host-{index}"),
+            domain: None,
             place: node.arguments.place(),
             role,
             serial: node.certificates.serial.clone(),
@@ -74,6 +81,7 @@ impl Lab {
             host_id: None,
             online: true,
             paths: vec![],
+            health: Default::default(),
         });
         let store = Arc::new(Store::create(dir.path(), node).unwrap());
         self.hosts.push(Host {
@@ -123,11 +131,28 @@ async fn database() -> SocketAddr {
         while let Ok((mut stream, _)) = listener.accept().await {
             tokio::spawn(async move {
                 let (mut read, mut write) = stream.split();
+                if let Ok(first) = read.read_u8().await {
+                    if first == 0 {
+                        // The test SQL client uses PostgreSQL's empty v3 startup packet.
+                        if read.read_exact(&mut [0; 8]).await.is_err() {
+                            return;
+                        }
+                    } else if write.write_u8(first).await.is_err() {
+                        return;
+                    }
+                }
                 let _ = tokio::io::copy(&mut read, &mut write).await;
             });
         }
     });
     address
+}
+
+async fn database_dial(peers: &Peers) -> anyhow::Result<channel::Stream> {
+    let mut stream = peers.dial(Purpose::Database).await?;
+    let _ = super::super::join::write(&mut stream, &Some("test")).await;
+    let _ = stream.write_all(&[0, 0, 0, 9, 0, 3, 0, 0, 0]).await;
+    Ok(stream)
 }
 
 async fn echo(stream: &mut (impl AsyncReadExt + AsyncWriteExt + Unpin)) -> bool {
@@ -143,7 +168,12 @@ async fn members_reach_the_database_and_the_server_of_the_first_host() {
     let lab = Lab::new(3).await;
     for host in &lab.hosts[1..] {
         for purpose in [Purpose::Database, Purpose::Server] {
-            assert!(echo(&mut host.peers.dial(purpose).await.unwrap()).await);
+            let mut stream = if purpose == Purpose::Database {
+                database_dial(&host.peers).await.unwrap()
+            } else {
+                host.peers.dial(purpose).await.unwrap()
+            };
+            assert!(echo(&mut stream).await);
         }
     }
     // A host without either offers neither.
@@ -159,8 +189,8 @@ async fn members_reach_the_database_and_the_server_of_the_first_host() {
 #[tokio::test]
 async fn a_removed_member_loses_what_it_has_and_gets_nothing_new() {
     let mut lab = Lab::new(3).await;
-    let mut gone = lab.hosts[1].peers.dial(Purpose::Database).await.unwrap();
-    let mut stays = lab.hosts[2].peers.dial(Purpose::Database).await.unwrap();
+    let mut gone = database_dial(&lab.hosts[1].peers).await.unwrap();
+    let mut stays = database_dial(&lab.hosts[2].peers).await.unwrap();
     assert!(echo(&mut gone).await && echo(&mut stays).await);
     // Only told to the others: the removed one may not listen any more.
     let (removed, peers) = (lab.hosts[1].store.get(), lab.hosts[1].peers.clone());
@@ -175,7 +205,7 @@ async fn a_removed_member_loses_what_it_has_and_gets_nothing_new() {
         "its connection ends"
     );
     assert!(echo(&mut stays).await, "the others' do not");
-    let mut again = peers.dial(Purpose::Database).await.unwrap();
+    let mut again = database_dial(&peers).await.unwrap();
     assert!(!echo(&mut again).await);
     look_around(kept.store.clone(), peers, None).await;
     assert!(kept.store.get().removed, "it hears why");
@@ -188,7 +218,7 @@ async fn an_offline_renewal_works_until_the_member_is_removed() {
     let serial = kept.store.get().certificates.serial;
     kept.store.renew_alone(None).unwrap();
     assert_ne!(kept.store.get().certificates.serial, serial);
-    let mut live = kept.peers.dial(Purpose::Database).await.unwrap();
+    let mut live = database_dial(&kept.peers).await.unwrap();
     assert!(echo(&mut live).await);
     lab.announce(|members| {
         let removed = members.active.pop().unwrap();
@@ -199,7 +229,7 @@ async fn an_offline_renewal_works_until_the_member_is_removed() {
         .await
         .unwrap();
     assert!(matches!(end, Ok(0) | Err(_)));
-    let mut again = kept.peers.dial(Purpose::Database).await.unwrap();
+    let mut again = database_dial(&kept.peers).await.unwrap();
     assert!(!echo(&mut again).await);
     tokio::time::timeout(
         Duration::from_secs(5),
@@ -214,25 +244,25 @@ async fn an_offline_renewal_works_until_the_member_is_removed() {
 async fn a_stopped_certificate_is_refused_even_for_a_member() {
     let mut lab = Lab::new(2).await;
     let serial = lab.hosts[1].store.get().certificates.serial;
-    assert!(echo(&mut lab.hosts[1].peers.dial(Purpose::Database).await.unwrap()).await);
+    assert!(echo(&mut database_dial(&lab.hosts[1].peers).await.unwrap()).await);
     lab.announce(|members| members.denied.push(serial));
-    let mut stream = lab.hosts[1].peers.dial(Purpose::Database).await.unwrap();
+    let mut stream = database_dial(&lab.hosts[1].peers).await.unwrap();
     assert!(!echo(&mut stream).await);
     // Its renewed one is another one.
     lab.hosts[1].store.renew_alone(None).unwrap();
-    assert!(echo(&mut lab.hosts[1].peers.dial(Purpose::Database).await.unwrap()).await);
+    assert!(echo(&mut database_dial(&lab.hosts[1].peers).await.unwrap()).await);
 }
 
 #[tokio::test]
 async fn open_connections_survive_a_renewal_on_both_sides() {
     let lab = Lab::new(2).await;
-    let mut open = lab.hosts[1].peers.dial(Purpose::Database).await.unwrap();
+    let mut open = database_dial(&lab.hosts[1].peers).await.unwrap();
     assert!(echo(&mut open).await);
     for host in &lab.hosts {
         host.store.renew_alone(None).unwrap();
     }
     assert!(echo(&mut open).await);
-    assert!(echo(&mut lab.hosts[1].peers.dial(Purpose::Database).await.unwrap()).await);
+    assert!(echo(&mut database_dial(&lab.hosts[1].peers).await.unwrap()).await);
 }
 
 #[tokio::test]
@@ -247,7 +277,7 @@ async fn a_dead_address_is_passed_over_and_a_better_one_taken_up_again() {
         place.private = vec!["::1".parse().unwrap()];
     });
     let peers = lab.hosts[1].peers.clone();
-    assert!(echo(&mut peers.dial(Purpose::Database).await.unwrap()).await);
+    assert!(echo(&mut database_dial(&peers).await.unwrap()).await);
     peers.check().await;
     let paths = peers.paths().borrow().clone();
     assert_eq!(paths.len(), 2, "one result for every way");
@@ -269,7 +299,7 @@ async fn a_dead_address_is_passed_over_and_a_better_one_taken_up_again() {
             .iter()
             .all(|path| path.error.is_none())
     );
-    assert!(echo(&mut peers.dial(Purpose::Database).await.unwrap()).await);
+    assert!(echo(&mut database_dial(&peers).await.unwrap()).await);
 }
 
 /// The address leads somewhere, but not to the member it is said to be.
@@ -292,6 +322,9 @@ async fn another_member_at_the_address_is_not_taken_for_the_right_one() {
 struct Answers {
     calls: Vec<String>,
     next: Vec<Synced>,
+    reference_offset_ms: i64,
+    reports: Vec<Sync>,
+    signed_at: Vec<i64>,
 }
 
 async fn server(authority: Authority, answers: Arc<Mutex<Answers>>) -> SocketAddr {
@@ -302,9 +335,12 @@ async fn server(authority: Authority, answers: Arc<Mutex<Answers>>) -> SocketAdd
         answers
             .calls
             .push(format!("sync {} {}", report.id, report.version));
+        let version = report.version;
+        answers.reports.push(report);
+        answers.signed_at.push(proof.sent_at);
         Json(match answers.next.len() {
             0 => Synced::Members(Members {
-                version: report.version,
+                version,
                 ..Default::default()
             }),
             _ => answers.next.remove(0),
@@ -322,6 +358,15 @@ async fn server(authority: Authority, answers: Arc<Mutex<Answers>>) -> SocketAdd
             issued: issued.unwrap(),
         })
     };
+    let clock_answers = answers.clone();
+    let clock = move || async move {
+        let server_ms = now();
+        let offset = clock_answers.lock().unwrap().reference_offset_ms;
+        Json(ClockSample {
+            server_ms,
+            reference_ms: server_ms + offset,
+        })
+    };
     let note = answers;
     let renew = move |Json(proof): Json<ferry_protocol::cluster::members::SignedCall>| async move {
         let body: Renew = serde_json::from_str(&proof.payload.0).unwrap();
@@ -334,6 +379,7 @@ async fn server(authority: Authority, answers: Arc<Mutex<Answers>>) -> SocketAdd
         Json(issue("c-1", &authority, &body.public_key, id, names, 365).unwrap())
     };
     let app = Router::new()
+        .route(&format!("{INTERNAL}/clock"), post(clock))
         .route(&format!("{INTERNAL}/sync"), post(sync))
         .route(&format!("{INTERNAL}/register"), post(register))
         .route(&format!("{INTERNAL}/renew"), post(renew));
@@ -341,6 +387,43 @@ async fn server(authority: Authority, answers: Arc<Mutex<Answers>>) -> SocketAdd
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await });
     address
+}
+
+#[tokio::test]
+async fn clock_skew_is_reported_without_renewing_and_does_not_prevent_sync() {
+    use ferry_protocol::cluster::members::{Filesystem, Space};
+    let dir = tempfile::tempdir().unwrap();
+    let (store, answers, server) = alone(dir.path(), "7", MemberRole::Server).await;
+    answers.lock().unwrap().reference_offset_ms = -40_000;
+    store
+        .update(|node| node.certificates.valid_until = now())
+        .unwrap();
+    store.disks.send_replace(
+        [(
+            Filesystem::Docker,
+            Space {
+                available: 9,
+                total: 100,
+            },
+        )]
+        .into(),
+    );
+    let peers = Peers::new(store.clone());
+    assert!(step(&store, &server, &peers, None, None).await.unwrap());
+    {
+        let answer = answers.lock().unwrap();
+        assert_eq!(answer.calls, ["sync 7 0"]);
+        assert!(answer.signed_at[0].abs_diff(now()) < 2_000);
+        let report = &answer.reports[0];
+        assert!(report.clock_offset_ms.unwrap() > 30_000);
+        assert!(report.disks[&Filesystem::Docker].below(10));
+    }
+    answers.lock().unwrap().reference_offset_ms = 0;
+    assert!(step(&store, &server, &peers, None, None).await.unwrap());
+    assert_eq!(
+        answers.lock().unwrap().calls,
+        ["sync 7 0", "sync 7 0", "renew 7"]
+    );
 }
 
 async fn alone(
@@ -397,11 +480,46 @@ async fn a_removed_host_stops_asking_also_after_a_restart() {
     answers.lock().unwrap().next.push(Synced::Removed);
     let (health, seen) = watch::channel(Health::Waiting(String::new()));
     let (server, peers) = (Arc::new(server), Peers::new(store.clone()));
-    keep(store, server.clone(), peers.clone(), health.clone(), TICK).await;
+    keep(
+        store,
+        server.clone(),
+        peers.clone(),
+        health.clone(),
+        TICK,
+        #[cfg(target_os = "linux")]
+        watch::channel(super::super::replica::Snapshot::default()).1,
+        watch::channel(super::super::failover::Status::default()).1,
+    )
+    .await;
     assert!(matches!(&*seen.borrow(), Health::Refused(why) if why.contains("移出")));
     let again = Arc::new(Store::load(dir.path()).unwrap().unwrap());
-    keep(again, server, peers, health, TICK).await;
+    keep(
+        again,
+        server,
+        peers,
+        health,
+        TICK,
+        #[cfg(target_os = "linux")]
+        watch::channel(super::super::replica::Snapshot::default()).1,
+        watch::channel(super::super::failover::Status::default()).1,
+    )
+    .await;
     assert_eq!(answers.lock().unwrap().calls.len(), 1);
+}
+
+#[tokio::test]
+async fn the_original_database_host_can_be_removed_under_protection() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, answers, server) = alone(dir.path(), "1", MemberRole::Database).await;
+    let mut record = crate::cluster::failover::Record::default();
+    record.protected = true;
+    store.decision.send_replace(record);
+    answers.lock().unwrap().next.push(Synced::Removed);
+    let peers = Peers::new(store.clone());
+    assert!(!step(&store, &server, &peers, None, None).await.unwrap());
+    let kept = Store::load(dir.path()).unwrap().unwrap().get();
+    assert!(kept.removed);
+    assert_eq!(kept.id, "1");
 }
 
 #[tokio::test]
@@ -423,7 +541,7 @@ async fn a_certificate_is_renewed_long_before_it_ends() {
     }
     assert_ne!(store.get().certificates.serial, before.serial);
     let calls = answers.lock().unwrap().calls.join(",");
-    assert_eq!(calls, "renew 7,sync 7 0,sync 7 0", "once is enough");
+    assert_eq!(calls, "sync 7 0,renew 7,sync 7 0", "once is enough");
 }
 
 #[tokio::test]
@@ -439,7 +557,16 @@ async fn an_old_server_is_named_as_the_reason() {
     tokio::spawn(async move { axum::serve(listener, Router::new()).await });
     let server = Arc::new(Upstream::fixed(address, &store));
     let (health, mut seen) = watch::channel(Health::Waiting(String::new()));
-    let keeping = tokio::spawn(keep(store.clone(), server, Peers::new(store), health, TICK));
+    let keeping = tokio::spawn(keep(
+        store.clone(),
+        server,
+        Peers::new(store),
+        health,
+        TICK,
+        #[cfg(target_os = "linux")]
+        watch::channel(super::super::replica::Snapshot::default()).1,
+        watch::channel(super::super::failover::Status::default()).1,
+    ));
     let refused =
         |health: &Health| matches!(health, Health::Refused(why) if why.contains("--image"));
     let waited = tokio::time::timeout(Duration::from_secs(5), seen.wait_for(refused)).await;

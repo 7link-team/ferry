@@ -23,6 +23,9 @@ pub(crate) enum Operation {
     UnshareMachine,
     RemoveMachine,
     BackupRecovery,
+    ChangeDomainCertificate,
+    ProtectDatabase,
+    SwitchDatabase,
     GrantPlatformAdministrator,
 }
 
@@ -53,7 +56,7 @@ fn read(s: &AppState, session: Id, headers: &axum::http::HeaderMap) -> Result<Pr
     headers
         .get("x-ferry-reauth")
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| s.vault.open_secret(value, AAD).ok())
+        .and_then(|value| s.vault.open_proof(value, AAD).ok())
         .and_then(|plain| serde_json::from_str::<Proof>(&plain).ok())
         .filter(|proof| proof.session == session && proof.expires_at > db::now())
         .ok_or_else(ApiError::forbidden)

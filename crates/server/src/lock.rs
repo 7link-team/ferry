@@ -258,14 +258,22 @@ pub(crate) fn definite(error: &DbErr) -> bool {
     match error {
         DbErr::Exec(sea_orm::RuntimeErr::SqlxError(source))
         | DbErr::Query(sea_orm::RuntimeErr::SqlxError(source)) => {
-            matches!(source.as_ref(), sea_orm::sqlx::Error::Database(_))
-                && !mysql_code(error)
-                    .is_some_and(|code| matches!(code, 1053 | 1927 | 2006 | 2013 | 3169))
+            matches!(
+                source.as_ref(),
+                sea_orm::sqlx::Error::Database(database)
+                    if !database.code().as_deref().is_some_and(unknown_sqlstate)
+            ) && !mysql_code(error)
+                .is_some_and(|code| matches!(code, 1053 | 1927 | 2006 | 2013 | 3169))
         }
         DbErr::Conn(_) | DbErr::ConnectionAcquire(_) => false,
         _ => true,
     }
 }
+
+fn unknown_sqlstate(code: &str) -> bool {
+    code.starts_with("08") || matches!(code, "40003" | "57P01" | "57P02")
+}
+
 /// MySQL rolled the statement back in favour of a concurrent one.
 pub(crate) fn conflict(error: &DbErr) -> bool {
     mysql_code(error).is_some_and(|code| matches!(code, 1205 | 1213))
@@ -287,6 +295,16 @@ fn mysql_code(error: &DbErr) -> Option<u16> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn connection_and_shutdown_sqlstates_do_not_prove_rollback() {
+        for code in ["08006", "40003", "57P01", "57P02"] {
+            assert!(super::unknown_sqlstate(code));
+        }
+        for code in ["23505", "40001", "40P01"] {
+            assert!(!super::unknown_sqlstate(code));
+        }
+    }
+
     #[tokio::test]
     async fn a_lock_without_expiry_reports_failures_instead_of_waiting() {
         let (_dir, db) = database().await;

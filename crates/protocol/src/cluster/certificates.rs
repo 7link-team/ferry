@@ -11,7 +11,9 @@ use rcgen::{
 };
 use ring::{
     rand::{SecureRandom, SystemRandom},
-    signature::{ECDSA_P256_SHA256_ASN1, UnparsedPublicKey},
+    signature::{
+        ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, UnparsedPublicKey,
+    },
 };
 use sha2::{Digest, Sha256};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -101,6 +103,35 @@ pub fn create_authority(cluster_id: &str) -> anyhow::Result<Authority> {
 /// A new private key as PEM.
 pub fn create_key() -> anyhow::Result<String> {
     Ok(KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?.serialize_pem())
+}
+
+/// An ACME CSR contains the requested DNS name in subjectAltName.
+pub fn domain_csr(domain: &str) -> anyhow::Result<(String, Vec<u8>)> {
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
+    let params = CertificateParams::new(vec![domain.to_owned()])?;
+    let csr = params.serialize_request(&key)?;
+    Ok((key.serialize_pem(), csr.der().to_vec()))
+}
+
+/// JOSE ES256 uses fixed-width R and S rather than the ASN.1 signature used by members.
+pub fn sign_es256(key: &str, message: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let key = KeyPair::from_pem(key)?;
+    let rng = SystemRandom::new();
+    let key =
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, key.serialized_der(), &rng)
+            .map_err(|_| anyhow!("invalid ACME account key"))?;
+    Ok(key
+        .sign(&rng, message)
+        .map_err(|_| anyhow!("ACME account signing failed"))?
+        .as_ref()
+        .to_vec())
+}
+
+pub fn p256_coordinates(key: &str) -> anyhow::Result<([u8; 32], [u8; 32])> {
+    let pair = KeyPair::from_pem(key)?;
+    let point = pair.public_key_raw();
+    ensure!(point.len() == 65 && point[0] == 4, "invalid P-256 key");
+    Ok((point[1..33].try_into()?, point[33..65].try_into()?))
 }
 
 pub fn public_key(key: &str) -> anyhow::Result<String> {

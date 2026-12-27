@@ -16,8 +16,12 @@ pub enum Request {
     },
     Stream {
         id: String,
+        epoch: u64,
+        backup: bool,
     },
     Report {
+        #[serde(default)]
+        epoch: u64,
         progress: Progress,
         #[serde(default)]
         streaming: bool,
@@ -32,7 +36,7 @@ pub enum Reply {
     Prepared(Secret),
     Discarded,
     Streaming,
-    Status(Vec<Status>),
+    Status { epoch: u64, copies: Vec<Status> },
     Refused(String),
 }
 

@@ -1450,7 +1450,9 @@ pub(super) async fn finish(
     current.error = if crate::i18n::decode_stored(failure).is_some_and(|message| {
         matches!(
             message.key.as_str(),
-            "execution.cliFailed" | "execution.cliFailedWithReset"
+            "execution.cliFailed"
+                | "execution.cliFailedWithReset"
+                | "execution.machinePermissionRevoked"
         )
     }) {
         failure.into()
@@ -1769,6 +1771,7 @@ async fn execute_claimed(
             fresh,
             files: capability,
         } = placement::place(&s, &scope, &row, &c, &agent, login_usable, effort.is_some()).await?;
+        let machine = crate::members::ownership::is_machine(&s.db, host.id).await?;
         // Files the user asks for are written to ./output of the Runner-managed
         // directory (never a chosen one) and attached to the reply. A read-only
         // conversation may then write only inside that directory.
@@ -1900,6 +1903,7 @@ async fn execute_claimed(
             channel,
             files,
             config.host_id,
+            machine,
             Request {
                 claude_background: claude.then_some(if human_started && delegation.is_none() {
                     ClaudeBackground::Human
@@ -1932,7 +1936,7 @@ async fn execute_claimed(
     // Admission is bounded; choosing a host may probe several Runners, so the
     // lease is renewed meanwhile and it cannot dispatch after losing it.
     let prepared = tokio::time::timeout(ADMISSION, renewing(&s, &row, &owner, prepare)).await;
-    let (channel, files, cli_host, mut request) = match prepared {
+    let (channel, files, cli_host, machine, mut request) = match prepared {
         Ok(Ok(value)) => value,
         Ok(Err(e)) => {
             match e.2.as_ref().filter(|m| m.key == placement::WAITING_HOST) {
@@ -1966,7 +1970,6 @@ async fn execute_claimed(
     let mut pending_inputs = std::collections::VecDeque::<(Input, Option<i64>)>::new();
     let mut unhanded_steers = Vec::new();
     let workdir = request.cwd.clone();
-    let machine = crate::members::ownership::is_machine(&s.db, cli_host.into()).await?;
     let revoked = crate::members::ownership::wait_for_revocation(|| async {
         actor(&s, &row, &c).await?;
         crate::members::ownership::require_machine_share(&s.db, cli_host.into(), row.workspace_id)
@@ -2063,11 +2066,13 @@ async fn execute_claimed(
                         continue;
                     }
                     Some(event) = receiver.recv() => event,
-                    _ = &mut revoked, if machine && !stopping => {
+                    _ = &mut revoked, if machine => {
                         cancel.send_replace(true);
                         tool_tasks.abort_all();
                         outcome = Some(Outcome::Cancelled);
-                        failure = ApiError::forbidden().stored();
+                        failure = crate::i18n::store_message(&crate::i18n::Message::new(
+                            "execution.machinePermissionRevoked",
+                        ));
                         break;
                     }
                     _ = stop.changed(), if !stopping => {
@@ -2165,7 +2170,9 @@ async fn execute_claimed(
     if wait_for_runner {
         let _ = text.flush(&s, &row, &owner).await;
         cancel.send_replace(true);
-        let _ = tokio::time::timeout(Duration::from_secs(85), &mut running).await;
+        if !machine {
+            let _ = tokio::time::timeout(Duration::from_secs(85), &mut running).await;
+        }
         return Err(error(StatusCode::CONFLICT, "conversations.leaseLost"));
     }
     if machine {

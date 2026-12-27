@@ -38,7 +38,12 @@ pub(super) enum Request {
     Transfer(TransferLeaderRequest<Config>),
     Reachable,
     Describe,
+    Routing,
+    PrimaryAvailable { epoch: u64 },
+    PlanSwitch { epoch: u64, target: u64 },
+    Decide(super::Command),
     RetireVoter(u64),
+    ReplaceVoter(u64),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -50,17 +55,35 @@ pub(super) enum Reply {
     Transfer(TransferLeaderResponse<Config>),
     Reachable(bool),
     Description(super::Status),
+    Routing(super::route::Route),
+    Decision(Option<String>),
     Retired,
+    ReplacementAdvanced,
 }
 
 impl Request {
+    fn deadline(&self) -> Duration {
+        match self {
+            Self::PlanSwitch { .. } => Duration::from_secs(18),
+            Self::Decide(super::Command::EmergencySwitch { .. }) => Duration::from_secs(25),
+            _ => DEADLINE,
+        }
+    }
+
     fn vote(&self) -> Option<&VoteOf<Config>> {
         match self {
             Self::Append(rpc) => Some(&rpc.vote),
             Self::PreVote(rpc) | Self::Vote(rpc) => Some(&rpc.vote),
             Self::Snapshot(vote, ..) => Some(vote),
             Self::Transfer(rpc) => Some(rpc.from_leader()),
-            Self::Reachable | Self::Describe | Self::RetireVoter(_) => None,
+            Self::Reachable
+            | Self::Describe
+            | Self::Routing
+            | Self::PrimaryAvailable { .. }
+            | Self::Decide(_)
+            | Self::PlanSwitch { .. }
+            | Self::RetireVoter(_)
+            | Self::ReplaceVoter(_) => None,
         }
     }
 
@@ -109,14 +132,43 @@ pub(in crate::cluster) async fn answer(
     let request: Request = tokio::time::timeout(DEADLINE, read(&mut stream))
         .await
         .context("Raft 请求超时")??;
-    tokio::time::timeout(DEADLINE, async {
+    tokio::time::timeout(request.deadline(), async {
         let node = store.get();
         ensure!(!node.removed, "本机已被移出集群");
         ensure!(
             node.members.active.iter().any(|m| m.id == member),
             "成员已被移除"
         );
+        if matches!(request, Request::Routing) {
+            let route = store.route.borrow().clone();
+            return write(&mut stream, &Reply::Routing(route)).await;
+        }
+        if let Request::PrimaryAvailable { epoch } = request {
+            #[cfg(target_os = "linux")]
+            let available = super::postgres::primary_available(store, epoch).await;
+            #[cfg(not(target_os = "linux"))]
+            let available = store.record().epoch == epoch && super::route::ready(store).is_ok();
+            return write(&mut stream, &Reply::Reachable(available)).await;
+        }
+        #[cfg(target_os = "linux")]
+        if let Request::PlanSwitch { epoch, target } = request {
+            super::route::ready(store)?;
+            ensure!(store.is_primary(false), "Database primary changed");
+            let error = super::postgres::plan_switch(store, epoch, target)
+                .await
+                .err()
+                .map(|e| e.to_string());
+            return write(&mut stream, &Reply::Decision(error)).await;
+        }
         let consensus = store.consensus().context("本机未参加 Raft 共识组")?;
+        if let Request::Decide(command) = request {
+            let peers = Peers::new(store.clone());
+            let error = super::decide(&peers, &consensus, member.parse()?, command)
+                .await
+                .err()
+                .map(|e| e.to_string());
+            return write(&mut stream, &Reply::Decision(error)).await;
+        }
         if matches!(request, Request::Describe) {
             return write(
                 &mut stream,
@@ -131,6 +183,8 @@ pub(in crate::cluster) async fn answer(
                 "只有数据库主机可协调 Raft 投票成员移除"
             );
             let _guard = store.raft_membership.lock().await;
+            #[cfg(target_os = "linux")]
+            let _maintenance = crate::cluster::upgrade::ordinary(&store.dir)?;
             super::change_membership(
                 &consensus.raft,
                 &consensus.disk.applied()?,
@@ -141,8 +195,17 @@ pub(in crate::cluster) async fn answer(
             .await?;
             return write(&mut stream, &Reply::Retired).await;
         }
+        if let Request::ReplaceVoter(id) = request {
+            let database = super::database_id(&node.members);
+            ensure!(
+                database.is_some() && database == member.parse().ok(),
+                "{}",
+                crate::cluster::i18n::text("clusterReplacementInvalid")
+            );
+            super::advance_replacement(store, &consensus, id).await?;
+            return write(&mut stream, &Reply::ReplacementAdvanced).await;
+        }
         if let Some(sender) = request.sender(member)? {
-            let assigned = super::assigned(&node.members);
             let metrics = consensus.raft.metrics();
             let admitted = metrics
                 .borrow_watched()
@@ -150,10 +213,12 @@ pub(in crate::cluster) async fn answer(
                 .membership()
                 .voter_ids()
                 .any(|id| id == sender);
-            ensure!(
-                admitted || assigned.contains(&sender),
-                "对方未参加 Raft 共识组"
-            );
+            let known_voter = if store.record().requires_lease() {
+                store.route.borrow().voters.contains(member)
+            } else {
+                super::assigned(&node.members).contains(&sender)
+            };
+            ensure!(admitted || known_voter, "对方未参加 Raft 共识组");
         }
         write(&mut stream, &dispatch(&consensus.raft, request).await?).await
     })
@@ -172,7 +237,13 @@ pub(super) async fn dispatch(raft: &Raft, request: Request) -> anyhow::Result<Re
         ),
         Request::Transfer(rpc) => Reply::Transfer(raft.handle_transfer_leader(rpc).await?),
         Request::Reachable => Reply::Reachable(super::has_quorum(raft).await),
-        Request::Describe | Request::RetireVoter(_) => {
+        Request::Describe
+        | Request::Routing
+        | Request::PrimaryAvailable { .. }
+        | Request::PlanSwitch { .. }
+        | Request::Decide(_)
+        | Request::RetireVoter(_)
+        | Request::ReplaceVoter(_) => {
             anyhow::bail!("请求需要本机的集群状态")
         }
     })
@@ -211,6 +282,7 @@ impl Network {
         target: u64,
         request: Request,
     ) -> Result<Reply, Unreachable<Config>> {
+        let deadline = request.deadline();
         let exchange = async {
             match self {
                 Self::Member(peers) => {
@@ -250,7 +322,7 @@ impl Network {
                 Self::Memory(links) => links.send(target, request).await,
             }
         };
-        tokio::time::timeout(DEADLINE, exchange)
+        tokio::time::timeout(deadline, exchange)
             .await
             .context("Raft 请求超时")
             .and_then(|r| r)

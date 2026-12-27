@@ -106,13 +106,14 @@ pub(super) async fn snapshot(
         .await
         .map_err(|_| failed())?;
     let windows = host.os == "windows";
+    let machine = crate::members::ownership::is_machine(&s.db, host.id).await?;
     let policy = crate::accounts::resource_policy::load(&s.db).await?;
     let addresses = config.repositories.clone();
-    let (cancel, stopped) = watch::channel(false);
+    let (cancel, mut stopped) = watch::channel(false);
     let _cancel_on_drop = CancelOnDrop(cancel);
     // A dropped polling/lease future must not drop the credential cleanup future.
     // The owned task finishes its bounded Git command and cleans up independently.
-    tokio::spawn(async move {
+    let poll = tokio::spawn(async move {
         let (ch, private): (Box<dyn HostChannel>, String) = if windows {
             let shell = crate::hosts::windows_shell::GitShell::open(ch)
                 .await
@@ -133,15 +134,10 @@ pub(super) async fn snapshot(
             }
             (ch, private)
         };
-        let result = read_refs(
-            ch.as_ref(),
-            &private,
-            credential.as_ref(),
-            &addresses,
-            stopped,
-            &policy,
-        )
-        .await;
+        let result = tokio::select! {
+            result = read_refs(ch.as_ref(), &private, credential.as_ref(), &addresses, stopped.clone(), &policy) => result,
+            _ = stopped.wait_for(|cancelled| *cancelled), if machine => Err(failed()),
+        };
         let cleaned = ch
             .exec(&format!("rm -rf -- {}", quote(&private)), SETUP)
             .await
@@ -150,9 +146,20 @@ pub(super) async fn snapshot(
             return Err(failed());
         }
         result
-    })
-    .await
-    .map_err(|_| failed())?
+    });
+    tokio::select! {
+        result = poll => result.map_err(|_| failed())?,
+        _ = crate::members::ownership::wait_for_revocation(|| async {
+            let scope = Scope::for_actor(s, connection.workspace_id.into(), connection.user_id.into()).await?;
+            scope.require("repositories.read")?;
+            scope.require("credentials.read")?;
+            scope.require("hosts.terminal")?;
+            crate::members::ownership::require_machine_share(&s.db, host.id, connection.workspace_id).await
+        }), if machine => Err(ApiError::localized(
+            axum::http::StatusCode::FORBIDDEN,
+            crate::i18n::Message::new("execution.machinePermissionRevoked"),
+        )),
+    }
 }
 
 async fn read_refs(

@@ -17,10 +17,10 @@ use tokio::{
 
 const JOURNAL: &str = "cluster-versions.json";
 const INITIAL: &str = "cluster-initial";
-const FORMAT: u32 = 1;
+const FORMAT: u32 = ferry_protocol::release::CLUSTER_STATE_FORMAT;
 const DRAIN: Duration = Duration::from_secs(90);
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Versions {
     format: u32,
@@ -54,7 +54,7 @@ impl Versions {
 
     fn select(&self, root: &Path) -> anyhow::Result<PathBuf> {
         match self.pending.as_ref().or(self.current.as_ref()) {
-            Some(version) => crate::update::staged_binary(root, version),
+            Some(version) => crate::update::staged_cluster_binary(root, version),
             None => {
                 let path = root.join(INITIAL);
                 ensure!(super::super::regular_file(&path)?, "缺少首次安装的节点程序");
@@ -80,6 +80,74 @@ pub(crate) fn check(root: &Path) -> anyhow::Result<()> {
 pub(crate) fn show_version(root: &Path) -> anyhow::Result<()> {
     let versions = Versions::load(root)?.context("本机尚未安装集群")?;
     println!("{}", versions.current());
+    Ok(())
+}
+
+pub(crate) fn upgrade_snapshot(root: &Path) -> anyhow::Result<(String, Vec<u8>)> {
+    let versions = Versions::load(root)?.context("missing cluster launcher state")?;
+    ensure!(
+        versions.pending.is_none() && !versions.attempting,
+        "cluster launcher trial is in progress"
+    );
+    versions.select(root)?;
+    Ok((
+        versions.current().to_owned(),
+        serde_json::to_vec(&versions)?,
+    ))
+}
+
+pub(crate) fn stage_upgrade(root: &Path, installed: &Installed) -> anyhow::Result<()> {
+    let mut versions = Versions::load(root)?.context("missing cluster launcher state")?;
+    if versions.current() == installed.version
+        || versions
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.digest == installed.digest)
+    {
+        return Ok(());
+    }
+    ensure!(
+        versions.pending.is_none() && !versions.attempting,
+        "cluster launcher trial is in progress"
+    );
+    ensure!(
+        versions.failed_version.as_deref() != Some(&installed.version),
+        "cluster launcher trial failed"
+    );
+    crate::update::staged_cluster_binary(root, installed)?;
+    versions.pending = Some(installed.clone());
+    versions.save(root)
+}
+
+pub(crate) fn upgrade_committed(root: &Path, installed: &Installed) -> anyhow::Result<bool> {
+    let versions = Versions::load(root)?.context("missing cluster launcher state")?;
+    Ok(!versions.attempting
+        && versions.pending.is_none()
+        && versions.current.as_ref().is_some_and(|current| {
+            current.version == installed.version && current.digest == installed.digest
+        }))
+}
+
+pub(crate) fn upgrade_failed(root: &Path, installed: &Installed) -> anyhow::Result<bool> {
+    let versions = Versions::load(root)?.context("missing cluster launcher state")?;
+    Ok(versions.failed_version.as_deref() == Some(&installed.version))
+}
+
+pub(crate) fn return_upgrade(root: &Path, snapshot: &[u8]) -> anyhow::Result<()> {
+    let before: Versions = serde_json::from_slice(snapshot)?;
+    ensure!(
+        before.format == FORMAT && before.pending.is_none() && !before.attempting,
+        "invalid launcher rollback state"
+    );
+    before.select(root)?;
+    let versions = Versions::load(root)?.context("missing cluster launcher state")?;
+    ensure!(
+        !versions.attempting,
+        "cluster launcher trial is in progress"
+    );
+    if serde_json::to_vec(&versions)? != snapshot {
+        before.save(root)?;
+    }
     Ok(())
 }
 
@@ -212,7 +280,10 @@ pub(super) async fn run(
                     outcome = &mut monitor => break outcome,
                     _ = ticks.tick() => {
                         reap(pid);
-                        if *stopped.borrow() || !local::active(root).unwrap_or(false) {
+                        let changed = Versions::load(root).ok().flatten().is_some_and(|disk| {
+                            disk.pending.as_ref().map_or_else(|| disk.current(), |pending| &pending.version) != expected
+                        });
+                        if *stopped.borrow() || !local::active(root).unwrap_or(false) || changed {
                             if !*stop.borrow() {
                                 if let Some(pid) = pid {
                                     unsafe { libc::kill(pid as i32, libc::SIGTERM); }

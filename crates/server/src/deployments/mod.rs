@@ -1809,7 +1809,7 @@ async fn finish(s: &AppState, rev: &revisions::Model, state: &str, output: &str)
     tx.commit().await?;
     Ok(())
 }
-pub(crate) async fn cancel_queued_for_machine(
+pub(crate) async fn cancel_for_machine(
     conn: &impl sea_orm::ConnectionTrait,
     workspace: i64,
     host: i64,
@@ -1827,9 +1827,9 @@ pub(crate) async fn cancel_queued_for_machine(
         .column(targets::Column::RevisionId)
         .filter(targets::Column::WorkspaceId.eq(workspace))
         .filter(targets::Column::HostId.eq(host));
-    let queued = revisions::Entity::find()
+    let pending = revisions::Entity::find()
         .filter(revisions::Column::WorkspaceId.eq(workspace))
-        .filter(revisions::Column::State.eq("queued"))
+        .filter(revisions::Column::State.is_in(["queued", "running"]))
         .filter(
             Condition::any()
                 .add(revisions::Column::DeploymentId.in_subquery(direct.into_query()))
@@ -1838,16 +1838,20 @@ pub(crate) async fn cancel_queued_for_machine(
         .all(conn)
         .await?;
     let now = db::now();
-    let output =
-        StoredText::from_message(Message::new("deployment.output.permissionRevoked")).stored();
-    for rev in queued {
+    let output = permission_revoked_output();
+    for rev in pending {
+        let state = if rev.state == "running" {
+            "needs-review"
+        } else {
+            "failed"
+        };
         if revisions::Entity::update_many()
-            .col_expr(revisions::Column::State, Expr::value("failed"))
+            .col_expr(revisions::Column::State, Expr::value(state))
             .col_expr(revisions::Column::Output, Expr::value(&output))
             .col_expr(revisions::Column::FinishedAt, Expr::value(now))
             .col_expr(revisions::Column::UpdatedAt, Expr::value(now))
             .filter(revisions::Column::Id.eq(rev.id))
-            .filter(revisions::Column::State.eq("queued"))
+            .filter(revisions::Column::State.eq(&rev.state))
             .exec(conn)
             .await?
             .rows_affected
@@ -1855,7 +1859,7 @@ pub(crate) async fn cancel_queued_for_machine(
         {
             groups::settle(conn, rev.id).await?;
             apps::Entity::update_many()
-                .col_expr(apps::Column::State, Expr::value("failed"))
+                .col_expr(apps::Column::State, Expr::value(state))
                 .col_expr(apps::Column::UpdatedAt, Expr::value(now))
                 .col_expr(
                     apps::Column::Version,
@@ -1863,7 +1867,7 @@ pub(crate) async fn cancel_queued_for_machine(
                 )
                 .filter(apps::Column::Id.eq(rev.deployment_id))
                 .filter(apps::Column::WorkspaceId.eq(workspace))
-                .filter(apps::Column::State.eq("queued"))
+                .filter(apps::Column::State.eq(&rev.state))
                 .exec(conn)
                 .await?;
         }
@@ -1998,6 +2002,17 @@ pub(crate) async fn dispatch(
     let outcome = tokio::select! {
         v=crate::members::ownership::with_token_origin(rev.api_token_origin != 0, execute(s,&rev))=>v,
         _=stop.changed()=>Err(ApiError::localized(axum::http::StatusCode::BAD_REQUEST, crate::i18n::Message::new("deployment.error.047"))),
+        _ = crate::members::ownership::wait_for_revocation(|| async {
+            if revisions::Entity::find_by_id(rev.id)
+                .filter(revisions::Column::State.eq("running"))
+                .one(&s.db)
+                .await?
+                .is_none()
+            {
+                return Err(ApiError::forbidden());
+            }
+            Ok(())
+        }), if crate::members::ownership::enabled() => return Ok(()),
     };
     match outcome {
         Ok((success, output)) => {
@@ -2008,6 +2023,9 @@ pub(crate) async fn dispatch(
                 &output,
             )
             .await?
+        }
+        Err(e) if machine_permission_revoked(&e) => {
+            finish(s, &rev, "needs-review", &permission_revoked_output()).await?
         }
         Err(e) => {
             let mut output =
@@ -2040,12 +2058,23 @@ async fn execute(s: &AppState, rev: &revisions::Model) -> Result<(bool, String)>
         .is_some_and(|v| !v.is_empty())
         || artifact_bindings(&rev.artifact)? != json!([]);
     match execute_inner(s, rev, protected).await {
-        Err(_) if protected => Err(ApiError::localized(
+        Err(error) if protected && !machine_permission_revoked(&error) => Err(ApiError::localized(
             axum::http::StatusCode::BAD_REQUEST,
             crate::i18n::Message::new("deployment.error.048"),
         )),
         result => result,
     }
+}
+
+pub(crate) fn permission_revoked_output() -> String {
+    StoredText::from_message(Message::new("deployment.output.permissionRevoked")).stored()
+}
+
+fn machine_permission_revoked(error: &ApiError) -> bool {
+    error
+        .2
+        .as_ref()
+        .is_some_and(|message| message.key == "execution.machinePermissionRevoked")
 }
 async fn execute_inner(
     s: &AppState,
@@ -2092,7 +2121,10 @@ async fn execute_host(
     check().await?;
     tokio::select! {
         result = work => result,
-        _ = crate::members::ownership::wait_for_revocation(check) => Err(ApiError::forbidden()),
+        _ = crate::members::ownership::wait_for_revocation(check) => Err(ApiError::localized(
+            axum::http::StatusCode::FORBIDDEN,
+            Message::new("execution.machinePermissionRevoked"),
+        )),
     }
 }
 
@@ -2667,6 +2699,71 @@ mod blueprint_binding_tests {
             host: format!("10.0.0.{}", i + 1),
             ports: BTreeMap::from([("cluster".into(), 6222)]),
         }
+    }
+
+    #[tokio::test]
+    async fn revoking_an_assigned_group_target_settles_the_running_deployment() {
+        use crate::entities::deployment_revision_targets as targets;
+        use sea_orm::IntoActiveModel;
+        let (_dir, s) = crate::agents::tests::setup().await;
+        let mut deployment = app(json!([]));
+        deployment.target_kind = "host-group".into();
+        deployment.state = "running".into();
+        let mut revision = super::variable_snapshot_tests::revision();
+        revision.workspace_id = deployment.workspace_id;
+        revision.deployment_id = deployment.id;
+        revision.state = "running".into();
+        let target = targets::Model {
+            id: 15,
+            workspace_id: 1,
+            revision_id: revision.id,
+            host_id: 41,
+            position: 0,
+            artifact: "{}".into(),
+            expected_hash: String::new(),
+            state: "running".into(),
+            output: String::new(),
+            started_at: 1,
+            finished_at: 0,
+        };
+        apps::Entity::insert(deployment.into_active_model())
+            .exec(&s.db)
+            .await
+            .unwrap();
+        revisions::Entity::insert(revision.clone().into_active_model())
+            .exec(&s.db)
+            .await
+            .unwrap();
+        targets::Entity::insert(target.clone().into_active_model())
+            .exec(&s.db)
+            .await
+            .unwrap();
+        cancel_for_machine(&s.db, 1, target.host_id + 1)
+            .await
+            .unwrap();
+        let current = revisions::Entity::find_by_id(revision.id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(current.state, "running");
+        cancel_for_machine(&s.db, 1, target.host_id).await.unwrap();
+        let current = revisions::Entity::find_by_id(revision.id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(current.state, "needs-review");
+        assert!(
+            crate::i18n::render_text_stored(crate::i18n::Locale::EnUs, &current.output)
+                .contains("Execution permission was revoked")
+        );
+        let target = targets::Entity::find_by_id(target.id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(target.state, "needs-review");
     }
 
     fn contexts() -> BTreeMap<String, Context> {

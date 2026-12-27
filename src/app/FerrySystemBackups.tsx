@@ -18,6 +18,7 @@ type BackupState = {
   configured_s3?: boolean;
   pending?: boolean;
   failed?: boolean;
+  primary_changed?: boolean;
   available?: boolean;
 };
 const showDate = (seconds?: number | null) => seconds == null ? "—" : formatDate(seconds * 1000, null);
@@ -149,7 +150,8 @@ export function FerrySystemBackups({ editing }: { editing: boolean }) {
     <p className="text-sm text-muted-foreground">{t("backupScope")}</p>
     {!state.available && <p role="status">{t("unavailable")}</p>}
     {(state.pending || busy) && <p role="status">{t("pending")}</p>}
-    {(error || state.failed) && <InlineAlert>{error || t("failed")}</InlineAlert>}
+    {state.primary_changed ? <InlineAlert>{t("backupPrimaryChanged")}</InlineAlert>
+      : (error || state.failed) && <InlineAlert>{error || t("failed")}</InlineAlert>}
     <div className="flex flex-wrap items-center gap-2">
       <Button className="min-h-11 whitespace-normal" disabled={disabled} onClick={() => void runBackup()}>{t("runBackup")}</Button>
       <SystemLink route={targetRoute}>{t("editTarget")}</SystemLink>

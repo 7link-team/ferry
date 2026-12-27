@@ -215,6 +215,38 @@ pub async fn verify(db: &DatabaseConnection) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Standalone services own their schema; a managed server uses only what the
+/// node program's explicit migration has already committed.
+pub(crate) async fn start(db: &DatabaseConnection, managed: bool) -> anyhow::Result<InUse> {
+    if managed {
+        let in_use = hold(db).await?;
+        crate::migration::verify_installed(db).await?;
+        Ok(in_use)
+    } else {
+        migrate(db, None).await
+    }
+}
+
+pub(crate) async fn report(db: &DatabaseConnection) -> anyhow::Result<serde_json::Value> {
+    let seen = read(db).await?;
+    let ours = known();
+    let plan = plan(&seen, &current(), &ours);
+    let pending: Vec<_> = ours
+        .iter()
+        .filter(|name| !seen.applied.contains(name))
+        .collect();
+    Ok(serde_json::json!({
+        "version": CURRENT,
+        "head": ours.last(),
+        "floor": seen.floor.as_ref().map(ToString::to_string),
+        "oldest_compatible": OLDEST_COMPATIBLE,
+        "pending": pending,
+        "applied": seen.applied,
+        "compatible": plan.is_ok(),
+        "ready": plan.is_ok() && pending.is_empty() && !raises(&seen),
+    }))
+}
+
 /// `verify` for a short command, whose SQLite file stays unmigrated meanwhile.
 pub async fn hold(db: &DatabaseConnection) -> anyhow::Result<InUse> {
     let file = if db.get_database_backend() == DbBackend::Sqlite {

@@ -645,14 +645,26 @@ async fn request_cancel_in(
     ))
 }
 
-pub(crate) async fn cancel_queued_for_machine(
+pub(crate) async fn cancel_for_machine(
     tx: &sea_orm::DatabaseTransaction,
     workspace: i64,
     host: i64,
 ) -> Result<Vec<i64>> {
+    use crate::entities::host_execution_slots as slots;
+    let assigned: std::collections::HashSet<i64> = slots::Entity::find()
+        .select_only()
+        .column(slots::Column::RunId)
+        .filter(slots::Column::HostId.eq(host))
+        .filter(slots::Column::JobKey.like("workflow:%"))
+        .filter(slots::Column::ExpiresAt.gt(db::now()))
+        .into_tuple::<i64>()
+        .all(tx)
+        .await?
+        .into_iter()
+        .collect();
     let pending = runs::Entity::find()
         .filter(runs::Column::WorkspaceId.eq(workspace))
-        .filter(runs::Column::State.is_in(["queued", "waiting"]))
+        .filter(runs::Column::State.is_in(["queued", "waiting", "running", "cancelling"]))
         .lock_exclusive()
         .all(tx)
         .await?;
@@ -662,13 +674,37 @@ pub(crate) async fn cancel_queued_for_machine(
             .filter(definition_revisions::Column::WorkspaceId.eq(workspace))
             .one(tx)
             .await?;
-        if revision.is_some_and(|revision| super::names_host(&revision.definition, host, 0)) {
-            previews.extend(
-                request_cancel_in(tx, &execution, 0)
-                    .await?
-                    .unwrap_or_default(),
-            );
+        if !assigned.contains(&execution.id)
+            && !revision.is_some_and(|revision| super::names_host(&revision.definition, host, 0))
+        {
+            continue;
         }
+        let state = if execution.state == "running" {
+            "failed"
+        } else {
+            "cancelled"
+        };
+        let now = db::now();
+        runs::Entity::update_many()
+            .col_expr(runs::Column::State, Expr::value(state))
+            .col_expr(runs::Column::EndReason, Expr::value("permission_revoked"))
+            .col_expr(runs::Column::FinishedAt, Expr::value(now))
+            .col_expr(runs::Column::FinishedBy, Expr::value(0_i64))
+            .col_expr(
+                runs::Column::Version,
+                Expr::value(
+                    execution
+                        .version
+                        .checked_add(1)
+                        .ok_or_else(ApiError::missing)?,
+                ),
+            )
+            .filter(runs::Column::Id.eq(execution.id))
+            .filter(runs::Column::Version.eq(execution.version))
+            .exec(tx)
+            .await?;
+        finish_nodes(tx, execution.id, state, "permission_revoked", 0, now).await?;
+        previews.extend(crate::holes::revoke_source(tx, "workflow", execution.id, None).await?);
     }
     Ok(previews)
 }

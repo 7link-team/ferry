@@ -21,7 +21,7 @@ use ferry_protocol::cluster::{
     Secret,
     members::{BackupAction, BackupCompletion, BackupResult, BackupWork, SignedCall},
 };
-use sea_orm::TransactionTrait;
+use sea_orm::{EntityTrait, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -32,7 +32,9 @@ const RECOVERY_MS: i64 = 30_000;
 #[derive(Deserialize, Serialize)]
 struct Mailbox {
     id: String,
+    requested_at: i64,
     expires: i64,
+    generation: String,
     action: Option<BackupAction>,
     result: Option<BackupResult>,
 }
@@ -82,33 +84,59 @@ fn invalid() -> ApiError {
     )
 }
 
+fn generation(s: &AppState, member: i64) -> Option<String> {
+    let decision = super::database_route(s)?.decision()?;
+    (decision.primary.as_deref() == Some(member.to_string().as_str()))
+        .then_some(decision.generation)
+        .flatten()
+}
+
+fn primary_changed(entry: &Mailbox, current: Option<&str>) -> bool {
+    matches!(entry.result, Some(BackupResult::PrimaryChanged))
+        || (entry.result.is_none() && current != Some(entry.generation.as_str()))
+}
+
 async fn status(State(s): State<AppState>, _: SystemAdmin) -> Result<Json<Value>> {
-    let Some(node) = active(&s.db)
-        .await?
-        .into_iter()
-        .find(|node| node.role == "database")
-    else {
-        return Ok(Json(json!({"available":false})));
-    };
+    let members = active(&s.db).await?;
+    let primary = super::database_primary(&s, &members);
+    let node = members.iter().find(|node| Some(node.id) == primary);
     let now = db::now();
-    let report = machine_report(&node);
-    let mailbox = mailbox(&s, node.id, report.mailbox.as_deref())?;
-    let available = fresh(&node, now) && report.backup.is_some();
-    let mut state = report
-        .backup
+    let backup = node.and_then(|node| machine_report(node).backup);
+    let available = node.is_some_and(|node| fresh(node, now) && generation(&s, node.id).is_some())
+        && backup.is_some();
+    let mut state = backup
         .map(|value| serde_json::to_value(value).unwrap_or_default())
         .unwrap_or_else(|| json!({}));
+    // A request belongs to its original primary even if another machine now serves this page.
+    let mut latest = None;
+    for node in super::nodes::Entity::find().all(&s.db).await? {
+        let report = machine_report(&node);
+        if let Some(entry) = mailbox(&s, node.id, report.mailbox.as_deref())?
+            && latest
+                .as_ref()
+                .is_none_or(|(_, prior): &(i64, Mailbox)| entry.requested_at > prior.requested_at)
+        {
+            latest = Some((node.id, entry));
+        }
+    }
+    let changed = latest
+        .as_ref()
+        .is_some_and(|(member, entry)| primary_changed(entry, generation(&s, *member).as_deref()));
     state["available"] = json!(available);
     state["pending"] = json!(
-        mailbox
-            .as_ref()
-            .is_some_and(|entry| entry.expires > now && entry.result.is_none())
+        !changed
+            && latest
+                .as_ref()
+                .is_some_and(|(_, entry)| { entry.expires > now && entry.result.is_none() })
     );
-    state["failed"] = json!(mailbox.is_some_and(|entry| matches!(
-        entry.result,
-        Some(BackupResult::Failed)
-    ) || (entry.result.is_none()
-        && entry.expires <= now)));
+    state["failed"] = json!(
+        changed
+            || latest.as_ref().is_some_and(|(_, entry)| {
+                matches!(entry.result, Some(BackupResult::Failed))
+                    || (entry.result.is_none() && entry.expires <= now)
+            })
+    );
+    state["primary_changed"] = json!(changed);
     Ok(Json(state))
 }
 
@@ -118,20 +146,12 @@ async fn queue(
     action: BackupAction,
     lifetime: i64,
 ) -> Result<(i64, String)> {
-    let Some(node) = active(&s.db)
-        .await?
-        .into_iter()
-        .find(|node| node.role == "database")
-    else {
-        return Err(unavailable());
-    };
+    let member = super::database_primary(s, &active(&s.db).await?).ok_or_else(unavailable)?;
     let tx = s.db.begin().await?;
     platform::lock(&tx).await?;
     platform::check_admin(&tx, admin).await?;
-    let node = lock_report(&tx, node.id)
-        .await?
-        .filter(|node| node.role == "database")
-        .ok_or_else(unavailable)?;
+    let node = lock_report(&tx, member).await?.ok_or_else(unavailable)?;
+    let generation = generation(s, node.id).ok_or_else(unavailable)?;
     let now = db::now();
     let mut report = machine_report(&node);
     if !fresh(&node, now) || report.backup.is_none() {
@@ -139,6 +159,7 @@ async fn queue(
     }
     if mailbox(s, node.id, report.mailbox.as_deref())?.is_some_and(|entry| {
         entry.expires > now
+            && entry.generation == generation
             && (entry.result.is_none()
                 || matches!(entry.result, Some(BackupResult::Recovery { .. })))
     }) {
@@ -154,7 +175,9 @@ async fn queue(
     };
     let entry = Mailbox {
         id: uuid::Uuid::new_v4().to_string(),
+        requested_at: now,
         expires: now + lifetime,
+        generation,
         action: Some(action),
         result: None,
     };
@@ -288,6 +311,12 @@ async fn recovery(
         else {
             return Err(unavailable());
         };
+        if primary_changed(&entry, generation(&s, member).as_deref()) {
+            return Err(ApiError::localized(
+                StatusCode::CONFLICT,
+                crate::i18n::Message::new("deployment.clusterBackupPrimaryChanged"),
+            ));
+        }
         if let Some(result) = entry.result {
             report.mailbox = None;
             save_report(&tx, member, &report, None).await?;
@@ -322,23 +351,29 @@ pub(super) async fn work(
     let node = authenticate_call(&s.db, "/backup-work", &proof).await?;
     let completion: Option<BackupCompletion> =
         serde_json::from_str(&proof.payload.0).map_err(|_| ApiError::missing())?;
-    if node.role != "database" {
-        return Err(ApiError::missing());
-    }
     let tx = s.db.begin().await?;
     let node = lock_report(&tx, node.id)
         .await?
-        .filter(|node| node.role == "database")
         .ok_or_else(ApiError::missing)?;
     let mut report = machine_report(&node);
     let Some(mut entry) = mailbox(&s, node.id, report.mailbox.as_deref())? else {
         return Ok(Json(None));
     };
     let now = db::now();
+    if entry.result.is_none()
+        && generation(&s, node.id).as_deref() != Some(entry.generation.as_str())
+    {
+        entry.action = None;
+        entry.result = Some(BackupResult::PrimaryChanged);
+        report.mailbox = Some(seal(&s, node.id, &entry)?);
+        save_report(&tx, node.id, &report, None).await?;
+        tx.commit().await?;
+        return Ok(Json(None));
+    }
     if entry.expires <= now {
         if !matches!(
             entry.result,
-            Some(BackupResult::Failed | BackupResult::Succeeded)
+            Some(BackupResult::Failed | BackupResult::PrimaryChanged | BackupResult::Succeeded)
         ) {
             entry.action = None;
             entry.result = Some(BackupResult::Failed);
@@ -369,6 +404,7 @@ pub(super) async fn work(
     tx.commit().await?;
     Ok(Json(Some(BackupWork {
         id: entry.id,
+        generation: entry.generation,
         action,
     })))
 }
@@ -376,6 +412,25 @@ pub(super) async fn work(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_remains_bound_to_the_original_database_route() {
+        let mut entry = Mailbox {
+            id: "request".into(),
+            requested_at: 1,
+            expires: 2,
+            generation: "first".into(),
+            action: Some(BackupAction::Run),
+            result: None,
+        };
+        assert!(!primary_changed(&entry, Some("first")));
+        assert!(primary_changed(&entry, None));
+        assert!(primary_changed(&entry, Some("second")));
+        entry.result = Some(BackupResult::PrimaryChanged);
+        assert!(primary_changed(&entry, Some("first")));
+        entry.result = Some(BackupResult::Succeeded);
+        assert!(!primary_changed(&entry, Some("second")));
+    }
 
     #[test]
     fn backup_targets_reject_inline_and_misplaced_secrets() {

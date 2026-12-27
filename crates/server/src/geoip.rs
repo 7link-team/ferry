@@ -31,7 +31,7 @@ use std::{
     time::Duration,
 };
 
-const AAD: &str = "platform/geoip/v1";
+pub(crate) const AAD: &str = "platform/geoip/v1";
 /// How often settings, requests and due times are looked at; downloads are
 /// far rarer.
 const TICK: Duration = Duration::from_secs(30);

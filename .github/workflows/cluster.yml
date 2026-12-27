@@ -30,7 +30,7 @@ jobs:
       # Each part tells something the others do not.
       fail-fast: false
       matrix:
-        part: [nats, direct, install, join, backup]
+        part: [nats, direct, install, join, backup, upgrade, switch]
     env:
       FERRY_REQUIRE_ALL: "1"
       # mirror.gcr.io has no anonymous quota like Docker Hub's.
@@ -136,8 +136,19 @@ jobs:
         run: >-
           python3 .github/scripts/annotate-failures.py --run
           sudo env "PATH=$PATH" node e2e/cluster/test-cluster-join.mjs
+      - name: Protect, switch and recover the database
+        if: matrix.part == 'switch'
+        run: >-
+          python3 .github/scripts/annotate-failures.py --run
+          sudo env "PATH=$PATH" node e2e/cluster/test-switch.mjs
       - name: Back up and restore Ferry in isolation
         if: matrix.part == 'backup'
         run: >-
           python3 .github/scripts/annotate-failures.py --run
           sudo env "PATH=$PATH" node e2e/cluster/test-backup-restore.mjs
+      - name: Upgrade Ferry and recover interrupted maintenance
+        if: matrix.part == 'upgrade'
+        run: >-
+          python3 .github/scripts/annotate-failures.py --run
+          sudo env "PATH=$PATH" "CARGO_HOME=$HOME/.cargo" "RUSTUP_HOME=$HOME/.rustup"
+          node e2e/cluster/test-upgrade.mjs

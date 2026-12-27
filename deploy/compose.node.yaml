@@ -7,7 +7,8 @@ services:
     restart: unless-stopped
     stop_grace_period: 120s
     environment:
-      FERRY_CLUSTER_INSTALLATION: compose
+      - FERRY_CLUSTER_INSTALLATION=compose
+      - FERRY_ACME_DIRECTORY
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - "${FERRY_NODE_STATE_DIR:-/var/lib/ferry-cluster}:${FERRY_NODE_STATE_DIR:-/var/lib/ferry-cluster}"

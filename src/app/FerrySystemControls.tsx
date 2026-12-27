@@ -63,6 +63,12 @@ export function CommandText({ command }: { command: string }) {
   </div>;
 }
 
+export function CommandDetails({ command }: { command: string }) {
+  return <details><summary className="min-h-11 cursor-pointer py-2">{systemText("showCommand")}</summary>
+    <CommandText key={command} command={command} />
+  </details>;
+}
+
 export async function reauthenticate(operation: string, data: FormData, target_id?: string) {
   const { proof } = await api<{ proof: string }>("/platform/reauth", {
     method: "POST",

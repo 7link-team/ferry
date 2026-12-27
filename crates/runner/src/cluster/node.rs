@@ -3,6 +3,7 @@
 
 use super::{
     Cluster,
+    addresses::{ChangeInProgress, Endpoints},
     certificates::{self, Certificates, Recovery, Tls, secret},
     channel::{self, Offer, Peers},
     container,
@@ -35,13 +36,13 @@ use tokio::{net::TcpListener, sync::watch};
 const FILE: &str = "node.json";
 /// The server image, if another one than at first. Its own file, because the
 /// command that changes it runs beside the program that keeps the other.
-const IMAGE_FILE: &str = "image.json";
+pub(super) const IMAGE_FILE: &str = "image.json";
 pub(super) const SERVER: &str = "ferry";
 pub(super) const DATA_VOLUME: &str = "ferry-cluster-data-1";
 /// Of the server's image, which runs unprivileged.
 pub(super) const FERRY_USER: u32 = 10001;
 const SERVER_PORT: u16 = 4290;
-const SOCKETS: &str = "/run/ferry-database";
+pub(super) const SOCKETS: &str = "/run/ferry-database";
 
 /// What the operator says about this host. Kept, and compared when the same
 /// command is given again.
@@ -62,6 +63,17 @@ pub(super) struct Arguments {
     /// Domain under which the web interface is opened.
     #[arg(long)]
     pub(super) domain: Option<String>,
+    #[arg(long, value_delimiter = ',', value_parser = proxy_network, help = super::i18n::text("clusterTrustedProxy"))]
+    #[serde(default)]
+    pub(super) trusted_proxy: Vec<ipnet::IpNet>,
+}
+
+fn proxy_network(value: &str) -> Result<ipnet::IpNet, &'static str> {
+    value
+        .parse::<IpAddr>()
+        .map(ipnet::IpNet::from)
+        .or_else(|_| value.parse())
+        .map_err(|_| super::i18n::text("clusterTrustedProxyInvalid"))
 }
 
 impl Arguments {
@@ -95,6 +107,10 @@ impl Arguments {
         ensure!(
             self.port != self.cluster_port,
             "--port 与 --cluster-port 不能相同"
+        );
+        ensure!(
+            self.port != 80 && self.cluster_port != 80,
+            super::i18n::text("clusterHttpPortReserved")
         );
         if let Some(domain) = &self.domain {
             let labels: Vec<_> = domain.split('.').collect();
@@ -189,6 +205,8 @@ fn first_role() -> MemberRole {
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Node {
     pub(super) arguments: Arguments,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) joined_to_replace: Option<String>,
     pub(super) binds: Vec<IpAddr>,
     pub(super) cluster_id: String,
     /// Given by the server; empty until the first host has registered.
@@ -212,6 +230,16 @@ pub(super) struct Node {
     /// Of the volume, once its creation has begun.
     pub(super) database: Option<Volume>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) database_volume: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) data_volume: Option<String>,
+    #[serde(default)]
+    pub(super) protection_intent: bool,
+    #[serde(default)]
+    pub(super) promotion: Option<failover::Promotion>,
+    #[serde(default)]
+    pub(super) protected_record: Option<failover::Record>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) raft_member: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) raft_retiring: Option<u64>,
@@ -222,6 +250,10 @@ pub(super) struct Node {
     /// restart, whoever of them is still there.
     #[serde(default)]
     pub(super) members: Members,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) address_change: Option<ChangeInProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) address_recovery: Option<ferry_protocol::cluster::members::RecoveredAddresses>,
     #[serde(default)]
     pub(super) removed: bool,
 }
@@ -235,35 +267,48 @@ pub(super) struct Image {
 /// The node's file, and what is derived from it for those who listen, dial
 /// or decide who is a member. Several parts write to it, hence the lock.
 pub(super) struct Store {
-    dir: PathBuf,
+    pub(super) dir: PathBuf,
     node: Mutex<Node>,
+    operator_keys: watch::Sender<(String, String)>,
     tls: watch::Sender<Arc<Tls>>,
     members: watch::Sender<Arc<Members>>,
-    share: Mutex<Option<(String, tokio::time::Instant)>>,
+    share: watch::Sender<Option<super::ShareGrant>>,
     pub(super) member_id: watch::Sender<String>,
+    pub(super) address_lock: tokio::sync::Mutex<()>,
     consensus: Mutex<Option<Consensus>>,
+    pub(super) decision: watch::Sender<failover::Record>,
+    pub(super) route: watch::Sender<failover::route::Route>,
+    #[cfg(target_os = "linux")]
+    pub(super) database_authority: watch::Sender<Option<(u64, Duration)>>,
+    #[cfg(target_os = "linux")]
+    pub(super) protect: tokio::sync::Mutex<Option<failover::postgres::ProtectionRequest>>,
+    #[cfg(target_os = "linux")]
+    pub(super) protect_wake: tokio::sync::Notify,
+    #[cfg(target_os = "linux")]
+    pub(super) planned_switch: tokio::sync::Mutex<Option<failover::postgres::PlannedSwitch>>,
     pub(super) raft_membership: tokio::sync::Mutex<()>,
+    clock: Mutex<Option<super::health::Clock>>,
+    pub(super) disks: watch::Sender<
+        BTreeMap<
+            ferry_protocol::cluster::members::Filesystem,
+            ferry_protocol::cluster::members::Space,
+        >,
+    >,
 }
 
 impl Store {
+    #[cfg(target_os = "linux")]
     pub(super) fn directory(&self) -> &Path {
         &self.dir
     }
 
     pub(super) fn machine_telemetry(&self) -> ferry_protocol::cluster::members::MachineTelemetry {
-        let disks = sysinfo::Disks::new_with_refreshed_list();
-        let disk = disks
-            .iter()
-            .filter(|disk| self.dir.starts_with(disk.mount_point()))
-            .max_by_key(|disk| disk.mount_point().as_os_str().len());
         #[cfg(target_os = "linux")]
         let installation = self.dir.parent().and_then(super::local::installation_kind);
         #[cfg(not(target_os = "linux"))]
         let installation = None;
         ferry_protocol::cluster::members::MachineTelemetry {
             version: env!("CARGO_PKG_VERSION").into(),
-            disk_total: disk.map(sysinfo::Disk::total_space),
-            disk_available: disk.map(sysinfo::Disk::available_space),
             installation,
         }
     }
@@ -287,12 +332,26 @@ impl Store {
     fn new(dir: &Path, node: Node) -> anyhow::Result<Self> {
         Ok(Self {
             dir: dir.to_owned(),
+            operator_keys: watch::Sender::new(node.operator_keys()),
             tls: watch::Sender::new(Arc::new(node.certificates.tls()?)),
             members: watch::Sender::new(Arc::new(node.members.clone())),
-            share: Mutex::new(None),
+            share: watch::Sender::new(None),
             member_id: watch::Sender::new(node.id.clone()),
+            address_lock: tokio::sync::Mutex::new(()),
             consensus: Mutex::new(None),
+            decision: watch::channel(node.protected_record.clone().unwrap_or_default()).0,
+            route: watch::channel(failover::route::Route::default()).0,
+            #[cfg(target_os = "linux")]
+            database_authority: watch::channel(None).0,
+            #[cfg(target_os = "linux")]
+            protect: Default::default(),
+            #[cfg(target_os = "linux")]
+            protect_wake: Default::default(),
+            #[cfg(target_os = "linux")]
+            planned_switch: Default::default(),
             raft_membership: tokio::sync::Mutex::new(()),
+            clock: Mutex::new(None),
+            disks: watch::Sender::new(BTreeMap::new()),
             node: Mutex::new(node),
         })
     }
@@ -301,17 +360,57 @@ impl Store {
         self.node.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    pub(super) fn update_share(&self, host: Option<String>, requested_at: tokio::time::Instant) {
-        *self.share.lock().unwrap_or_else(|e| e.into_inner()) =
-            host.map(|host| (host, requested_at + Duration::from_secs(30)));
+    pub(super) fn watch_operator_keys(&self) -> watch::Receiver<(String, String)> {
+        self.operator_keys.subscribe()
     }
 
-    pub(super) fn share_grant(&self) -> Option<(String, tokio::time::Instant)> {
-        let share = self.share.lock().unwrap_or_else(|e| e.into_inner());
-        share
-            .as_ref()
-            .filter(|(_, until)| *until > tokio::time::Instant::now())
-            .cloned()
+    pub(super) fn clock(&self) -> Option<super::health::Clock> {
+        *self.clock.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub(super) fn set_clock(&self, clock: super::health::Clock) {
+        *self.clock.lock().unwrap_or_else(|error| error.into_inner()) = Some(clock);
+    }
+
+    pub(super) fn update_share(&self, host: Option<String>, requested_at: tokio::time::Instant) {
+        self.share.send_modify(|grant| {
+            *grant = host.map(|host| {
+                let identity = grant
+                    .as_ref()
+                    .filter(|old| old.host == host && old.expires > tokio::time::Instant::now())
+                    .map_or_else(|| Arc::new(()), |old| old.identity.clone());
+                super::ShareGrant {
+                    host,
+                    expires: requested_at + Duration::from_secs(30),
+                    identity,
+                }
+            });
+        });
+    }
+
+    pub(super) fn refresh_share(
+        &self,
+        reported_as: &Node,
+        host: Option<String>,
+        requested_at: tokio::time::Instant,
+    ) {
+        let current = self.node.lock().unwrap_or_else(|e| e.into_inner());
+        if current.removed
+            || current.id != reported_as.id
+            || current.master_key != reported_as.master_key
+            || current.certificates.node_key != reported_as.certificates.node_key
+        {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if super::rotation::pending(&self.dir) {
+            return;
+        }
+        self.update_share(host, requested_at);
+    }
+
+    pub(super) fn watch_share(&self) -> watch::Receiver<Option<super::ShareGrant>> {
+        self.share.subscribe()
     }
 
     pub(super) fn tls(&self) -> Arc<Tls> {
@@ -357,6 +456,9 @@ impl Store {
             false => Some(next.certificates.tls()?),
         };
         journal::write_versioned(&self.dir, FILE, &next)?;
+        if next.removed || next.id != node.id || next.master_key != node.master_key {
+            self.update_share(None, tokio::time::Instant::now());
+        }
         if let Some(tls) = tls {
             self.tls.send_replace(Arc::new(tls));
         }
@@ -366,6 +468,9 @@ impl Store {
         if next.id != node.id {
             self.member_id.send_replace(next.id.clone());
         }
+        if next.master_key != node.master_key || next.host_token != node.host_token {
+            self.operator_keys.send_replace(next.operator_keys());
+        }
         *node = next;
         Ok(())
     }
@@ -373,8 +478,16 @@ impl Store {
     /// Most answers say nothing new about who is a member and how to reach
     /// them. Those are not worth a write, but are shown all the same.
     pub(super) fn update_members(&self, members: Members) -> anyhow::Result<()> {
-        let version = self.get().members.version;
-        if members.version != version {
+        let node = self.get();
+        let skewed = |list: &Members| {
+            list.active
+                .iter()
+                .find(|member| member.id == node.id)
+                .filter(|member| member.health.clock_offset_ms.is_some())
+                .map(|member| member.health.clock_skewed())
+        };
+        // An offline renewal after restart needs the last known clock decision.
+        if members.version != node.members.version || skewed(&members) != skewed(&node.members) {
             return self.update(|node| node.members = members);
         }
         self.node.lock().unwrap_or_else(|e| e.into_inner()).members = members;
@@ -397,6 +510,22 @@ impl Store {
 
     /// The authority's key makes a new certificate without any server.
     pub(super) fn renew_alone(&self, recovery: Option<&Recovery>) -> anyhow::Result<()> {
+        let measured = self
+            .clock()
+            .map(|clock| !clock.within_limit(members::now()));
+        let saved = || {
+            let node = self.get();
+            node.members
+                .active
+                .iter()
+                .find(|member| member.id == node.id)
+                .is_some_and(|member| member.health.clock_skewed())
+        };
+        ensure!(
+            !measured.unwrap_or_else(saved),
+            "{}",
+            super::i18n::text("clusterClockSkew")
+        );
         self.try_update(|node| {
             let given = recovery
                 .map(|file| file.of(&node.certificates))
@@ -488,6 +617,7 @@ pub(super) fn new_node(
         certificates: certificates::create(&cluster_id, arguments.names())?,
         binds: arguments.binds(interfaces),
         arguments: arguments.clone(),
+        joined_to_replace: None,
         cluster_id,
         id: String::new(),
         role: MemberRole::Database,
@@ -501,11 +631,18 @@ pub(super) fn new_node(
         setup_token: secret()?,
         host_token: secret()?,
         database: None,
+        database_volume: None,
+        data_volume: None,
+        protection_intent: false,
+        promotion: None,
+        protected_record: None,
         raft_member: None,
         raft_retiring: None,
         #[cfg(target_os = "linux")]
         replicas: Default::default(),
         members: Members::default(),
+        address_change: None,
+        address_recovery: None,
         removed: false,
     })
 }
@@ -535,6 +672,14 @@ pub(super) async fn refuse_leftovers(host: &impl Host, dir: &Path) -> anyhow::Re
 }
 
 impl Node {
+    pub(super) fn database_volume(&self) -> &str {
+        self.database_volume.as_deref().unwrap_or(database::VOLUME)
+    }
+
+    pub(super) fn data_volume(&self) -> &str {
+        self.data_volume.as_deref().unwrap_or(DATA_VOLUME)
+    }
+
     #[cfg(target_os = "linux")]
     pub(super) fn original_image(&self) -> Image {
         Image {
@@ -554,11 +699,18 @@ impl Node {
     }
 
     pub(super) fn operator_token(&self) -> Option<String> {
-        (!self.setup_token.is_empty()).then(|| {
+        (!self.host_token.is_empty()).then(|| {
             ferry_protocol::cluster::certificates::fingerprint(
                 self.certificates.node_key.as_bytes(),
             )
         })
+    }
+
+    fn operator_keys(&self) -> (String, String) {
+        (
+            ferry_protocol::cluster::members::internal_secret(&self.master_key),
+            self.operator_token().unwrap_or_default(),
+        )
     }
 
     /// What this host runs apart from the database.
@@ -582,7 +734,8 @@ impl Node {
         );
         let mut env = vec![
             ("FERRY_DATABASE_URL", database),
-            ("FERRY_MASTER_KEY", self.master_key.clone()),
+            ("FERRY_CLUSTER_MANAGED", "true".into()),
+            ("FERRY_MASTER_KEY_FILE", "/etc/ferry/master.key".into()),
             ("FERRY_SECURE_COOKIE", "true".into()),
             // The node program is the only one who speaks from this address.
             (
@@ -590,11 +743,25 @@ impl Node {
                 format!("{gateway}/{}", prefix(gateway)),
             ),
         ];
+        let mut files = vec![File {
+            mode: 0o600,
+            ..file("master.key", &self.master_key)
+        }];
+        let acme = ferry_protocol::cluster::domain::DIRECTORY_ENV;
+        if let Ok(directory) = std::env::var(acme)
+            && !directory.is_empty()
+        {
+            env.push((acme, directory));
+        }
         if !self.previous_master_keys.is_empty() {
             env.push((
-                "FERRY_MASTER_KEY_PREVIOUS",
-                self.previous_master_keys.join(","),
+                "FERRY_MASTER_KEY_PREVIOUS_FILE",
+                "/etc/ferry/master.previous".into(),
             ));
+            files.push(File {
+                mode: 0o600,
+                ..file("master.previous", &self.previous_master_keys.join(","))
+            });
         }
         // The initial server must serve /register before this node has an ID.
         // Once registered, standby servers also take part in file storage.
@@ -604,9 +771,18 @@ impl Node {
                 ("FERRY_CLUSTER_MEMBER", self.id.clone()),
                 ("FERRY_ARTIFACT_STORE", "cluster".into()),
             ]);
+            #[cfg(target_os = "linux")]
+            env.push((
+                "FERRY_CLUSTER_MAINTENANCE_DATABASE_URL",
+                format!(
+                    "postgres://ferry:{}@localhost/ferry?host={SOCKETS}/{}",
+                    self.database_password,
+                    super::upgrade::CHECK_SOCKET
+                ),
+            ));
         }
         let first = self.role == MemberRole::Database;
-        let files = if first {
+        if first {
             env.extend([
                 ("FERRY_SETUP_TOKEN_FILE", "/etc/ferry/setup-token".into()),
                 ("FERRY_HOST_TOKEN_FILE", "/etc/ferry/host-token".into()),
@@ -615,21 +791,18 @@ impl Node {
                     self.host_name.replace(char::is_control, ""),
                 ),
             ]);
-            let mut files = vec![
+            files.extend([
                 file("setup-token", &self.setup_token),
                 file("host-token", &self.host_token),
-            ];
-            if let Some(token) = self.operator_token() {
-                env.push((
-                    "FERRY_LOCAL_OPERATOR_TOKEN_FILE",
-                    "/etc/ferry/local-operator-token".into(),
-                ));
-                files.push(file("local-operator-token", &token));
-            }
-            files
-        } else {
-            vec![]
-        };
+            ]);
+        }
+        if let Some(token) = self.operator_token() {
+            env.push((
+                "FERRY_LOCAL_OPERATOR_TOKEN_FILE",
+                "/etc/ferry/local-operator-token".into(),
+            ));
+            files.push(file("local-operator-token", &token));
+        }
         let (probe, expected) = if first || active {
             ("/api/ready", "/ready")
         } else {
@@ -656,7 +829,7 @@ impl Node {
                 files,
                 ports: vec![],
                 volumes: vec![Mount {
-                    volume: DATA_VOLUME.into(),
+                    volume: self.data_volume().into(),
                     path: "/data".into(),
                 }],
                 database_socket: Some(SOCKETS.into()),
@@ -723,6 +896,8 @@ pub(super) struct NodeStatus {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) replicas: Vec<ferry_protocol::cluster::replica::Status>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) replica_epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) replica_notice: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) failover: Option<failover::Status>,
@@ -737,9 +912,13 @@ struct ActivationStatus {
 /// The running parts of this node, as far as others ask about them.
 #[derive(Clone)]
 pub(super) struct Running {
-    store: Arc<Store>,
-    upstream: Arc<Upstream>,
+    pub(super) store: Arc<Store>,
+    pub(super) upstream: Arc<Upstream>,
+    pub(super) maintenance: Arc<tokio::sync::Mutex<()>>,
+    local_server: Arc<Upstream>,
     peers: Arc<Peers>,
+    entry_bound: watch::Receiver<BTreeSet<SocketAddr>>,
+    channel_bound: watch::Receiver<BTreeSet<SocketAddr>>,
     database: watch::Receiver<Health>,
     entry: watch::Receiver<Health>,
     channel: watch::Receiver<Health>,
@@ -747,19 +926,33 @@ pub(super) struct Running {
     membership: watch::Receiver<Health>,
     activation: watch::Receiver<ActivationStatus>,
     #[cfg(target_os = "linux")]
-    replicas: watch::Receiver<Vec<ferry_protocol::cluster::replica::Status>>,
+    replicas: watch::Receiver<super::replica::Snapshot>,
     failover: watch::Receiver<failover::Status>,
     redeploy: Arc<tokio::sync::Notify>,
 }
 
 impl Running {
+    pub(super) async fn set_address(&self, edit: super::addresses::Options) -> anyhow::Result<()> {
+        super::addresses::online(
+            &self.store,
+            &self.upstream,
+            self.entry_bound.clone(),
+            self.channel_bound.clone(),
+            edit,
+        )
+        .await
+    }
+
     pub(super) async fn status(&self) -> anyhow::Result<NodeStatus> {
         let node = self.store.get();
         let failover = self.failover.borrow().clone();
-        let (setup_required, failover) = tokio::join!(
+        let (setup_required, mut failover) = tokio::join!(
             tokio::time::timeout(Duration::from_millis(500), self.setup_required()),
             failover.for_node(&node, &self.peers),
         );
+        if let Some(maintenance) = &mut failover.record.maintenance {
+            maintenance.checkpoint = None;
+        }
         let (setup_required, restoring) = setup_required
             .ok()
             .and_then(Result::ok)
@@ -768,9 +961,12 @@ impl Running {
             });
         let activation = self.activation.borrow().clone();
         #[cfg(target_os = "linux")]
-        let replicas = self.replicas.borrow().clone();
+        let (replica_epoch, replicas) = {
+            let report = self.replicas.borrow().clone();
+            (report.epoch, report.copies)
+        };
         #[cfg(not(target_os = "linux"))]
-        let replicas: Vec<_> = vec![];
+        let (replica_epoch, replicas) = (None, Vec::new());
         let mut members = node.members.active;
         // Of its own ways this host knows more than the server has heard.
         if let Some(own) = members.iter_mut().find(|member| member.id == node.id) {
@@ -791,8 +987,14 @@ impl Running {
             restoring,
             activation: activation.health,
             files: activation.files,
-            replica_notice: (!replicas.is_empty()).then(|| "备用副本目前不能接管数据库".into()),
+            replica_notice: if failover.record.requires_lease() && !failover.record.protected {
+                Some(super::i18n::text("runner.switchUnprotected").into())
+            } else {
+                (!failover.record.protected && !replicas.is_empty())
+                    .then(|| "备用副本目前不能接管数据库".into())
+            },
             replicas,
+            replica_epoch,
             failover: Some(failover),
         })
     }
@@ -812,9 +1014,21 @@ impl Running {
             .context("服务端的回答无法识别")
     }
 
-    pub(super) async fn token(&self, minutes: u32) -> anyhow::Result<CreatedToken> {
-        let asked = NewToken { minutes };
-        self.upstream.call("/tokens", &asked).await
+    pub(super) async fn token(
+        &self,
+        minutes: u32,
+        replace: Option<String>,
+    ) -> anyhow::Result<CreatedToken> {
+        // Under protection the record of the majority decides: a new machine
+        // joins first, and removing the old one gives it the place.
+        ensure!(
+            replace.is_none()
+                || !(self.store.get().protection_intent || self.store.record().requires_lease()),
+            "{}",
+            super::i18n::text("clusterReplacementProtected")
+        );
+        let asked = NewToken { minutes, replace };
+        self.local_server.call("/tokens", &asked).await
     }
 
     pub(super) async fn remove(&self, id: &str, confirm_lost: Option<u64>) -> anyhow::Result<()> {
@@ -825,12 +1039,42 @@ impl Running {
         failover::remove(&self.store, &self.peers, &self.upstream, body).await
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) async fn protect(&self) -> anyhow::Result<()> {
+        failover::postgres::protect(&self.peers).await
+    }
+
+    pub(super) async fn failover(&self, target: Option<u64>) -> anyhow::Result<()> {
+        failover::switch(&self.peers, target).await
+    }
+
     /// By the server, or by the operator's file if there is one.
     pub(super) async fn renew(&self, recovery: Option<&Recovery>) -> anyhow::Result<()> {
         match recovery {
-            Some(_) => self.store.renew_alone(recovery),
+            Some(_) => {
+                let _lock = self
+                    .store
+                    .address_lock
+                    .try_lock()
+                    .context(super::i18n::text("clusterAddressPending"))?;
+                let node = self.store.get();
+                ensure!(
+                    node.address_change.is_none() && node.address_recovery.is_none(),
+                    "{}",
+                    super::i18n::text("clusterAddressPending")
+                );
+                self.store.renew_alone(recovery)
+            }
             None => members::renew(&self.store, &self.upstream).await,
         }
+    }
+
+    pub(super) async fn set_domain_certificate(
+        &self,
+        request: &ferry_protocol::cluster::domain::Request,
+    ) -> anyhow::Result<()> {
+        entry::set_domain_certificate(&self.store, &self.upstream, request).await?;
+        Ok(())
     }
 
     /// The image or something else in the plan may be another one now.
@@ -850,13 +1094,21 @@ pub(super) fn start(
     cluster: Cluster,
 ) -> anyhow::Result<Running> {
     let node = store.get();
+    #[cfg(target_os = "linux")]
+    tokio::spawn(super::health::monitor(
+        store.clone(),
+        dir.to_owned(),
+        docker.clone(),
+    ));
     let second = Duration::from_secs(1);
     let waiting = |text: &str| watch::channel(Health::Waiting(text.into()));
     let own = node.role == MemberRole::Database;
     let peers = Peers::new(store.clone());
     let (gate, open) = watch::channel(None);
     #[cfg(target_os = "linux")]
-    let (replicas, replicas_seen) = watch::channel(vec![]);
+    let (replication, replication_open) = watch::channel(None);
+    #[cfg(target_os = "linux")]
+    let (replicas, replicas_seen) = watch::channel(super::replica::Snapshot::default());
     let (database_health, database_seen) = waiting("数据库正在启动");
     let looking = docker.clone();
     let lookup = move || -> futures_util::future::BoxFuture<'static, _> {
@@ -867,29 +1119,53 @@ pub(super) fn start(
         })
     };
     let local_server = Arc::new(Upstream::local(Box::new(lookup), &store));
-    let (upstream, source) = if own {
-        (local_server.clone(), Source::Own(open.clone()))
-    } else {
-        let upstream = Arc::new(Upstream::remote(peers.clone(), &store));
-        (upstream, Source::Elsewhere(peers.clone()))
-    };
+    let upstream = Arc::new(Upstream::routed(
+        local_server.clone(),
+        peers.clone(),
+        &store,
+    ));
+    let source = Source::Routed(open.clone(), peers.clone());
     let links = Arc::new(link::Links::default());
     #[cfg(unix)]
     {
         database::listen(sockets, source)?;
+        #[cfg(target_os = "linux")]
+        {
+            let admin = sockets.join(super::upgrade::ADMIN_SOCKET);
+            std::fs::create_dir_all(&admin)?;
+            database::listen(&admin, Source::Admin(open.clone(), peers.clone()))?;
+            let check = sockets.join(super::upgrade::CHECK_SOCKET);
+            std::fs::create_dir_all(&check)?;
+            database::listen(&check, Source::Maintenance(open.clone(), peers.clone()))?;
+        }
         link::listen(sockets, links.clone(), peers.clone())?;
+        let record = store.record();
+        failover::route::publish(
+            &store,
+            sockets,
+            failover::route::Route {
+                protected: record.protected || (node.protection_intent && !record.requires_lease()),
+                requires_lease: record.requires_lease() || node.protection_intent,
+                maintenance: record.maintenance.is_some(),
+                epoch: record.epoch,
+                listed: record.listed.keys().map(u64::to_string).collect(),
+                ..Default::default()
+            },
+        )?;
+        tokio::spawn(failover::route::follow(peers.clone(), sockets.to_owned()));
     }
     #[cfg(not(unix))]
     drop(source);
     #[cfg(target_os = "linux")]
-    let primary = if own {
-        Some(super::replica::Primary::start(
+    let primary = {
+        let primary = super::replica::Primary::start(
             docker.clone(),
             store.clone(),
-            open.clone(),
-            replicas,
-        ))
-    } else {
+            replication_open,
+            replicas.clone(),
+            upstream.clone(),
+            peers.clone(),
+        );
         let replica_dir = dir.join("replica");
         let replica_socket = dir.join("rs");
         let result = Docker::new(&replica_dir, &replica_socket).and_then(|docker| {
@@ -904,7 +1180,7 @@ pub(super) fn start(
         if let Err(error) = result {
             tracing::warn!(%error, "无法启动备用副本管理");
         }
-        None
+        Some(primary)
     };
     let streaming = {
         #[cfg(target_os = "linux")]
@@ -919,15 +1195,30 @@ pub(super) fn start(
     };
     let failover_seen = failover::start(dir.to_owned(), store.clone(), peers.clone(), streaming);
     #[cfg(target_os = "linux")]
+    tokio::spawn(failover::web::requests(peers.clone(), upstream.clone()));
+    #[cfg(target_os = "linux")]
     tokio::spawn(super::backup::web_requests(
         dir.to_owned(),
         store.clone(),
         upstream.clone(),
     ));
-    let looking = if own {
-        #[cfg(target_os = "linux")]
+    #[cfg(target_os = "linux")]
+    let looking = {
         tokio::spawn(super::backup::schedule(dir.to_owned(), store.clone()));
-        // Its files are kept apart from those the plan executor tidies up.
+        let actuator = failover::postgres::Actuator {
+            peers: peers.clone(),
+            host: Docker::new(&dir.join("database"), sockets)?,
+            sockets: sockets.to_owned(),
+            primary: primary.clone().context("Replica controller missing")?,
+            sql: gate,
+            replication,
+            health: database_health.clone(),
+        };
+        tokio::spawn(actuator.run());
+        (!own).then_some(database_health)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let looking = if own {
         let docker = Docker::new(&dir.join("database"), sockets)?;
         let database = Database::new(docker, store.clone(), second);
         tokio::spawn(database.supervise(gate, database_health));
@@ -939,28 +1230,44 @@ pub(super) fn start(
 
     let (entry_health, entry_seen) = waiting("网页入口正在启动");
     let serving = Arc::new(Upstream::web(local_server.clone(), peers.clone(), &store));
+    let domain = entry::start_domain(dir, store.clone(), upstream.clone(), entry_seen.clone());
     let tls = store.watch_tls();
+    let entry_state = store.dir.clone();
     let port = node.arguments.port;
+    let (entry_bound, entry_bindings) = watch::channel(BTreeSet::new());
     tokio::spawn(listen(
-        node.binds.clone(),
-        port,
+        store.clone(),
+        false,
         entry_health,
-        move |listener| entry::serve(listener, tls.clone(), serving.clone()),
+        entry_bound,
+        move |listener| {
+            entry::serve(
+                listener,
+                tls.clone(),
+                serving.clone(),
+                entry_state.clone(),
+                domain.clone(),
+            )
+        },
     ));
     let (channel_health, channel_seen) = waiting("集群端口正在启动");
     let offer = Arc::new(Offer {
         store: store.clone(),
         server: upstream.clone(),
-        local_server,
+        local_server: local_server.clone(),
         database: open,
         links,
         #[cfg(target_os = "linux")]
         replicas: primary,
     });
-    let port = node.arguments.cluster_port;
-    tokio::spawn(listen(node.binds, port, channel_health, move |listener| {
-        channel::serve(listener, offer.clone())
-    }));
+    let (channel_bound, channel_bindings) = watch::channel(BTreeSet::new());
+    tokio::spawn(listen(
+        store.clone(),
+        true,
+        channel_health,
+        channel_bound,
+        move |listener| channel::serve(listener, offer.clone()),
+    ));
 
     let (membership_health, membership_seen) = waiting("尚未登记为集群成员");
     let keeping = (store.clone(), upstream.clone(), peers.clone());
@@ -982,7 +1289,11 @@ pub(super) fn start(
     let running = Running {
         store,
         upstream,
+        local_server,
+        maintenance: Arc::new(tokio::sync::Mutex::new(())),
         peers,
+        entry_bound: entry_bindings,
+        channel_bound: channel_bindings,
         database: database_seen,
         entry: entry_seen,
         channel: channel_seen,
@@ -1000,35 +1311,49 @@ pub(super) fn start(
 
 /// Opens one port on every address. They may appear only after the program
 /// has started.
-async fn listen<F, W>(ips: Vec<IpAddr>, port: u16, health: watch::Sender<Health>, serve: F)
-where
+async fn listen<F, W>(
+    store: Arc<Store>,
+    cluster: bool,
+    health: watch::Sender<Health>,
+    bound: watch::Sender<BTreeSet<SocketAddr>>,
+    serve: F,
+) where
     F: Fn(TcpListener) -> W,
     W: Future<Output = anyhow::Result<std::convert::Infallible>> + Send + 'static,
 {
-    let mut serving = tokio::task::JoinSet::new();
-    for ip in ips {
-        let address = SocketAddr::new(ip, port);
-        let listener = loop {
-            match TcpListener::bind(address).await {
-                Ok(listener) => break listener,
-                Err(error) => {
-                    let error = format!("无法监听 {address}：{error}");
-                    tracing::warn!("{error}");
-                    health.send_replace(Health::Waiting(error));
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                }
+    let mut serving = BTreeMap::<SocketAddr, tokio::task::JoinHandle<_>>::new();
+    loop {
+        let node = store.get();
+        let Endpoints { entry, channel } = Endpoints::listening(&node);
+        let wanted = if cluster { channel } else { entry };
+        let obsolete: Vec<_> = serving
+            .keys()
+            .filter(|address| !wanted.contains(address) || serving[*address].is_finished())
+            .copied()
+            .collect();
+        for address in obsolete {
+            let task = serving.remove(&address).expect("listener is tracked");
+            task.abort();
+            if let Ok(Err(error)) = task.await {
+                tracing::warn!(%address, %error, "监听已停止");
             }
-        };
-        serving.spawn(serve(listener));
-    }
-    health.send_replace(Health::Ready);
-    while let Some(ended) = serving.join_next().await {
-        let error = match ended {
-            Ok(Err(error)) => format!("{error:#}"),
-            Err(error) => error.to_string(),
-        };
-        tracing::error!(%error, port, "监听已停止");
-        health.send_replace(Health::Refused(error));
+        }
+        let mut state = Health::Ready;
+        for address in wanted {
+            if serving.contains_key(&address) {
+                continue;
+            }
+            match TcpListener::bind(address).await {
+                Ok(listener) => {
+                    serving.insert(address, tokio::spawn(serve(listener)));
+                }
+                Err(error) => state = Health::Waiting(format!("无法监听 {address}：{error}")),
+            }
+        }
+        health.send_if_modified(|health| std::mem::replace(health, state.clone()) != state);
+        let addresses = serving.keys().copied().collect();
+        bound.send_if_modified(|bound| std::mem::replace(bound, addresses) != *bound);
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }
 
@@ -1052,12 +1377,31 @@ async fn deploy(
     let mut reported_failure = None;
     let mut member_id = store.member_id.subscribe();
     loop {
+        #[cfg(target_os = "linux")]
+        if super::upgrade::locked(&store.dir) {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            continue;
+        }
+        let maintenance = running.maintenance.lock().await;
+        #[cfg(target_os = "linux")]
+        if super::rotation::pending(&store.dir) {
+            drop(maintenance);
+            running.redeploy.notified().await;
+            continue;
+        }
         cluster.settled().await;
         let (status, _) = cluster.status().await;
         let plans = async {
             let generation = status.generation + 1;
             let node = store.get();
             let image = store.image()?;
+            #[cfg(target_os = "linux")]
+            if node.id.is_empty()
+                && status.committed_generation.is_none()
+                && node.role == MemberRole::Database
+            {
+                super::upgrade::bootstrap_schema(&store.dir, &node, &image.pinned).await?;
+            }
             #[cfg(target_os = "linux")]
             if super::backup::isolating(&store.dir)? {
                 let ready = running.upstream.get("/api/ready").await.ok();
@@ -1173,6 +1517,7 @@ async fn deploy(
         // Counting the copies costs the database more the more files there are.
         let settled = activation.borrow().health == Health::Ready;
         let pause = Duration::from_secs(if settled { 15 } else { 3 });
+        drop(maintenance);
         redeploy = tokio::select! {
             _ = running.redeploy.notified() => true,
             result = member_id.changed() => if result.is_err() { return; } else { false },
@@ -1187,6 +1532,8 @@ async fn ask_activation(
     ready: Option<bool>,
     reason: Option<&str>,
 ) -> anyhow::Result<ActivationReply> {
+    #[cfg(target_os = "linux")]
+    let _maintenance = super::upgrade::ordinary(&running.store.dir)?;
     let request = ActivationRequest {
         id: node.id.clone(),
         ready,

@@ -63,14 +63,20 @@ pub(super) async fn relay(
     mut member: impl AsyncRead + AsyncWrite + Unpin,
     primary: SocketAddr,
     role: &str,
+    backup: bool,
 ) -> anyhow::Result<()> {
     let (_, user) = tokio::time::timeout(super::CONTROL, startup(&mut member)).await??;
     ensure!(user == role, "复制角色与成员的副本不符");
     let mut server = TcpStream::connect(primary).await.context("无法连接主库")?;
     server.set_nodelay(true)?;
     let mut fixed = V3.to_be_bytes().to_vec();
+    let application = if backup {
+        format!("backup_{role}")
+    } else {
+        role.to_owned()
+    };
     fixed.extend(
-        format!("user\0{role}\0replication\0true\0application_name\0{role}\0\0").as_bytes(),
+        format!("user\0{role}\0replication\0true\0application_name\0{application}\0\0").as_bytes(),
     );
     send_startup(&mut server, &fixed).await?;
     let (mut input, mut output) = io::split(member);
@@ -106,6 +112,26 @@ async fn packet(input: &mut (impl AsyncRead + Unpin)) -> anyhow::Result<Vec<u8>>
     let mut body = vec![0; len - 4];
     input.read_exact(&mut body).await?;
     Ok(body)
+}
+
+pub(super) async fn feedback(
+    input: &mut (impl AsyncRead + Unpin),
+    output: &mut (impl AsyncWrite + Unpin),
+    mut persist: impl FnMut(u64) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    loop {
+        let kind = input.read_u8().await?;
+        let body = packet(input).await?;
+        if kind == b'd' && body.first() == Some(&b'r') {
+            ensure!(body.len() == 34, "Invalid standby status update");
+            let flushed = u64::from_be_bytes(body[9..17].try_into()?);
+            // Acknowledge nothing PostgreSQL cannot prove after a receiver restart.
+            persist(flushed)?;
+        }
+        output.write_u8(kind).await?;
+        output.write_u32((body.len() + 4).try_into()?).await?;
+        output.write_all(&body).await?;
+    }
 }
 
 fn query(body: &[u8], role: &str) -> bool {
@@ -179,6 +205,28 @@ fn backup(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn standby_feedback_is_durable_before_any_bytes_are_forwarded() {
+        let (mut standby, mut receiver) = io::duplex(64);
+        let (mut sender, mut primary) = io::duplex(64);
+        let mut status = [0; 34];
+        status[0] = b'r';
+        status[9..17].copy_from_slice(&42_u64.to_be_bytes());
+        standby.write_u8(b'd').await.unwrap();
+        standby.write_u32(38).await.unwrap();
+        standby.write_all(&status).await.unwrap();
+        assert!(
+            feedback(&mut receiver, &mut sender, |lsn| {
+                assert_eq!(lsn, 42);
+                anyhow::bail!("durable receipt write failed")
+            })
+            .await
+            .is_err()
+        );
+        drop(sender);
+        assert!(primary.read_u8().await.is_err());
+    }
 
     #[test]
     fn permits_only_backup_and_replication_using_the_granted_slot() {

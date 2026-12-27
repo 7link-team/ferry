@@ -22,7 +22,6 @@ pub(super) enum Confirmation {
     TwoHosts,
 }
 
-// The database controller will supply protection state when section 6 is implemented.
 pub(super) fn confirmation_rule(database: Option<i64>, protected: bool) -> Result<Confirmation> {
     if protected {
         Ok(Confirmation::TwoHosts)
@@ -34,6 +33,10 @@ pub(super) fn confirmation_rule(database: Option<i64>, protected: bool) -> Resul
 }
 
 impl Confirmation {
+    fn database_protected(&self) -> bool {
+        matches!(self, Self::TwoHosts)
+    }
+
     pub(super) async fn check(
         &self,
         db: &impl ConnectionTrait,
@@ -53,7 +56,7 @@ impl Confirmation {
                 .collect(),
             Self::TwoHosts => replicas.iter().take(2).collect(),
         };
-        let needed = if matches!(self, Self::TwoHosts) { 2 } else { 1 };
+        let needed = if self.database_protected() { 2 } else { 1 };
         if required.len() != needed {
             return Err(fault(
                 "cluster file confirmation has insufficient durable copies",
@@ -169,6 +172,13 @@ fn metadata(row: &objects::Model) -> Result<(u64, String)> {
 
 impl ClusterStore {
     pub(super) async fn confirmation(&self, db: &impl ConnectionTrait) -> Result<Confirmation> {
+        if let Some(route) = self.node.database_route() {
+            let authority = route
+                .decision()
+                .ok_or_else(|| fault("database route is closed"))?;
+            let primary = authority.primary.as_deref().and_then(|id| id.parse().ok());
+            return confirmation_rule(primary, authority.protected);
+        }
         let nodes = active_members(db).await?;
         let mut hosts = nodes.iter().filter(|host| host.role == "database");
         let database = hosts
@@ -176,14 +186,11 @@ impl ClusterStore {
             .filter(|_| hosts.next().is_none())
             .map(|host| host.id);
         let database = database.or_else(|| self.peers.is_none().then_some(self.member));
-        confirmation_rule(database, self.database_protected())
+        confirmation_rule(database, false)
     }
 
-    fn database_protected(&self) -> bool {
-        #[cfg(test)]
-        return self.protected_database.load(Ordering::Relaxed);
-        #[cfg(not(test))]
-        false
+    pub(crate) fn database_host(&self, member: i64, role: &str) -> bool {
+        crate::members::database_host(self.node.database_route(), member, role)
     }
 
     pub(super) async fn confirm_upload(&self, object: &str) -> Result<()> {
@@ -192,6 +199,19 @@ impl ClusterStore {
             return rule.check(&self.db, object, None).await;
         };
         let hosts = active_members(&self.db).await?;
+        if rule.database_protected() {
+            if let Some(host) = hosts
+                .iter()
+                .find(|host| host.id != self.member && peers.connected(host.id))
+            {
+                // A missing acknowledgement may follow a committed receipt.
+                // Publication will fence the receiver for this exact object.
+                let _ =
+                    tokio::time::timeout(SECOND_COPY_WAIT, peers.replicate(object, host.id, false))
+                        .await;
+            }
+            return rule.check(&self.db, object, None).await;
+        }
         let second_copy = async {
             for host in hosts.iter().filter(|host| host.id != self.member) {
                 if peers.connected(host.id) && peers.replicate(object, host.id, false).await.is_ok()
@@ -204,6 +224,15 @@ impl ClusterStore {
             Confirmation::Database(durable) if durable != self.member => {
                 // The upload's local staging copy is already on the other host.
                 if let Err(error) = peers.replicate(object, durable, false).await {
+                    if self.node.database_route().is_some() {
+                        let tx = self.catalogue_transaction().await?;
+                        self.confirmation(&tx)
+                            .await?
+                            .check(&tx, object, Some(self.node.id()))
+                            .await
+                            .map_err(|_| error)?;
+                        return tx.commit().await.map_err(fault);
+                    }
                     // A lost ACK does not undo the receiver's fenced catalogue commit.
                     if rule.check(&self.db, object, None).await.is_err() {
                         peers
@@ -213,7 +242,7 @@ impl ClusterStore {
                     }
                 }
             }
-            Confirmation::TwoHosts | Confirmation::Database(_) => {
+            _ => {
                 let _ = tokio::time::timeout(SECOND_COPY_WAIT, second_copy).await;
             }
         }
@@ -801,7 +830,7 @@ impl ClusterStore {
                 .map_err(|err| fault(err.1))?;
             let state = if !self.connected(host.id) {
                 "offline"
-            } else if host.role == "database" || activation.working() {
+            } else if self.database_host(host.id, &host.role) || activation.working() {
                 "working"
             } else {
                 "standby"
@@ -811,7 +840,8 @@ impl ClusterStore {
                 "reason": activation.reason(),
             }));
         }
-        let confirmation = match self.confirmation(&self.db).await? {
+        let rule = self.confirmation(&self.db).await?;
+        let confirmation = match rule {
             Confirmation::Database(_) => "database_host",
             Confirmation::TwoHosts => "two_hosts",
         };
@@ -819,6 +849,7 @@ impl ClusterStore {
             "hosts": hosts,
             "missing": self.missing(&self.db).await?,
             "confirmation": confirmation,
+            "database_protected": rule.database_protected(),
             "highly_available": false,
             "importing": !self.import_complete(),
             "repairing": self.repair.running.load(Ordering::Relaxed),

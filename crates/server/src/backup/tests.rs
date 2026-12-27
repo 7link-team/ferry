@@ -1,5 +1,49 @@
 use super::*;
 
+#[tokio::test]
+async fn upgrade_recovery_record_is_immutable_and_replayable() {
+    let target = tempfile::tempdir().unwrap();
+    let record = tempfile::NamedTempFile::new().unwrap();
+    let id = "c755ed769ce24d329c6c2fef9e9d445f";
+    let location = target.path().to_str().unwrap();
+    std::fs::write(record.path(), b"first").unwrap();
+    publish_upgrade_record(location, None, id, record.path())
+        .await
+        .unwrap();
+    publish_upgrade_record(location, None, id, record.path())
+        .await
+        .unwrap();
+    std::fs::write(record.path(), b"second").unwrap();
+    assert!(
+        publish_upgrade_record(location, None, id, record.path())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        std::fs::read(target.path().join(format!("upgrade/{id}.json"))).unwrap(),
+        b"first"
+    );
+}
+
+#[tokio::test]
+async fn surviving_files_must_match_the_recovered_catalogue() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = example(1);
+    let digest = &manifest.objects[0].digest;
+    let missing = dir.path().join("missing");
+    assert!(verified_copy(&missing, digest).await.unwrap().is_none());
+
+    let invalid = dir.path().join("invalid-attempt");
+    let damaged = dir.path().join(format!("{1:032x}"));
+    fs::write(invalid, b"file").await.unwrap();
+    fs::write(damaged, b"fail").await.unwrap();
+    assert!(verified_copy(dir.path(), digest).await.unwrap().is_none());
+
+    let good = dir.path().join(format!("{2:032x}"));
+    fs::write(&good, b"file").await.unwrap();
+    assert_eq!(verified_copy(dir.path(), digest).await.unwrap(), Some(good));
+}
+
 fn example(number: u8) -> Manifest {
     Manifest {
         format: FORMAT,

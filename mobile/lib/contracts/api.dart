@@ -46,6 +46,7 @@ class Identity extends Model {
   String get userId => map('user')['id']?.toString() ?? '';
   String get name => map('user')['name']?.toString() ?? '';
   String get email => map('user')['email']?.toString() ?? '';
+  bool get clusterMachineAlerts => flag('cluster_machine_alerts');
   List<Workspace> get workspaces => [
     for (final w in list('workspaces')) Workspace(w),
   ];

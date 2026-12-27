@@ -7,12 +7,13 @@ use ferry_protocol::cluster::{
 use std::sync::Mutex;
 
 pub(super) fn members(ids: &[&str]) -> Members {
-    let active = ids
+    let active: Vec<_> = ids
         .iter()
         .enumerate()
         .map(|(index, id)| Member {
             id: (*id).into(),
             name: format!("host-{id}"),
+            domain: None,
             place: Place {
                 private: vec![],
                 public: vec![],
@@ -29,10 +30,25 @@ pub(super) fn members(ids: &[&str]) -> Members {
             host_id: None,
             online: false,
             paths: vec![],
+            health: Default::default(),
         })
         .collect();
+    let mut assigned: Vec<_> = active
+        .iter()
+        .filter(|member| member.role == MemberRole::Server)
+        .map(|member| member.id.parse::<u64>().unwrap())
+        .collect();
+    assigned.sort_unstable();
     Members {
         active,
+        replicas: ferry_protocol::cluster::members::ReplicaPlacement {
+            assigned: assigned
+                .into_iter()
+                .take(2)
+                .map(|id| id.to_string())
+                .collect(),
+            replacing: None,
+        },
         ..Default::default()
     }
 }
@@ -138,8 +154,8 @@ async fn installed(follower: &Follower<Fake, RemoteStub>) -> Copy {
 }
 
 #[test]
-fn selection_is_numeric_and_requires_three_members() {
-    let selected = members(&["1", "10", "11", "2", "7"]);
+fn a_replica_slot_remains_assigned_until_explicit_replacement() {
+    let mut selected = members(&["1", "10", "11", "2", "7"]);
     assert_eq!(
         chosen(&selected)
             .iter()
@@ -147,7 +163,26 @@ fn selection_is_numeric_and_requires_three_members() {
             .collect::<Vec<_>>(),
         ["2", "7"]
     );
-    assert!(chosen(&members(&["1", "2"])).is_empty());
+    selected.active.retain(|member| member.id != "2");
+    assert_eq!(
+        chosen(&selected)
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        ["7"]
+    );
+    selected.replicas.replacing = Some(ferry_protocol::cluster::members::Replacement {
+        old: "2".into(),
+        new: "10".into(),
+    });
+    assert_eq!(
+        chosen(&selected)
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        ["7", "10"]
+    );
+    assert_eq!(chosen(&members(&["1", "2"]))[0].id, "2");
     assert!(chosen(&members(&["1"])).is_empty());
 }
 
