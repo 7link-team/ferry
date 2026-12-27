@@ -83,6 +83,13 @@
 - Verification: 9 relay tests and the stop-all/delete regression passed. The initial test helper only counted Agent-to-Agent sends and was corrected to count follow-up turns by parent. Format and diff checks passed. Next: connect Worker blockers to the pending decision flow and record CLI placement alongside platform command targets. Startup memory and real two-host acceptance remain outstanding.
 
 ## 当前事项清单（2026-12-01 核对）
+
+### 2026-12-28 分支收尾与磁盘清理
+
+- [x] 分支和未提交补丁核对（复杂度 3，优先级 5）：HA 与会话已合入。旧 Flutter 分支的全部 213 个路径已由 2fc9e5c4 后续实现覆盖，主分支 CI 已选 Xcode 26.3。7974f504 已有等价补丁，cb899a13 仅为临时打开 Runner 实验开关。三个旧工作树共 169 路径，155 与可达 Git 对象完全一致，剩余 14 个是早期快照，无需合并。本轮不编译、不跑测试。
+- [ ] 分支与工作树（复杂度 3，优先级 5）：先完成内容核对与推送，再清理额外分支和工作树。验收本地和 GitHub 分支均只留 main。保留正在使用的 Orca 工作目录，解除其分支占用。
+- [ ] C/D 盘清理（复杂度 3，优先级 4）：单独盘点可重建产物，核对实际路径、活动进程和持久数据，再清理并记录空间变化。涉及工作树的删除排在内容核对之后。
+- Git 审计基线为 60ee2a19。清理前先推送此核对结果，随后逐项复核分支、工作树和磁盘剩余空间。
 | 编号 | 状态 | 事项 | 下一步/证据 |
 |---|---|---|---|
 | T1 | 已完成（用户 2026-12-04 确认） | 后台恢复后会话空白（af3df2d） | CI：888ffe1(含af3df2d) Build/Mobile/Container 全绿；待真机确认（用户负责） |
