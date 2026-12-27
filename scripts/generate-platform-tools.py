@@ -131,6 +131,10 @@ def contract(handler,file):
         known=set(re.findall(r'"([a-z][a-z-]*\.[a-z_]+)"',(source/'accounts/workspace.rs').read_text(encoding='utf8')))
         checks.update(value for value in re.findall(r'"([a-z][a-z-]*\.[a-z_]+)"',body) if value in known)
         seen={name};pending=re.findall(r'\b([a-z_]\w*)\(',body)
+        # A handler may share its admission flow with a non-HTTP entry point.
+        check_helpers=[line.removeprefix('@catalogue-checks ') for line in docs if line.startswith('@catalogue-checks ')]
+        docs=[line for line in docs if not line.startswith('@catalogue-checks ')]
+        pending.extend(check_helpers)
         for helper in pending:
             if helper in seen:continue
             seen.add(helper)

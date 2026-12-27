@@ -259,6 +259,31 @@ void main() {
     expect(await drafts.unsentCount(), 0);
   });
   test(
+    'native question uses indexed answers in the existing endpoint body',
+    () async {
+      final replies = <Json>[
+        {
+          'options': [1, 0],
+          'text': '  Combined  ',
+        },
+        {'options': [], 'text': ''},
+      ];
+      await repo.answer(
+        '4',
+        '7',
+        'q',
+        action: 'continue',
+        nativeAnswers: replies,
+      );
+      await repo.answer('4', '7', 'q', action: 'pause');
+      expect(api.writes, List.filled(2, 'POST $room/turns/7/question-answers'));
+      expect(api.bodies, [
+        {'request_id': 'q', 'action': 'continue', 'answers': replies},
+        {'request_id': 'q', 'action': 'pause'},
+      ]);
+    },
+  );
+  test(
     'revoked room purges only its cache and drafts, expiry keeps drafts',
     () async {
       await drafts.write('4', const Draft(text: 'x'));

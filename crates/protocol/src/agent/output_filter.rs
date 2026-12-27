@@ -124,6 +124,8 @@ pub enum Boundary {
     End,
     Live,
     LiveEnd,
+    /// Complete text whose line breaks must survive, so that a review keeps its line numbers.
+    Public,
 }
 
 pub fn redact_text(text: &str, secrets: &[&str], boundary: Boundary) -> (String, usize) {
@@ -163,7 +165,9 @@ pub fn redact_text(text: &str, secrets: &[&str], boundary: Boundary) -> (String,
             matched = matched.max(len);
         }
         // Scan inside a match too: another secret can overlap its end.
-        if at >= hidden {
+        if matches!(boundary, Boundary::Public) && matches!(ch, '\r' | '\n') {
+            out.push(ch);
+        } else if at >= hidden {
             if matched > 0 {
                 mask_start = (at, out.len());
             }

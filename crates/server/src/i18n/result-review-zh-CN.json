@@ -1,4 +1,12 @@
 {
+  "resultReview.worktreeHostOffline": "工作树主机已离线。请重新连接后载入新的审查版本。",
+  "resultReview.worktreeTitle": "工作树",
+  "resultReview.worktreeNotReady": "请在此工作树就绪后载入新的审查版本。",
+  "resultReview.worktreeTarget": "请在此工作树所在的会话中将审查发送给对应的智能体。",
+  "resultReview.message.worktree": "请按下列仓库相对路径修改工作目录中的文件。引用仅供参考。",
+  "resultReview.message.patchLocation": "{path}（{side}侧），第 {start}–{end} 行",
+  "resultReview.message.oldSide": "旧",
+  "resultReview.message.newSide": "新",
   "resultReview.agentFileNoAccess": "此智能体无法读取该会话中的文件。",
   "resultReview.sameName": "已有一个同名文件的审查正在进行。",
   "resultReview.fileUtf8": "审查需要有效的 UTF-8 Markdown 文件。",

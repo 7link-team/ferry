@@ -14,6 +14,7 @@ test('names are unique, so one name starts one script', () => {
   assert.deepEqual(twice.map(script => script.path), []);
   assert.equal(find('platform-ui').length, 1);
   assert(find('account/').length > 1);
+  assert(find('ui').length > 20 && find('ui').every(script => script.name.endsWith('-ui')));
 });
 
 test('special cases name existing scripts', () => {

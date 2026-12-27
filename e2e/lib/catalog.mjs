@@ -11,6 +11,7 @@ export const PARTS = new Set(['pipelines/test-actions-execution.py', 'pipelines/
 
 /** Systems a script can run on, when the thing under test exists only there. */
 export const SYSTEMS = {
+  'agents/test-result-review-diff.mjs': ['linux'],
   'pipelines/test-actions-windows.py': ['win32'],
   'repositories/test-contribution-actions-windows.py': ['win32'],
   'hosts/test-runner-download.ps1': ['win32'],
@@ -46,6 +47,7 @@ export const BY_NAME = {
   'agents/test-conversation-queue-ui.mjs': 'browser acceptance with independent Q7, Q14, Q16, Q18 and Q20 parts',
   'agents/test-conversation-continuity-ui.mjs': 'A17 browser acceptance for reading position, stream following and responsive layouts',
   'agents/test-execution-view-ui.mjs': 'browser acceptance with independent V2, V3, V5 and V7 parts',
+  'agents/test-result-review-diff-ui.mjs': 'responsive review acceptance against the built web interface',
   'account/test-account-otp.mjs': outdated,
   'agents/test-agent-platform-tools.mjs': outdated,
   'agents/test-agent-runtime.mjs': outdated,
@@ -108,5 +110,6 @@ export function scripts() {
 export function find(query, all = scripts()) {
   const wanted = query.replaceAll('\\', '/').replace(/^(\.\/)?e2e\//, '');
   const exact = all.filter(script => script.path === wanted || script.name === wanted || basename(script.path) === wanted);
+  if (!exact.length && wanted === 'ui') return all.filter(script => script.name.endsWith('-ui'));
   return exact.length ? exact : all.filter(script => script.category === wanted.replace(/\/$/, ''));
 }

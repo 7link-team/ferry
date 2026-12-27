@@ -5,18 +5,22 @@
  *   npm run e2e -- --list                 every script, its systems and needs
  *   npm run e2e -- platform-ui            one script by name
  *   npm run e2e -- account shell          whole categories
+ *   npm run e2e -- ui --jobs 3            every browser check, three at a time, one log file each
  *   npm run e2e -- upgrade -- OLD NEW     arguments after `--` go to the script
  */
-import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { closeSync, existsSync, openSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { find, root, scripts } from './lib/catalog.mjs';
-import { builtBinary, repo } from './lib/env.mjs';
+import { builtBinary, evidence, repo } from './lib/env.mjs';
 
 const windows = process.platform === 'win32';
 const args = process.argv.slice(2);
 const split = args.indexOf('--');
 const queries = split < 0 ? args : args.slice(0, split);
+const at = queries.indexOf('--jobs');
+const jobs = at < 0 ? 1 : Number(queries.splice(at, 2)[1]);
+if (!Number.isInteger(jobs) || jobs < 1) { console.error('--jobs needs a whole number, for example --jobs 3'); process.exit(2); }
 const passed = split < 0 ? [] : args.slice(split + 1);
 const all = scripts();
 
@@ -63,16 +67,51 @@ for (const query of queries) {
   for (const script of found) chosen.set(script.path, category && script.byName ? { ...script, held: script.byName } : script);
 }
 const results = [];
+const ready = [];
 for (const script of chosen.values()) {
-  if (!script.systems.includes(process.platform)) { results.push(['SKIP', script.path, `only ${script.systems.join(', ')}`]); continue; }
-  if (script.held) { results.push(['SKIP', script.path, script.held]); continue; }
   const missing = script.needs.find(tool => !works(tool, ['version']));
-  if (missing) { results.push(['SKIP', script.path, `${missing} is not running`]); continue; }
-  if (chosen.size > 1) console.log(`\n=== ${script.path}`);
+  if (!script.systems.includes(process.platform)) results.push(['SKIP', script.path, `only ${script.systems.join(', ')}`]);
+  else if (script.held) results.push(['SKIP', script.path, script.held]);
+  else if (missing) results.push(['SKIP', script.path, `${missing} is not running`]);
+  else ready.push(script);
+}
+const commandFor = script => {
   const [command, ...before] = interpreters[script.path.split('.').pop()]();
-  const started = Date.now();
-  const { status, error } = spawnSync(command, [...before, join(root, script.path), ...passed], { cwd: repo, env, stdio: 'inherit', windowsHide: true });
-  results.push([status === 0 ? 'PASS' : 'FAIL', script.path, error?.message ?? `${Math.round((Date.now() - started) / 1000)}s`]);
+  return [command, [...before, join(root, script.path), ...passed]];
+};
+const outcome = (script, started, status, note) => {
+  results.push([status === 0 ? 'PASS' : 'FAIL', script.path, note ?? `${Math.round((Date.now() - started) / 1000)}s`]);
+  return results.at(-1);
+};
+if (jobs === 1) {
+  for (const script of ready) {
+    if (chosen.size > 1) console.log(`\n=== ${script.path}`);
+    const [command, options] = commandFor(script);
+    const started = Date.now();
+    const { status, error } = spawnSync(command, options, { cwd: repo, env, stdio: 'inherit', windowsHide: true });
+    outcome(script, started, status, error?.message);
+  }
+} else {
+  const logs = await evidence('logs');
+  const running = new Set();
+  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { for (const child of running) child.kill(); process.exit(1); });
+  const worker = async () => {
+    for (let script; (script = ready.shift());) {
+      const [command, options] = commandFor(script);
+      const file = join(logs, script.path.replaceAll('/', '-') + '.log');
+      const started = Date.now();
+      const log = openSync(file, 'w');
+      const child = spawn(command, options, { cwd: repo, env, stdio: ['ignore', log, log], windowsHide: true });
+      closeSync(log);
+      running.add(child);
+      const [status, failure] = await new Promise(done => child.once('error', error => done([1, error.message])).once('exit', code => done([code])));
+      running.delete(child);
+      const reason = status === 0 ? undefined : failure ?? readFileSync(file, 'utf8').split('\n').find(line => /Error/.test(line))?.trim().slice(0, 200) ?? `exit ${status}`;
+      console.log(outcome(script, started, status, reason).join('  '));
+    }
+  };
+  await Promise.all(Array.from({ length: jobs }, worker));
+  console.log(`Logs: ${logs}`);
 }
 if (chosen.size > 1 || results[0][0] === 'SKIP') console.log('\n' + results.map(row => row.join('  ')).join('\n'));
 // A script asked for by itself that could not run is not a pass.

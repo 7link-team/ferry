@@ -49,7 +49,7 @@ export function AcceptDialog({ workspace, review, revision, change, onClose }: {
       </div>
       <div className="dialog-footer">
         <Button variant="outline" className={touch} disabled={busy} onClick={onClose}>{commonText("common.cancel")}</Button>
-        <Button data-review-accept-confirm className={touch} disabled={busy || reasons.length > 0} onClick={() => void accept()}>{busy ? commonText("common.processing") : rt("accept", { number: seen.number })}</Button>
+        <Button data-review-accept-confirm className={cn(touch, "h-auto max-w-full whitespace-normal")} disabled={busy || reasons.length > 0} onClick={() => void accept()}>{busy ? commonText("common.processing") : rt("accept", { number: seen.number })}</Button>
       </div>
     </DialogContent>
   </Dialog>;

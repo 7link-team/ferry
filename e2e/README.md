@@ -6,10 +6,13 @@
 npm run e2e -- --list                     # 全部脚本、适用系统、额外依赖
 npm run e2e -- platform-ui                # 按名字跑一个（省略 test- 和扩展名）
 npm run e2e -- account shell              # 按分类跑；与脚本重名时写 cluster/
+npm run e2e -- ui --jobs 3                # 全部界面检查，3 个并行；每个脚本单独一份日志
 npm run e2e -- release-upgrade -- 旧程序 新程序   # “--” 之后的参数原样传给脚本
 ```
 
 退出码：全部通过为 0；有失败，或点名的脚本在本机全部跳过，为 1；名字不存在为 2。系统不符、Docker 未运行，或脚本只允许点名运行时显示 `SKIP`，不算通过。
+
+本机系统不对时，在 GitHub 的 Actions → “Run e2e scripts” 里填同样的名字，选 Linux、Windows 或 macOS 运行，截图和日志作为附件保留。
 
 ## 准备
 

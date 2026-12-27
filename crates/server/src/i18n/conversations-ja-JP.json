@@ -33,6 +33,8 @@
   "conversationExecution.kept": "ブランチを保持しました",
   "conversationExecution.unsafe": "安全確認に失敗し操作を停止しました",
   "conversationExecution.unsupported": "この環境では作業ツリーを利用できません",
+  "conversationExecution.resultDiffUpgrade": "成果の差分を表示するには Runner を更新してください。",
+  "conversationExecution.staleResultDiff": "成果の差分を読み取り中に作業ツリーが変更されました。もう一度お試しください。",
   "conversationExecution.ready": "作業ツリーの準備完了",
   "conversationExecution.failed": "作業ツリーの操作に失敗しました",
   "conversationExecution.removed": "作業ツリーを削除しました",

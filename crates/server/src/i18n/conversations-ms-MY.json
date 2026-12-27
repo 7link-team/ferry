@@ -33,6 +33,8 @@
   "conversationExecution.kept": "Cabang dikekalkan",
   "conversationExecution.unsafe": "Semakan keselamatan gagal. Tindakan disekat.",
   "conversationExecution.unsupported": "Pokok kerja tidak tersedia dalam persekitaran ini",
+  "conversationExecution.resultDiffUpgrade": "Kemas kini Runner untuk melihat perbezaan hasil.",
+  "conversationExecution.staleResultDiff": "Pokok kerja berubah semasa perbezaan hasil dibaca. Cuba lagi.",
   "conversationExecution.ready": "Pokok kerja sedia",
   "conversationExecution.failed": "Operasi pokok kerja gagal",
   "conversationExecution.removed": "Pokok kerja dialih keluar",

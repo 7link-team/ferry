@@ -33,6 +33,8 @@
   "conversationExecution.kept": "Branch kept",
   "conversationExecution.unsafe": "Safety check failed. Action blocked.",
   "conversationExecution.unsupported": "Worktrees are unavailable in this environment",
+  "conversationExecution.resultDiffUpgrade": "Update the Runner to view the result diff.",
+  "conversationExecution.staleResultDiff": "The worktree changed while reading the result diff. Try again.",
   "conversationExecution.ready": "Worktree ready",
   "conversationExecution.failed": "Worktree operation failed",
   "conversationExecution.removed": "Worktree removed",

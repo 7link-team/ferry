@@ -1,4 +1,6 @@
 {
+  "usageLimitAvailable": ["Available again at {{time}}.","{{time}} 后可再次使用。","{{time}} 後可再次使用。","{{time}} に再び利用できます。","{{time}}부터 다시 사용할 수 있습니다.","Tersedia semula pada {{time}}."],
+  "questionAnswerInvalid": ["Enter up to 4,096 bytes of text without null characters.","请输入不超过 4,096 字节且不含空字符的文本。","請輸入不超過 4,096 位元組且不含空字元的文字。","ヌル文字を含まない4,096バイト以下のテキストを入力してください。","널 문자를 제외하고 최대 4,096바이트의 텍스트를 입력하세요.","Masukkan teks sehingga 4,096 bait tanpa aksara nol."],
   "updates.check": ["Check for updates","检查更新","檢查更新","更新を確認","업데이트 확인","Semak kemas kini"],
   "updates.checking": ["Checking…","检查中…","檢查中…","確認中…","확인 중…","Sedang menyemak…"],
   "updates.latest": ["Up to date","已是最新版本","已是最新版本","最新版です","최신 버전입니다","Versi terkini"],

@@ -1,0 +1,70 @@
+# Runs chosen end-to-end scripts on a chosen system, for example to try on
+# Linux what cannot run on the computer you work on. Same command as locally:
+# npm run e2e -- <names>.
+name: Run e2e scripts
+
+on:
+  workflow_dispatch:
+    inputs:
+      names:
+        description: "Script names or categories, as for `npm run e2e --`"
+        required: true
+        type: string
+      system:
+        description: "Where to run them"
+        type: choice
+        default: ubuntu-24.04
+        options: [ubuntu-24.04, windows-2022, macos-15-intel]
+      jobs:
+        description: "How many at the same time"
+        type: choice
+        default: "1"
+        options: ["1", "2", "3"]
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    name: ${{ inputs.names }} (${{ inputs.system }})
+    runs-on: ${{ inputs.system }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: e2e
+          save-if: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install ${{ runner.os == 'Linux' && '--with-deps' || '' }} chromium
+      - run: npm run build
+      - run: cargo build --locked -p ferry-server -p ferry-runner -p ferry-sandbox
+      - name: Allow the sandbox to create user namespaces
+        if: runner.os == 'Linux'
+        run: |
+          printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile ferry-ci-sandbox "%s/target/debug/ferry-sandbox" flags=(unconfined) {\n  userns,\n}\n' "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/sandbox.apparmor"
+          sudo apparmor_parser -r "$RUNNER_TEMP/sandbox.apparmor"
+      - name: Run
+        env:
+          NAMES: ${{ inputs.names }}
+          JOBS: ${{ inputs.jobs }}
+          FERRY_E2E_OUTPUT: ${{ runner.temp }}/e2e
+          FERRY_REQUIRE_WORKTREES: ${{ runner.os == 'Linux' && '1' || '' }}
+        run: |
+          mkdir -p "$FERRY_E2E_OUTPUT"
+          read -ra names <<< "$NAMES"
+          npm run e2e -- "${names[@]}" --jobs "$JOBS"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-${{ inputs.system }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/e2e
+          if-no-files-found: ignore

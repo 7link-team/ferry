@@ -538,7 +538,7 @@ When the user asks for real work (not a quick question), track it as a work item
 /// The item standing for the work in a conversation: the latest unfinished
 /// one tracked from, or worked in, that conversation.
 pub(crate) async fn item_of(
-    s: &AppState,
+    conn: &impl sea_orm::ConnectionTrait,
     workspace_id: i64,
     conversation: i64,
 ) -> Result<Option<items::Model>> {
@@ -554,7 +554,7 @@ pub(crate) async fn item_of(
         )
         .order_by_desc(items::Column::UpdatedAt)
         .order_by_desc(items::Column::Id)
-        .one(&s.db)
+        .one(conn)
         .await?)
 }
 
@@ -569,7 +569,7 @@ pub(crate) async fn note_run(
     resource: i64,
     run: Option<i64>,
 ) -> Result<()> {
-    let Some(row) = item_of(s, workspace_id, conversation).await? else {
+    let Some(row) = item_of(&s.db, workspace_id, conversation).await? else {
         return Ok(());
     };
     let tx = crate::variables::transaction(s, workspace_id.into()).await?;

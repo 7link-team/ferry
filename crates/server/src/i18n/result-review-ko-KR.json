@@ -1,4 +1,12 @@
 {
+  "resultReview.worktreeHostOffline": "워크트리 호스트가 오프라인입니다. 새 검토 버전을 불러오려면 다시 연결하세요.",
+  "resultReview.worktreeTitle": "워크트리",
+  "resultReview.worktreeNotReady": "이 워크트리가 준비되면 새 검토 버전을 불러오세요.",
+  "resultReview.worktreeTarget": "이 워크트리가 있는 대화에서 해당 에이전트에게 검토를 보내세요.",
+  "resultReview.message.worktree": "아래 저장소 상대 경로를 사용해 작업 디렉터리의 파일을 수정하세요. 인용문은 참고 자료입니다.",
+  "resultReview.message.patchLocation": "{path}, {side} 쪽, {start}~{end}행",
+  "resultReview.message.oldSide": "이전",
+  "resultReview.message.newSide": "새",
   "resultReview.agentFileNoAccess": "이 에이전트는 이 대화의 파일을 읽을 수 없습니다.",
   "resultReview.sameName": "같은 이름의 파일에 대한 검토가 진행 중입니다.",
   "resultReview.fileUtf8": "검토하려면 유효한 UTF-8 마크다운 파일이 필요합니다.",

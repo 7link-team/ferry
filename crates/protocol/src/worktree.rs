@@ -125,6 +125,48 @@ pub enum Omission {
     ResponseLimit,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResultDiff {
+    pub base_oid: String,
+    pub result_oid: String,
+    pub files: Vec<ResultFile>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResultFile {
+    pub path: String,
+    pub status: FileStatus,
+    pub binary: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub omitted: Option<ResultOmission>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FileStatus {
+    Added,
+    Modified,
+    Deleted,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultOmission {
+    FileLimit,
+    ResponseLimit,
+    Binary,
+    NonUtf8,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum OrphanBranch {
@@ -234,6 +276,12 @@ pub struct Response {
         skip_serializing_if = "Option::is_none"
     )]
     pub staged_complete: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub result_diff: Option<ResultDiff>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -415,6 +463,8 @@ pub enum Request {
         binding: Binding,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         evidence: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        result_view: bool,
     },
     OrphanEvidence {
         request_id: String,
@@ -581,6 +631,7 @@ pub(crate) fn response<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Respons
         r.files.is_some(),
         r.truncated.is_some(),
         r.staged_complete.is_some(),
+        r.result_diff.is_some(),
         r.orphan_evidence.is_some(),
         r.commit_oid.is_some(),
         r.branch_kept.is_some(),
@@ -613,26 +664,41 @@ pub(crate) fn response<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Respons
                         && r.refs.as_ref().is_some_and(|v| v.len() <= PROBE_REF_LIMIT)
                 }
                 "diff" => {
-                    count == 4 + usize::from(r.staged_complete.is_some())
-                        && r.head_oid.is_some()
-                        && r.index_token.is_some()
-                        && r.truncated.is_some()
-                        && (r.staged_complete != Some(false) || r.truncated == Some(true))
-                        && r.files.as_ref().is_some_and(|files| {
-                            files.len() <= 200
-                                && files.iter().all(|f| {
-                                    matches!(
-                                        f.kind.as_str(),
-                                        "cumulative" | "staged" | "unstaged" | "untracked"
-                                    ) && (!(f.binary
-                                        || f.kind == "untracked"
-                                        || f.omitted.is_some())
-                                        || f.patch.is_none())
-                                        && (r.staged_complete.is_some()
-                                            || (f.size_bytes.is_none() && f.omitted.is_none()))
-                                        && (f.omitted.is_none() || f.size_bytes.is_some())
-                                })
-                        })
+                    if let Some(result) = &r.result_diff {
+                        count == 2
+                            && r.head_oid.is_some()
+                            && result.files.len() <= 200
+                            && result.files.iter().all(|file| {
+                                if let Some(patch) = &file.patch {
+                                    !file.binary
+                                        && file.omitted.is_none()
+                                        && patch.len() <= 256 * 1024
+                                } else {
+                                    file.omitted.is_some()
+                                }
+                            })
+                    } else {
+                        count == 4 + usize::from(r.staged_complete.is_some())
+                            && r.head_oid.is_some()
+                            && r.index_token.is_some()
+                            && r.truncated.is_some()
+                            && (r.staged_complete != Some(false) || r.truncated == Some(true))
+                            && r.files.as_ref().is_some_and(|files| {
+                                files.len() <= 200
+                                    && files.iter().all(|f| {
+                                        matches!(
+                                            f.kind.as_str(),
+                                            "cumulative" | "staged" | "unstaged" | "untracked"
+                                        ) && (!(f.binary
+                                            || f.kind == "untracked"
+                                            || f.omitted.is_some())
+                                            || f.patch.is_none())
+                                            && (r.staged_complete.is_some()
+                                                || (f.size_bytes.is_none() && f.omitted.is_none()))
+                                            && (f.omitted.is_none() || f.size_bytes.is_some())
+                                    })
+                            })
+                    }
                 }
                 "orphan_evidence" => count == 1 && r.orphan_evidence.is_some(),
                 "create" => count == 2 && r.binding.is_some() && r.head_oid.is_some(),

@@ -1014,6 +1014,7 @@ mod tests {
                 supports_agent_worktree: false,
                 supports_agent_worktree_recycle: false,
                 supports_agent_worktree_evidence: false,
+                supports_agent_worktree_result_diff: false,
                 supports_agent_worktree_search: false,
                 installation_id: None,
                 supports_agent_reconnect: false,
@@ -1092,6 +1093,34 @@ mod tests {
     }
 
     #[test]
+    fn result_diff_old_runner_is_refused_before_dispatch() {
+        let old: crate::cluster::RunnerInfo = serde_json::from_value(json!({
+            "supports_agent_worktree":true, "supports_agent_worktree_evidence":true,
+            "managed":false, "ready":true, "version":"legacy"
+        }))
+        .unwrap();
+        let capability = old.worktree.supports_agent_worktree_result_diff;
+        assert!(!capability);
+        assert!(
+            json!(old)
+                .get("supports_agent_worktree_result_diff")
+                .is_none()
+        );
+        assert!(diff_evidence(false, capability, true).unwrap());
+        let error = diff_evidence(true, capability, true).unwrap_err();
+        assert_eq!(error.0, StatusCode::CONFLICT);
+        let message = error.2.unwrap();
+        assert_eq!(message.key, "conversationExecution.resultDiffUpgrade");
+        let translations: std::collections::HashSet<_> = crate::i18n::Locale::ALL
+            .map(|locale| crate::i18n::render(locale, &message))
+            .into_iter()
+            .collect();
+        assert_eq!(translations.len(), 6);
+        assert!(translations.contains("Update the Runner to view the result diff."));
+        assert!(!diff_evidence(true, true, true).unwrap());
+    }
+
+    #[test]
     fn r10_cluster_recycle_requires_a_ready_capable_owner() {
         let mut info: crate::cluster::RunnerInfo = serde_json::from_value(json!({
             "supports_agent_worktree":true, "supports_agent":true, "supports_resource_policy":true,
@@ -1139,6 +1168,7 @@ mod tests {
             supports_agent_worktree: true,
             supports_agent_worktree_recycle: false,
             supports_agent_worktree_evidence: false,
+            supports_agent_worktree_result_diff: false,
             supports_agent_worktree_search: false,
             installation_id: Some(installation.clone()),
             version: "fixture".into(),
@@ -1277,6 +1307,7 @@ mod tests {
                 supports_agent_worktree: false,
                 supports_agent_worktree_recycle: false,
                 supports_agent_worktree_evidence: false,
+                supports_agent_worktree_result_diff: false,
                 supports_agent_worktree_search: false,
                 installation_id: None,
                 supports_agent_reconnect: false,
@@ -1414,11 +1445,23 @@ pub(crate) struct WorktreeChannel {
     fence: Option<String>,
     registration: Option<Arc<Live>>,
 }
+
+fn diff_evidence(
+    result_view: bool,
+    result_supported: bool,
+    evidence_supported: bool,
+) -> Result<bool> {
+    if result_view && !result_supported {
+        return Err(result_diff_upgrade());
+    }
+    Ok(!result_view && evidence_supported)
+}
+
 impl WorktreeChannel {
     pub(crate) fn fence(&self) -> Option<&str> {
         self.fence.as_deref()
     }
-    async fn current(&mut self) -> Result<(bool, bool)> {
+    async fn current(&mut self) -> Result<(bool, bool, bool)> {
         let channel = &self._channel;
         let installation = Some(self.installation.as_str());
         if let Some(cluster) = &channel.cluster {
@@ -1439,6 +1482,7 @@ impl WorktreeChannel {
             Ok((
                 info.worktree.supports_agent_worktree_evidence,
                 info.worktree.supports_agent_worktree_search,
+                info.worktree.supports_agent_worktree_result_diff,
             ))
         } else {
             let reg = self.registration.as_ref().ok_or_else(unsupported)?;
@@ -1448,17 +1492,25 @@ impl WorktreeChannel {
             Ok((
                 reg.supports_agent_worktree_evidence,
                 reg.supports_agent_worktree_search,
+                reg.supports_agent_worktree_result_diff,
             ))
         }
     }
     pub(crate) async fn send(&mut self, mut frame: wire::Session) -> Result<()> {
         use wire::worktree::Request::*;
-        let (evidence_supported, search_supported) = self.current().await?;
+        let (evidence_supported, search_supported, result_diff_supported) = self.current().await?;
         match &mut frame {
             wire::Session::AgentWorktree(req) => {
                 match req {
                     Probe { ref_search, .. } if !search_supported => *ref_search = None,
-                    Diff { evidence, .. } => *evidence = evidence_supported,
+                    Diff {
+                        evidence,
+                        result_view,
+                        ..
+                    } => {
+                        *evidence =
+                            diff_evidence(*result_view, result_diff_supported, evidence_supported)?;
+                    }
                     OrphanEvidence { .. } if !evidence_supported => return Err(unsupported()),
                     Commit { index_token, .. }
                         if !evidence_supported
@@ -1496,7 +1548,12 @@ impl WorktreeChannel {
     }
     pub(crate) async fn receive(&mut self) -> Result<wire::Session> {
         let frame = next_frame(&mut self.socket).await?;
-        let (evidence_supported, search_supported) = self.current().await?;
+        let (evidence_supported, search_supported, result_diff_supported) = self.current().await?;
+        if !result_diff_supported
+            && matches!(&frame, wire::Session::AgentWorktreeResult(r) if r.result_diff.is_some())
+        {
+            return Err(result_diff_upgrade());
+        }
         if !evidence_supported
             && matches!(&frame, wire::Session::AgentWorktreeResult(r)
                 if r.staged_complete.is_some() || r.orphan_evidence.is_some())

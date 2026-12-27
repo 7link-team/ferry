@@ -33,6 +33,8 @@
   "conversationExecution.kept": "已保留分支",
   "conversationExecution.unsafe": "安全檢查未通過，操作已阻止",
   "conversationExecution.unsupported": "目前環境不支援工作樹",
+  "conversationExecution.resultDiffUpgrade": "請更新 Runner 以查看成果差異。",
+  "conversationExecution.staleResultDiff": "讀取成果差異時工作樹發生了變更。請重試。",
   "conversationExecution.ready": "工作樹已就緒",
   "conversationExecution.failed": "工作樹操作失敗",
   "conversationExecution.removed": "工作樹已移除",

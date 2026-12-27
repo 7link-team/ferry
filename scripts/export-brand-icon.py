@@ -11,3 +11,7 @@ for size, image in frames.items():
 ico_sizes = [16, 32, 48, 64, 128, 256]
 master.save(root / "logo.ico", sizes=[(s, s) for s in ico_sizes], append_images=[frames[s] for s in ico_sizes])
 assert Image.open(root / "logo.ico").ico.sizes() == {(s, s) for s in ico_sizes}
+
+# An opaque screenshot has no alpha channel; the mobile brand tool reads RGBA only.
+mobile = root.parent.parent / "mobile" / "brand" / "icon.png"
+Image.open(mobile).convert("RGBA").save(mobile, optimize=True)
