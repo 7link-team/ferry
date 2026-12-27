@@ -1,4 +1,12 @@
 {
+  "resultReview.worktreeHostOffline": "Hos pepohon kerja berada di luar talian. Sambungkannya semula untuk memuatkan versi semakan baharu.",
+  "resultReview.worktreeTitle": "Pepohon kerja",
+  "resultReview.worktreeNotReady": "Muatkan versi semakan baharu apabila pepohon kerja ini sedia.",
+  "resultReview.worktreeTarget": "Hantar semakan kepada ejen pepohon kerja ini dalam perbualannya.",
+  "resultReview.message.worktree": "Edit fail dalam direktori kerja anda menggunakan laluan relatif repositori di bawah. Petikan adalah untuk rujukan.",
+  "resultReview.message.patchLocation": "{path}, bahagian {side}, baris {start}–{end}",
+  "resultReview.message.oldSide": "lama",
+  "resultReview.message.newSide": "baharu",
   "resultReview.agentFileNoAccess": "Ejen ini tidak boleh membaca fail dalam perbualan ini.",
   "resultReview.sameName": "Semakan untuk fail dengan nama ini sedang dibuka.",
   "resultReview.fileUtf8": "Semakan memerlukan fail Markdown UTF-8 yang sah.",

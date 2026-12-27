@@ -55,6 +55,12 @@ pub(super) async fn create(
             snapshot::when_free(|| service::create(&s, &scope, body.subject_id, body.work_item_id))
                 .await?
         }
+        service::WORKTREE if !body.start_new => {
+            snapshot::when_free(|| {
+                service::create_worktree(&s, &scope, body.subject_id, body.work_item_id)
+            })
+            .await?
+        }
         service::CHAT_FILE => match snapshot::when_free(|| {
             service::create_file(
                 &s,
@@ -117,7 +123,7 @@ pub(super) async fn text(
 ) -> Result<Json<Value>> {
     let tx = access::snapshot(&s.db).await?;
     let current = service::current_scope(&tx, &scope).await?;
-    let (review, _) = service::subject_review(&tx, &current, id).await?;
+    let (review, subject) = service::subject_review(&tx, &current, id).await?;
     let revision = service::revision(&tx, &review, number).await?;
     if service::hidden(&tx, &review, &revision).await? {
         return Err(ApiError::missing());
@@ -126,7 +132,11 @@ pub(super) async fn text(
 
     let backend = ArtifactStore::for_state(&s).await?;
     let text = snapshot::read_revision(&s, &backend, &current, id, &revision).await?;
-    Ok(Json(json!({ "text": text })))
+    Ok(Json(if matches!(subject, service::Subject::Worktree(_)) {
+        json!(snapshot::parse_diff(&text)?)
+    } else {
+        json!({ "text": text })
+    }))
 }
 
 pub(super) async fn load_revision(

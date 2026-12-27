@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { i18n } from "../../shared/i18n/i18n";
 import messages from "../../shared/i18n/locales/result-review.json";
-import type { Review } from "./api";
+import type { DiffSnapshot, Review } from "./api";
 import { ResultReview } from "./ResultReview";
 import { anchor, comment, DOCUMENT, MockReviews, review, round, type Call } from "./mock-review";
 
@@ -26,9 +26,10 @@ beforeEach(async () => {
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); media.clear(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const settle = async () => { for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); await new Promise(done => setImmediate(done)); }); };
-const open = async (state: Review, texts?: Record<number, string>) => {
+const open = async (state: Review, texts?: Record<number, string>, setup?: (server: MockReviews) => void) => {
   server = new MockReviews(state);
   if (texts) Object.assign(server.texts, texts);
+  setup?.(server);
   vi.stubGlobal("fetch", vi.fn(server.fetch));
   await act(async () => root.render(<ResultReview workspace="1" id="5" me="1" docHref={id => `/doc/${id}`} conversationHref={id => `/chat/${id}`} reviewHref={id => `/review/${id}`} />));
   await settle();
@@ -497,4 +498,121 @@ it("has every text in six languages with the same parameters", () => {
     const parameters = (text: string) => text.match(/\{\{\w+\}\}/g)?.sort() ?? [];
     for (const text of values) { expect(text.trim(), key).not.toBe(""); expect(parameters(text), key).toEqual(parameters(values[0]!)); }
   }
+});
+
+const diffPath = "src/order.ts";
+const snapshot: DiffSnapshot = {
+  base_oid: "a".repeat(40), result_oid: "b".repeat(40), truncated: true,
+  files: [
+    { path: diffPath, status: "modified", binary: false, patch:
+      "--- a/src/order.ts\n+++ b/src/order.ts\n@@ -1,3 +1,3 @@\n previous\n-<img src=x onerror=alert(1)>\n+更新\n context\n@@ -9 +9 @@\n-other\n+different\n" },
+    { path: "logo.png", status: "added", binary: true, omitted: "binary" },
+  ],
+};
+const openDiff = (over: Partial<Review> = {}, setup?: (mock: MockReviews) => void) => open(
+  review({ subject_kind: "worktree", subject_id: "42", conversation_id: "70", source_changed: null, ...over }),
+  undefined,
+  mock => { mock.overrides.set("GET /revisions/1", () => ({ body: snapshot })); setup?.(mock); },
+);
+const changedFile = (path: string) => [...document.querySelectorAll<HTMLElement>("[data-review-diff-file]")].find(el => el.dataset.reviewDiffFile === path)!;
+const gutter = (side: string, n: number) => document.querySelector<HTMLElement>(`[data-review-diff-side="${side}"][data-review-diff-line="${n}"]`)!;
+
+it("renders only the opened diff as inert text and keeps failed loads on the old snapshot", async () => {
+  await openDiff();
+  expect(document.querySelector("[data-review-diff]")).toBeNull();
+  expect(document.querySelector("[data-review-truncated]")?.textContent).toContain("Only part of the diff");
+  expect(changedFile(diffPath).textContent).toContain("Changed lines: 4");
+  await click(changedFile("logo.png"));
+  expect(document.querySelector("[data-review-diff]")?.textContent).toContain("Binary file");
+  await click(changedFile(diffPath));
+  const content = document.querySelector("[data-review-diff]")!;
+  expect(content.textContent).toContain("<img src=x onerror=");
+  expect(content.querySelector("img")).toBeNull();
+  expect(content.textContent).toContain("更新");
+
+  for (const message of ["Host offline", "Worktree busy", "Changed while reading", "Worktree recycled"]) {
+    server.overrides.set("POST /revisions", () => ({ status: 409, body: { error: message } }));
+    await click(button("Load current state"));
+    expect(document.querySelector("[role=alert]")?.textContent).toContain(message);
+    expect(document.querySelector("[data-review-diff]")?.textContent).toContain("更新");
+  }
+  expect(server.of("POST", "/revisions").map(call => call.body)).toEqual(Array.from({ length: 4 }, () => ({ version: 1 })));
+});
+
+it("opens a lost comment's original diff and saves a replacement position from the new side", async () => {
+  const old = { ...anchor(2, 2), path: diffPath, side: "old" as const, quote: "Original text" };
+  await openDiff({ comments: [comment(1, old, { position_state: "lost", position: { reason: "removed" } })] });
+  expect(document.querySelector("[data-review-lost]")?.textContent).toContain("Original text");
+  expect(changedFile(diffPath).textContent).toContain("Comments: 1");
+  expect(card("c1").textContent).toContain(diffPath + " · Old side · Line 2");
+  await click(button("View original version", card("c1")));
+  expect(document.activeElement).toBe(gutter("old", 2));
+  await click(button("Choose position again", card("c1")));
+  await click(gutter("old", 2));
+  await click(gutter("new", 2), { shiftKey: true });
+  expect(document.querySelector("[role=alert]")?.textContent).toContain("one side");
+  await click(gutter("new", 2));
+  await click(gutter("new", 9), { shiftKey: true });
+  expect(document.querySelector("[role=alert]")?.textContent).toContain("one hunk");
+  await press(gutter("new", 2), "ArrowDown", { shiftKey: true });
+  await press(gutter("new", 3), "Enter");
+  expect(server.of("PATCH", "/comments/c1")[0]!.body).toEqual({
+    version: 1, revision_id: "r1", anchor: { path: diffPath, side: "new", start: 2, end: 3 },
+  });
+});
+
+it("automatically loads once when the worktree round ends and accepts the new snapshot by revision", async () => {
+  const next = { ...snapshot, truncated: false, files: [] };
+  await openDiff({ turn_state: "running" }, mock => {
+    mock.overrides.set("GET /revisions/2", () => ({ body: next }));
+    mock.overrides.set("POST /revisions", () => {
+      const revision = { ...mock.state.revisions[0]!, id: "r2", number: 2 };
+      mock.state = { ...mock.state, version: 2, revisions: [...mock.state.revisions, revision] };
+      return { status: 201, body: { revision, comments: [] } };
+    });
+  });
+  server.state = { ...server.state, turn_state: "completed" };
+  await resume();
+  await resume();
+  expect(server.of("POST", "/revisions")).toHaveLength(1);
+  expect(document.querySelector<HTMLSelectElement>('select[aria-label="Version"]')?.value).toBe("2");
+  await click(document.querySelector("[data-review-open-accept]")!);
+  expect(document.querySelector("[data-review-accept-dialog]")?.textContent).toContain("Code is not committed or merged");
+  await click(document.querySelector("[data-review-accept-confirm]")!);
+  expect(server.of("POST", "/decisions")[0]!.body).toMatchObject({ version: 2, decision: "accept", revision_id: "r2" });
+});
+
+it("keeps a worktree draft across layouts and protects it during updates", async () => {
+  width = 900;
+  await openDiff();
+  const picker = button("Changed files");
+  picker.focus();
+  await click(picker);
+  await click(changedFile(diffPath));
+  await wait(10);
+  expect(document.activeElement).toBe(picker);
+
+  await press(gutter("new", 2), "Enter");
+  await type("Keep this draft");
+  await resize(1440);
+  expect(document.querySelector("textarea")?.value).toBe("Keep this draft");
+  expect(window.dispatchEvent(new Event("client-shell:before-leave", { cancelable: true }))).toBe(false);
+
+  server.overrides.set("POST /revisions", () => ({ body: { unchanged: true } }));
+  await click(button("Load current state"));
+  expect(document.querySelector("[data-review-new-version]")).toBeNull();
+  expect(document.querySelector("textarea")?.value).toBe("Keep this draft");
+});
+
+it.each(["0", "502"])("uses the tree's exact agent %s for the send preview", async chatAgent => {
+  await openDiff({ comments: [comment(1, { ...anchor(2, 2), path: diffPath, side: "old" })] }, mock => {
+    mock.overrides.set("GET /conversations/70/worktrees", ({ path }) => ({
+      body: { items: path.includes("page=2") ? [{ id: "42", chat_agent_id: chatAgent }] : [{ id: "41", chat_agent_id: "501" }], total: 101, page_size: 100 },
+    }));
+  });
+  await click(document.querySelector("[data-review-open-send]")!);
+  await wait(250);
+  expect(server.of("POST", "/rounds/preview")[0]!.body).toEqual({
+    version: 1, comment_ids: ["c1"], conversation_id: "70", chat_agent_id: chatAgent,
+  });
 });

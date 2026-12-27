@@ -267,6 +267,13 @@ async fn prepare(
     {
         return Err(Blocked::new("file_conversation", "resultReview.fileConversation").error);
     }
+    if let Subject::Worktree(tree) = subject {
+        if review.conversation_id != i64::from(wanted.conversation_id)
+            || tree.chat_agent_id != i64::from(wanted.chat_agent_id)
+        {
+            return Err(Blocked::new("worktree_target", "resultReview.worktreeTarget").error);
+        }
+    }
     let (target, mut blocked) =
         delivery::target(conn, scope, wanted.conversation_id, wanted.chat_agent_id).await?;
     if let (Subject::Document(doc), Some(agent)) = (subject, &target.authority) {
@@ -395,6 +402,7 @@ fn render(
             .with("conversation", conversation.to_string())
             .with("file", Id::from(revision.source_id).to_string())
             .with("name", title.trim()),
+        Subject::Worktree(_) => Message::new("resultReview.message.worktree"),
     }));
     for comment in comments {
         let original: Anchor = serde_json::from_str(&comment.anchor_json)
@@ -416,6 +424,23 @@ fn render(
         };
         out.push_str("\n\n### ");
         out.push_str(&text(heading.with("number", comment.number.to_string())));
+        if matches!(subject, Subject::Worktree(_)) {
+            let at = position.as_ref().unwrap_or(&original);
+            out.push_str(" · ");
+            out.push_str(&text(
+                Message::new("resultReview.message.patchLocation")
+                    .with("path", at.path.clone())
+                    .with(
+                        "side",
+                        text(Message::new(match at.side {
+                            super::anchor::Side::Old => "resultReview.message.oldSide",
+                            super::anchor::Side::New => "resultReview.message.newSide",
+                        })),
+                    )
+                    .with("start", at.start.to_string())
+                    .with("end", at.end.to_string()),
+            ));
+        }
         // Where the text changed, both what the person commented on and what stands there now.
         out.push('\n');
         match position {

@@ -749,7 +749,13 @@
     ]
   },
   {
-    "path": "/conversations/{id}/worktrees/{wt}/diff"
+    "path": "/conversations/{id}/worktrees/{wt}/diff",
+    "query": [
+      {
+        "name": "view",
+        "kind": "param"
+      }
+    ]
   },
   {
     "path": "/conversations/{id}/worktrees/{wt}/operations/{op}"

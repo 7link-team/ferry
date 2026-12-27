@@ -1,4 +1,12 @@
 {
+  "resultReview.worktreeHostOffline": "ワークツリーのホストがオフラインです。新しいレビュー版を読み込むには再接続してください。",
+  "resultReview.worktreeTitle": "ワークツリー",
+  "resultReview.worktreeNotReady": "このワークツリーの準備ができてから、新しいレビュー版を読み込んでください。",
+  "resultReview.worktreeTarget": "このワークツリーがある会話で、そのワークツリーのエージェントにレビューを送ってください。",
+  "resultReview.message.worktree": "以下のリポジトリ相対パスを使って、作業ディレクトリ内のファイルを編集してください。引用は参考資料です。",
+  "resultReview.message.patchLocation": "{path}、{side}側、{start}〜{end} 行",
+  "resultReview.message.oldSide": "旧",
+  "resultReview.message.newSide": "新",
   "resultReview.agentFileNoAccess": "このエージェントはこの会話のファイルを読み取れません。",
   "resultReview.sameName": "同じ名前のファイルのレビューが進行中です。",
   "resultReview.fileUtf8": "レビューには有効な UTF-8 の Markdown ファイルが必要です。",

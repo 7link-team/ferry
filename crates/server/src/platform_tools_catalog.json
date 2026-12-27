@@ -2294,14 +2294,22 @@
     "method": "GET",
     "handler": "diff",
     "source": "crates/server/src/conversations/worktrees.rs",
-    "signature": "async fn diff(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, room, wt)): Path<Target>,\n) -> Result<Json<Value>>",
-    "definitions": [],
+    "signature": "async fn diff(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, room, wt)): Path<Target>,\n    Query(query): Query<DiffQuery>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct DiffQuery {\n    /// Set to \"result\" for the merged change from the worktree's starting commit.\n    view: Option<String>,\n}"
+    ],
     "permission_checks": [
       "conversations.read",
       "conversations.run",
       "conversations.update",
       "hosts.files",
       "hosts.update"
+    ],
+    "query": [
+      {
+        "name": "view",
+        "kind": "param"
+      }
     ]
   },
   {

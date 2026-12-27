@@ -409,7 +409,7 @@ pub(crate) async fn log_turn(s: &AppState, turn_id: i64) -> Result<()> {
     if turn.purpose == "introduction" {
         return Ok(());
     }
-    let Some(item) = super::agent::item_of(s, turn.workspace_id, turn.conversation_id).await?
+    let Some(item) = super::agent::item_of(&s.db, turn.workspace_id, turn.conversation_id).await?
     else {
         return Ok(());
     };

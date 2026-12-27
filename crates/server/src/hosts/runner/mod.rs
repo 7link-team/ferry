@@ -106,6 +106,7 @@ struct Live {
     supports_agent_worktree: bool,
     supports_agent_worktree_recycle: bool,
     supports_agent_worktree_evidence: bool,
+    supports_agent_worktree_result_diff: bool,
     supports_agent_worktree_search: bool,
     installation_id: Option<String>,
     /// Lists and reads the CLIs' own sessions (`SessionKind::NativeSessions`).
@@ -134,6 +135,45 @@ pub(crate) async fn worktree_evidence_capability(
     host: &hosts::Model,
     installation: &str,
 ) -> Result<Option<bool>> {
+    worktree_capability(
+        s,
+        host,
+        installation,
+        |info| info.supports_agent_worktree_evidence,
+        |reg| reg.supports_agent_worktree_evidence,
+    )
+    .await
+}
+
+pub(crate) async fn worktree_result_diff_capability(
+    s: &AppState,
+    host: &hosts::Model,
+    installation: &str,
+) -> Result<Option<bool>> {
+    worktree_capability(
+        s,
+        host,
+        installation,
+        |info| info.supports_agent_worktree_result_diff,
+        |reg| reg.supports_agent_worktree_result_diff,
+    )
+    .await
+}
+
+pub(crate) fn result_diff_upgrade() -> ApiError {
+    ApiError::localized(
+        StatusCode::CONFLICT,
+        crate::i18n::Message::new("conversationExecution.resultDiffUpgrade"),
+    )
+}
+
+async fn worktree_capability(
+    s: &AppState,
+    host: &hosts::Model,
+    installation: &str,
+    cluster_supports: impl FnOnce(&crate::cluster::WorktreeInfo) -> bool,
+    local_supports: impl FnOnce(&Live) -> bool,
+) -> Result<Option<bool>> {
     if host.connection != "runner" || host.runner_key_hash.is_empty() {
         return Ok(Some(false));
     }
@@ -146,13 +186,13 @@ pub(crate) async fn worktree_evidence_capability(
             i64::from(owner.workspace) == host.workspace_id
                 && info.worktree.registration == host.runner_key_hash
                 && info.worktree.installation_id.as_deref() == Some(installation)
-                && info.worktree.supports_agent_worktree_evidence
+                && cluster_supports(&info.worktree)
         }))
     } else {
         Ok(live().get(&id).map(|reg| {
             reg.key_hash == host.runner_key_hash
                 && reg.installation_id.as_deref() == Some(installation)
-                && reg.supports_agent_worktree_evidence
+                && local_supports(reg)
         }))
     }
 }

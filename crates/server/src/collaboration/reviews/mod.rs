@@ -5,6 +5,8 @@ mod api;
 mod comments;
 mod decisions;
 mod detail;
+#[cfg(test)]
+mod diff_tests;
 pub(crate) mod entities;
 #[cfg(test)]
 mod file_tests;
