@@ -6,6 +6,7 @@
 npm run e2e -- --list                     # 全部脚本、适用系统、额外依赖
 npm run e2e -- platform-ui                # 按名字跑一个（省略 test- 和扩展名）
 npm run e2e -- account shell              # 按分类跑；与脚本重名时写 cluster/
+npm run e2e -- ui --jobs 3                # 全部界面检查，3 个并行；每个脚本单独一份日志
 npm run e2e -- release-upgrade -- 旧程序 新程序   # “--” 之后的参数原样传给脚本
 ```
 

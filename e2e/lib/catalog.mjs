@@ -106,5 +106,6 @@ export function scripts() {
 export function find(query, all = scripts()) {
   const wanted = query.replaceAll('\\', '/').replace(/^(\.\/)?e2e\//, '');
   const exact = all.filter(script => script.path === wanted || script.name === wanted || basename(script.path) === wanted);
+  if (!exact.length && wanted === 'ui') return all.filter(script => script.name.endsWith('-ui'));
   return exact.length ? exact : all.filter(script => script.category === wanted.replace(/\/$/, ''));
 }
