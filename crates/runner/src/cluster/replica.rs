@@ -42,6 +42,19 @@ pub(super) struct Copies {
     grants: std::collections::BTreeMap<String, primary::Grant>,
 }
 
+impl Copies {
+    pub(super) fn disk_container(&self) -> Option<String> {
+        self.staging
+            .as_ref()
+            .map(|copy| container::name(&copy.role_name(true)))
+            .or_else(|| {
+                self.installed
+                    .as_ref()
+                    .map(|copy| container::name(&copy.role_name(false)))
+            })
+    }
+}
+
 #[cfg(test)]
 impl Copies {
     pub(super) fn recorded_volume(&self, volume: &str, backup: bool) -> bool {

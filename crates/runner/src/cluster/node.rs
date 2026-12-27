@@ -3,6 +3,7 @@
 
 use super::{
     Cluster,
+    addresses::{ChangeInProgress, Endpoints},
     certificates::{self, Certificates, Recovery, Tls, secret},
     channel::{self, Offer, Peers},
     container,
@@ -62,6 +63,17 @@ pub(super) struct Arguments {
     /// Domain under which the web interface is opened.
     #[arg(long)]
     pub(super) domain: Option<String>,
+    #[arg(long, value_delimiter = ',', value_parser = proxy_network, help = super::i18n::text("clusterTrustedProxy"))]
+    #[serde(default)]
+    pub(super) trusted_proxy: Vec<ipnet::IpNet>,
+}
+
+fn proxy_network(value: &str) -> Result<ipnet::IpNet, &'static str> {
+    value
+        .parse::<IpAddr>()
+        .map(ipnet::IpNet::from)
+        .or_else(|_| value.parse())
+        .map_err(|_| super::i18n::text("clusterTrustedProxyInvalid"))
 }
 
 impl Arguments {
@@ -95,6 +107,10 @@ impl Arguments {
         ensure!(
             self.port != self.cluster_port,
             "--port 与 --cluster-port 不能相同"
+        );
+        ensure!(
+            self.port != 80 && self.cluster_port != 80,
+            super::i18n::text("clusterHttpPortReserved")
         );
         if let Some(domain) = &self.domain {
             let labels: Vec<_> = domain.split('.').collect();
@@ -189,6 +205,8 @@ fn first_role() -> MemberRole {
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Node {
     pub(super) arguments: Arguments,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) joined_to_replace: Option<String>,
     pub(super) binds: Vec<IpAddr>,
     pub(super) cluster_id: String,
     /// Given by the server; empty until the first host has registered.
@@ -222,6 +240,10 @@ pub(super) struct Node {
     /// restart, whoever of them is still there.
     #[serde(default)]
     pub(super) members: Members,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) address_change: Option<ChangeInProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) address_recovery: Option<ferry_protocol::cluster::members::RecoveredAddresses>,
     #[serde(default)]
     pub(super) removed: bool,
 }
@@ -241,8 +263,16 @@ pub(super) struct Store {
     members: watch::Sender<Arc<Members>>,
     share: Mutex<Option<(String, tokio::time::Instant)>>,
     pub(super) member_id: watch::Sender<String>,
+    pub(super) address_lock: tokio::sync::Mutex<()>,
     consensus: Mutex<Option<Consensus>>,
     pub(super) raft_membership: tokio::sync::Mutex<()>,
+    clock: Mutex<Option<super::health::Clock>>,
+    pub(super) disks: watch::Sender<
+        BTreeMap<
+            ferry_protocol::cluster::members::Filesystem,
+            ferry_protocol::cluster::members::Space,
+        >,
+    >,
 }
 
 impl Store {
@@ -269,14 +299,25 @@ impl Store {
             members: watch::Sender::new(Arc::new(node.members.clone())),
             share: Mutex::new(None),
             member_id: watch::Sender::new(node.id.clone()),
+            address_lock: tokio::sync::Mutex::new(()),
             consensus: Mutex::new(None),
             raft_membership: tokio::sync::Mutex::new(()),
+            clock: Mutex::new(None),
+            disks: watch::Sender::new(BTreeMap::new()),
             node: Mutex::new(node),
         })
     }
 
     pub(super) fn get(&self) -> Node {
         self.node.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub(super) fn clock(&self) -> Option<super::health::Clock> {
+        *self.clock.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub(super) fn set_clock(&self, clock: super::health::Clock) {
+        *self.clock.lock().unwrap_or_else(|error| error.into_inner()) = Some(clock);
     }
 
     pub(super) fn update_share(&self, host: Option<String>, requested_at: tokio::time::Instant) {
@@ -351,8 +392,16 @@ impl Store {
     /// Most answers say nothing new about who is a member and how to reach
     /// them. Those are not worth a write, but are shown all the same.
     pub(super) fn update_members(&self, members: Members) -> anyhow::Result<()> {
-        let version = self.get().members.version;
-        if members.version != version {
+        let node = self.get();
+        let skewed = |list: &Members| {
+            list.active
+                .iter()
+                .find(|member| member.id == node.id)
+                .filter(|member| member.health.clock_offset_ms.is_some())
+                .map(|member| member.health.clock_skewed())
+        };
+        // An offline renewal after restart needs the last known clock decision.
+        if members.version != node.members.version || skewed(&members) != skewed(&node.members) {
             return self.update(|node| node.members = members);
         }
         self.node.lock().unwrap_or_else(|e| e.into_inner()).members = members;
@@ -375,6 +424,22 @@ impl Store {
 
     /// The authority's key makes a new certificate without any server.
     pub(super) fn renew_alone(&self, recovery: Option<&Recovery>) -> anyhow::Result<()> {
+        let measured = self
+            .clock()
+            .map(|clock| !clock.within_limit(members::now()));
+        let saved = || {
+            let node = self.get();
+            node.members
+                .active
+                .iter()
+                .find(|member| member.id == node.id)
+                .is_some_and(|member| member.health.clock_skewed())
+        };
+        ensure!(
+            !measured.unwrap_or_else(saved),
+            "{}",
+            super::i18n::text("clusterClockSkew")
+        );
         self.try_update(|node| {
             let given = recovery
                 .map(|file| file.of(&node.certificates))
@@ -466,6 +531,7 @@ pub(super) fn new_node(
         certificates: certificates::create(&cluster_id, arguments.names())?,
         binds: arguments.binds(interfaces),
         arguments: arguments.clone(),
+        joined_to_replace: None,
         cluster_id,
         id: String::new(),
         role: MemberRole::Database,
@@ -484,6 +550,8 @@ pub(super) fn new_node(
         #[cfg(target_os = "linux")]
         replicas: Default::default(),
         members: Members::default(),
+        address_change: None,
+        address_recovery: None,
         removed: false,
     })
 }
@@ -568,6 +636,12 @@ impl Node {
                 format!("{gateway}/{}", prefix(gateway)),
             ),
         ];
+        let acme = ferry_protocol::cluster::domain::DIRECTORY_ENV;
+        if let Ok(directory) = std::env::var(acme)
+            && !directory.is_empty()
+        {
+            env.push((acme, directory));
+        }
         if !self.previous_master_keys.is_empty() {
             env.push((
                 "FERRY_MASTER_KEY_PREVIOUS",
@@ -718,6 +792,8 @@ pub(super) struct Running {
     store: Arc<Store>,
     upstream: Arc<Upstream>,
     peers: Arc<Peers>,
+    entry_bound: watch::Receiver<BTreeSet<SocketAddr>>,
+    channel_bound: watch::Receiver<BTreeSet<SocketAddr>>,
     database: watch::Receiver<Health>,
     entry: watch::Receiver<Health>,
     channel: watch::Receiver<Health>,
@@ -731,6 +807,17 @@ pub(super) struct Running {
 }
 
 impl Running {
+    pub(super) async fn set_address(&self, edit: super::addresses::Options) -> anyhow::Result<()> {
+        super::addresses::online(
+            &self.store,
+            &self.upstream,
+            self.entry_bound.clone(),
+            self.channel_bound.clone(),
+            edit,
+        )
+        .await
+    }
+
     pub(super) async fn status(&self) -> anyhow::Result<NodeStatus> {
         let node = self.store.get();
         let failover = self.failover.borrow().clone();
@@ -790,8 +877,12 @@ impl Running {
             .context("服务端的回答无法识别")
     }
 
-    pub(super) async fn token(&self, minutes: u32) -> anyhow::Result<CreatedToken> {
-        let asked = NewToken { minutes };
+    pub(super) async fn token(
+        &self,
+        minutes: u32,
+        replace: Option<String>,
+    ) -> anyhow::Result<CreatedToken> {
+        let asked = NewToken { minutes, replace };
         self.upstream.call("/tokens", &asked).await
     }
 
@@ -806,9 +897,30 @@ impl Running {
     /// By the server, or by the operator's file if there is one.
     pub(super) async fn renew(&self, recovery: Option<&Recovery>) -> anyhow::Result<()> {
         match recovery {
-            Some(_) => self.store.renew_alone(recovery),
+            Some(_) => {
+                let _lock = self
+                    .store
+                    .address_lock
+                    .try_lock()
+                    .context(super::i18n::text("clusterAddressPending"))?;
+                let node = self.store.get();
+                ensure!(
+                    node.address_change.is_none() && node.address_recovery.is_none(),
+                    "{}",
+                    super::i18n::text("clusterAddressPending")
+                );
+                self.store.renew_alone(recovery)
+            }
             None => members::renew(&self.store, &self.upstream).await,
         }
+    }
+
+    pub(super) async fn set_domain_certificate(
+        &self,
+        request: &ferry_protocol::cluster::domain::Request,
+    ) -> anyhow::Result<()> {
+        entry::set_domain_certificate(&self.store, &self.upstream, request).await?;
+        Ok(())
     }
 
     /// The image or something else in the plan may be another one now.
@@ -828,6 +940,12 @@ pub(super) fn start(
     cluster: Cluster,
 ) -> anyhow::Result<Running> {
     let node = store.get();
+    #[cfg(target_os = "linux")]
+    tokio::spawn(super::health::monitor(
+        store.clone(),
+        dir.to_owned(),
+        docker.clone(),
+    ));
     let second = Duration::from_secs(1);
     let waiting = |text: &str| watch::channel(Health::Waiting(text.into()));
     let own = node.role == MemberRole::Database;
@@ -866,6 +984,8 @@ pub(super) fn start(
             store.clone(),
             open.clone(),
             replicas,
+            upstream.clone(),
+            peers.clone(),
         ))
     } else {
         let replica_dir = dir.join("replica");
@@ -911,13 +1031,15 @@ pub(super) fn start(
 
     let (entry_health, entry_seen) = waiting("网页入口正在启动");
     let serving = Arc::new(Upstream::web(local_server.clone(), peers.clone(), &store));
+    let domain = entry::start_domain(dir, store.clone(), upstream.clone(), entry_seen.clone());
     let tls = store.watch_tls();
-    let port = node.arguments.port;
+    let (entry_bound, entry_bindings) = watch::channel(BTreeSet::new());
     tokio::spawn(listen(
-        node.binds.clone(),
-        port,
+        store.clone(),
+        false,
         entry_health,
-        move |listener| entry::serve(listener, tls.clone(), serving.clone()),
+        entry_bound,
+        move |listener| entry::serve(listener, tls.clone(), serving.clone(), domain.clone()),
     ));
     let (channel_health, channel_seen) = waiting("集群端口正在启动");
     let offer = Arc::new(Offer {
@@ -929,10 +1051,14 @@ pub(super) fn start(
         #[cfg(target_os = "linux")]
         replicas: primary,
     });
-    let port = node.arguments.cluster_port;
-    tokio::spawn(listen(node.binds, port, channel_health, move |listener| {
-        channel::serve(listener, offer.clone())
-    }));
+    let (channel_bound, channel_bindings) = watch::channel(BTreeSet::new());
+    tokio::spawn(listen(
+        store.clone(),
+        true,
+        channel_health,
+        channel_bound,
+        move |listener| channel::serve(listener, offer.clone()),
+    ));
 
     let (membership_health, membership_seen) = waiting("尚未登记为集群成员");
     let keeping = (store.clone(), upstream.clone(), peers.clone());
@@ -952,6 +1078,8 @@ pub(super) fn start(
         store,
         upstream,
         peers,
+        entry_bound: entry_bindings,
+        channel_bound: channel_bindings,
         database: database_seen,
         entry: entry_seen,
         channel: channel_seen,
@@ -969,35 +1097,49 @@ pub(super) fn start(
 
 /// Opens one port on every address. They may appear only after the program
 /// has started.
-async fn listen<F, W>(ips: Vec<IpAddr>, port: u16, health: watch::Sender<Health>, serve: F)
-where
+async fn listen<F, W>(
+    store: Arc<Store>,
+    cluster: bool,
+    health: watch::Sender<Health>,
+    bound: watch::Sender<BTreeSet<SocketAddr>>,
+    serve: F,
+) where
     F: Fn(TcpListener) -> W,
     W: Future<Output = anyhow::Result<std::convert::Infallible>> + Send + 'static,
 {
-    let mut serving = tokio::task::JoinSet::new();
-    for ip in ips {
-        let address = SocketAddr::new(ip, port);
-        let listener = loop {
-            match TcpListener::bind(address).await {
-                Ok(listener) => break listener,
-                Err(error) => {
-                    let error = format!("无法监听 {address}：{error}");
-                    tracing::warn!("{error}");
-                    health.send_replace(Health::Waiting(error));
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                }
+    let mut serving = BTreeMap::<SocketAddr, tokio::task::JoinHandle<_>>::new();
+    loop {
+        let node = store.get();
+        let Endpoints { entry, channel } = Endpoints::listening(&node);
+        let wanted = if cluster { channel } else { entry };
+        let obsolete: Vec<_> = serving
+            .keys()
+            .filter(|address| !wanted.contains(address) || serving[*address].is_finished())
+            .copied()
+            .collect();
+        for address in obsolete {
+            let task = serving.remove(&address).expect("listener is tracked");
+            task.abort();
+            if let Ok(Err(error)) = task.await {
+                tracing::warn!(%address, %error, "监听已停止");
             }
-        };
-        serving.spawn(serve(listener));
-    }
-    health.send_replace(Health::Ready);
-    while let Some(ended) = serving.join_next().await {
-        let error = match ended {
-            Ok(Err(error)) => format!("{error:#}"),
-            Err(error) => error.to_string(),
-        };
-        tracing::error!(%error, port, "监听已停止");
-        health.send_replace(Health::Refused(error));
+        }
+        let mut state = Health::Ready;
+        for address in wanted {
+            if serving.contains_key(&address) {
+                continue;
+            }
+            match TcpListener::bind(address).await {
+                Ok(listener) => {
+                    serving.insert(address, tokio::spawn(serve(listener)));
+                }
+                Err(error) => state = Health::Waiting(format!("无法监听 {address}：{error}")),
+            }
+        }
+        health.send_if_modified(|health| std::mem::replace(health, state.clone()) != state);
+        let addresses = serving.keys().copied().collect();
+        bound.send_if_modified(|bound| std::mem::replace(bound, addresses) != *bound);
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }
 

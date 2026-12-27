@@ -127,6 +127,71 @@ fn copies(members: &Members) -> BTreeSet<u64> {
         .collect()
 }
 
+fn wanted_copies(members: &Members) -> BTreeSet<u64> {
+    let mut ids = copies(members);
+    if let Some(replacement) = &members.replicas.replacing
+        && let Ok(old) = replacement.old.parse::<u64>()
+    {
+        ids.remove(&old);
+    }
+    ids
+}
+
+pub(super) async fn replacement_ready(
+    store: &Store,
+    peers: &Arc<Peers>,
+    new: &str,
+) -> anyhow::Result<bool> {
+    let Some(consensus) = store.consensus() else {
+        return Ok(false);
+    };
+    let new = new.parse::<u64>()?;
+    let applied = consensus.disk.applied()?;
+    let configs = applied.membership.membership().get_joint_config();
+    if configs.len() == 1
+        && configs
+            .first()
+            .is_some_and(|voters| voters.len() == 1 || voters.contains(&new))
+    {
+        return Ok(true);
+    }
+    match consensus.raft.current_leader().await {
+        Some(leader) if leader == *consensus.raft.node_id() => {
+            advance_replacement(store, &consensus, new).await?;
+        }
+        Some(leader) => {
+            Network::member(peers)
+                .send(leader, Request::ReplaceVoter(new))
+                .await?;
+        }
+        None => {}
+    }
+    Ok(false)
+}
+
+async fn advance_replacement(store: &Store, consensus: &Consensus, new: u64) -> anyhow::Result<()> {
+    let _guard = store.raft_membership.lock().await;
+    let node = store.get();
+    if node
+        .members
+        .replicas
+        .replacing
+        .as_ref()
+        .is_some_and(|replacement| replacement.new.parse::<u64>() == Ok(new))
+        && node.raft_retiring.is_none()
+    {
+        change_membership(
+            &consensus.raft,
+            &consensus.disk.applied()?,
+            &node.members,
+            &BTreeSet::from([new]),
+            None,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 fn assigned(members: &Members) -> BTreeSet<u64> {
     let mut ids = copies(members);
     ids.extend(database_id(members));
@@ -259,10 +324,15 @@ async fn run(
             error,
         });
         if reachable && leader == Some(id) {
-            let streaming = streaming();
+            let mut streaming = streaming();
             let result = tokio::time::timeout(PROBE, async {
                 let _membership = store.raft_membership.lock().await;
                 let node = store.get();
+                if let Some(replacement) = &node.members.replicas.replacing
+                    && let Ok(id) = replacement.new.parse::<u64>()
+                {
+                    streaming.remove(&id);
+                }
                 if genesis
                     && node.database == Some(Volume::Established)
                     && applied.record.primary.is_none()
@@ -340,11 +410,30 @@ async fn change_membership(
         .nodes()
         .map(|(id, node)| (*id, node.clone()))
         .collect();
-    let desired_copies = copies(members);
+    let desired_copies = wanted_copies(members);
+    let mut target = desired_copies.clone();
+    target.insert(database);
     let next = if configs.len() > 1 {
         // The target of the committed joint entry survives leader changes.
         nodes.retain(|id, _| current.contains(id));
         vec![current.clone()]
+    } else if current.len() == 3
+        && members.replicas.replacing.is_some()
+        && target.len() == 3
+        && current != &target
+        && retiring.is_none()
+    {
+        let learners: BTreeSet<_> = target.difference(current).copied().collect();
+        if learners.is_subset(streaming) {
+            if caught_up(raft, applied, &learners) {
+                vec![current.clone(), target]
+            } else {
+                nodes.extend(learners.into_iter().map(|id| (id, BasicNode::default())));
+                vec![current.clone()]
+            }
+        } else {
+            vec![current.clone()]
+        }
     } else if current.len() == 3
         && (active.len() < 3
             || !current.is_subset(&active)
@@ -358,21 +447,10 @@ async fn change_membership(
             && desired_copies.len() == 2
             && desired_copies.is_subset(streaming)
         {
-            let frontier = applied.membership.log_id();
-            let caught_up = {
-                let metrics = raft.metrics();
-                let metrics = metrics.borrow_watched();
-                desired_copies.iter().all(|id| {
-                    metrics
-                        .replication
-                        .as_ref()
-                        .and_then(|r| r.get(id))
-                        .and_then(Option::as_ref)
-                        .is_some_and(|matched| Some(matched) >= frontier.as_ref())
-                })
-            };
-            if desired_copies.iter().all(|id| nodes.contains_key(id)) && caught_up {
-                vec![single, assigned(members)]
+            if desired_copies.iter().all(|id| nodes.contains_key(id))
+                && caught_up(raft, applied, &desired_copies)
+            {
+                vec![single, target]
             } else {
                 nodes.extend(
                     desired_copies
@@ -401,6 +479,20 @@ async fn change_membership(
     Ok(())
 }
 
+fn caught_up(raft: &Raft, applied: &store::Applied, learners: &BTreeSet<u64>) -> bool {
+    let frontier = applied.membership.log_id();
+    let metrics = raft.metrics();
+    let metrics = metrics.borrow_watched();
+    learners.iter().all(|id| {
+        metrics
+            .replication
+            .as_ref()
+            .and_then(|replication| replication.get(id))
+            .and_then(Option::as_ref)
+            .is_some_and(|matched| Some(matched) >= frontier.as_ref())
+    })
+}
+
 pub(super) async fn remove(
     store: &Store,
     peers: &Arc<Peers>,
@@ -423,6 +515,11 @@ async fn remove_on_database(
 ) -> anyhow::Result<()> {
     let guardian = store.raft_membership.lock().await;
     let node = store.get();
+    ensure!(
+        !node.members.replicas.blocks_removal(&body.id),
+        "{}",
+        super::i18n::text("clusterReplacementBusy")
+    );
     ensure!(
         node.role == MemberRole::Database,
         "请在数据库主机处理成员移除"

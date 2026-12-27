@@ -7,9 +7,12 @@ use super::{
     entry::{Failed, Upstream},
     node::{Health, Node, Store},
 };
+use anyhow::Context;
 use ferry_protocol::cluster::{
     Secret,
-    members::{Identity, Issued, Member, MemberRole, Members, Register, Renew, Sync, Synced},
+    members::{
+        ClockSample, Identity, Issued, Member, MemberRole, Members, Register, Renew, Sync, Synced,
+    },
 };
 use std::{
     sync::Arc,
@@ -23,33 +26,26 @@ const RENEW_BEFORE_MS: i64 = 120 * 24 * 3_600_000;
 const CHECK_EVERY: Duration = Duration::from_secs(30);
 
 pub(super) fn chosen(members: &Members) -> Vec<&Member> {
-    if members.active.len() < 3
-        || !members
-            .active
-            .iter()
-            .any(|m| m.role == MemberRole::Database)
-    {
-        return vec![];
-    }
-    let mut candidates: Vec<_> = members
-        .active
+    let placement = &members.replicas;
+    placement
+        .assigned
         .iter()
-        .filter_map(|member| {
-            if member.role == MemberRole::Database {
-                return None;
-            }
-            Some((member.id.parse::<u64>().ok()?, member))
+        .chain(
+            placement
+                .replacing
+                .iter()
+                .map(|replacement| &replacement.new),
+        )
+        .filter_map(|id| {
+            members
+                .active
+                .iter()
+                .find(|m| m.id == *id && m.role == MemberRole::Server)
         })
-        .collect();
-    candidates.sort_unstable_by_key(|(number, _)| *number);
-    candidates
-        .into_iter()
-        .take(2)
-        .map(|(_, member)| member)
         .collect()
 }
 
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     since.map_or(0, |since| since.as_millis() as i64)
 }
@@ -107,20 +103,53 @@ async fn step(store: &Store, server: &Upstream, peers: &Peers) -> anyhow::Result
         register(store, server, &node).await?;
         return Ok(true);
     }
-    if due(node.certificates.valid_until, now())
-        && let Err(error) = renew(store, server).await
-    {
-        // There are months left to try again.
-        tracing::warn!(error = %format!("{error:#}"), "证书未能续期，稍后重试");
-    }
+    let recovering = node.address_recovery.is_some();
+    let started = tokio::time::Instant::now();
+    let signing_clock = match server.call::<_, ClockSample>("/clock", &()).await {
+        Ok(sample) => {
+            let received = tokio::time::Instant::now();
+            store.set_clock(super::health::Clock::sample(
+                sample.reference_ms,
+                started,
+                received,
+            ));
+            Some(super::health::Clock::sample(
+                sample.server_ms,
+                started,
+                received,
+            ))
+        }
+        Err(error)
+            if error
+                .downcast_ref::<Failed>()
+                .is_some_and(|f| f.status == 404) =>
+        {
+            None
+        }
+        Err(error) => return Err(error),
+    };
+    let wall = now();
     let report = Sync {
         id: node.id.clone(),
         paths: peers.paths().borrow().clone(),
-        version: node.members.version,
+        clock: Some(wall),
+        clock_offset_ms: store.clock().map(|clock| wall.saturating_sub(clock.now())),
+        disks: store.disks.borrow().clone(),
+        // Report the current clock first, but keep the recovered routes until
+        // the server confirms it has installed the address map.
+        version: if recovering { 0 } else { node.members.version },
     };
     let sent = tokio::time::Instant::now();
-    match server.call_as(&node, "/sync", &report).await? {
+    let server_time = signing_clock.map_or(wall, |clock| clock.now());
+    match server
+        .call_as_at(&node, "/sync", &report, server_time)
+        .await?
+    {
         Synced::Members(members) => {
+            if recovering {
+                super::addresses::publish_recovery(store, server).await?;
+                return Ok(true);
+            }
             let host = members
                 .active
                 .iter()
@@ -140,6 +169,13 @@ async fn step(store: &Store, server: &Upstream, peers: &Peers) -> anyhow::Result
             store.update(|node| node.removed = true)?;
             return Ok(false);
         }
+    }
+    if node.address_change.is_none()
+        && due(node.certificates.valid_until, wall)
+        && store.clock().is_none_or(|clock| clock.within_limit(wall))
+        && let Err(error) = renew(store, server).await
+    {
+        tracing::warn!(error = %format!("{error:#}"), "证书未能续期，稍后重试");
     }
     Ok(true)
 }
@@ -169,7 +205,21 @@ async fn register(store: &Store, server: &Upstream, node: &Node) -> anyhow::Resu
 
 /// Open connections go on; new ones use the new certificate.
 pub(super) async fn renew(store: &Store, server: &Upstream) -> anyhow::Result<()> {
+    let _lock = store
+        .address_lock
+        .try_lock()
+        .context(super::i18n::text("clusterAddressPending"))?;
+    anyhow::ensure!(
+        store.clock().is_none_or(|clock| clock.within_limit(now())),
+        "{}",
+        super::i18n::text("clusterClockSkew")
+    );
     let node = store.get();
+    anyhow::ensure!(
+        node.address_change.is_none() && node.address_recovery.is_none(),
+        "{}",
+        super::i18n::text("clusterAddressPending")
+    );
     let body = Renew {
         id: node.id.clone(),
         public_key: node.certificates.public_key()?,

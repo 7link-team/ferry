@@ -51,6 +51,7 @@ impl Host {
     fn ask(&self, token: &str, clock: i64) -> SignedJoin {
         let request = serde_json::to_string(&Join {
             token: Secret(token.into()),
+            replace: None,
             clock,
             node: self.applicant.clone(),
         })
@@ -88,7 +89,10 @@ async fn first(s: &AppState) -> (Host, Identity) {
 }
 
 async fn token(s: &AppState, minutes: u32) -> String {
-    let body = NewToken { minutes };
+    let body = NewToken {
+        minutes,
+        replace: None,
+    };
     let answer = create_token(State(s.clone()), operator(), Json(body)).await;
     answer.unwrap().0.secret.0
 }
@@ -97,6 +101,9 @@ async fn members(s: &AppState, key: &str, id: &str, version: i64) -> Synced {
     let body = Sync {
         id: id.into(),
         paths: vec![],
+        clock: None,
+        clock_offset_ms: None,
+        disks: Default::default(),
         version,
     };
     sync(
@@ -107,6 +114,102 @@ async fn members(s: &AppState, key: &str, id: &str, version: i64) -> Synced {
     .await
     .unwrap()
     .0
+}
+
+#[tokio::test]
+async fn signed_health_report_tracks_per_filesystem_limits_and_blocks_skewed_renewal() {
+    use ferry_protocol::cluster::members::{Filesystem, Space};
+    let (_dir, s) = setup().await;
+    let (host, enrolled) = first(&s).await;
+    let report = Sync {
+        id: enrolled.id.clone(),
+        paths: Vec::new(),
+        clock: Some(db::now()),
+        clock_offset_ms: Some(30_001),
+        disks: [
+            (
+                Filesystem::State,
+                Space {
+                    available: 10,
+                    total: 100,
+                },
+            ),
+            (
+                Filesystem::Docker,
+                Space {
+                    available: 9,
+                    total: 100,
+                },
+            ),
+            (
+                Filesystem::Database,
+                Space {
+                    available: 0,
+                    total: 0,
+                },
+            ),
+        ]
+        .into(),
+        version: 0,
+    };
+    let Json(Synced::Members(members)) = sync(
+        State(s.clone()),
+        NodeProgram,
+        signed(&host.key, &enrolled.id, "/sync", &report),
+    )
+    .await
+    .unwrap() else {
+        panic!("expected membership")
+    };
+    let health = &members.active[0].health;
+    assert_eq!(health.disks.len(), 2);
+    assert!(health.disk_warning() && health.disk_blocked() && health.clock_skewed());
+    let renewal = Renew {
+        id: enrolled.id.clone(),
+        public_key: host.applicant.public_key,
+    };
+    assert_eq!(
+        renew(
+            State(s.clone()),
+            NodeProgram,
+            signed(&host.key, &enrolled.id, "/renew", &renewal),
+        )
+        .await
+        .unwrap_err()
+        .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+
+    let recovered = Sync {
+        clock_offset_ms: Some(-30_000),
+        disks: [(
+            Filesystem::Docker,
+            Space {
+                available: 10,
+                total: 100,
+            },
+        )]
+        .into(),
+        ..report
+    };
+    let Json(Synced::Members(members)) = sync(
+        State(s.clone()),
+        NodeProgram,
+        signed(&host.key, &enrolled.id, "/sync", &recovered),
+    )
+    .await
+    .unwrap() else {
+        panic!("expected membership")
+    };
+    let health = &members.active[0].health;
+    assert!(health.disk_warning() && !health.disk_blocked() && !health.clock_skewed());
+    renew(
+        State(s),
+        NodeProgram,
+        signed(&host.key, &enrolled.id, "/renew", &renewal),
+    )
+    .await
+    .unwrap();
 }
 
 #[test]

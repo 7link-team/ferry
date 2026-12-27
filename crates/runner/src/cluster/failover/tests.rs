@@ -97,12 +97,24 @@ impl Group {
 }
 
 fn members(ids: impl IntoIterator<Item = u64>) -> Members {
+    let ids: Vec<_> = ids.into_iter().collect();
+    let mut assigned: Vec<_> = ids.iter().copied().filter(|id| *id != 1).collect();
+    assigned.sort_unstable();
     Members {
+        replicas: ferry_protocol::cluster::members::ReplicaPlacement {
+            assigned: assigned
+                .into_iter()
+                .take(2)
+                .map(|id| id.to_string())
+                .collect(),
+            replacing: None,
+        },
         active: ids
             .into_iter()
             .map(|id| Member {
                 id: id.to_string(),
                 name: id.to_string(),
+                domain: None,
                 place: Place {
                     private: vec![],
                     public: vec![],
@@ -119,6 +131,7 @@ fn members(ids: impl IntoIterator<Item = u64>) -> Members {
                 host_id: None,
                 online: false,
                 paths: vec![],
+                health: Default::default(),
             })
             .collect(),
         ..Default::default()
@@ -142,6 +155,52 @@ fn voters(disk: &store::Store) -> Vec<BTreeSet<u64>> {
         .membership()
         .get_joint_config()
         .clone()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_replacement_joins_as_a_learner_before_the_voter_slot_moves() -> anyhow::Result<()> {
+    let group = Group::new();
+    let (first, _) = group.start(1, false).await?;
+    for id in 2..=4 {
+        group.start(id, false).await?;
+    }
+    let old = BTreeSet::from([1, 2, 3]);
+    let new = BTreeSet::from([1, 3, 4]);
+    first
+        .initialize(
+            old.iter()
+                .map(|id| (*id, BasicNode::default()))
+                .collect::<BTreeMap<_, _>>(),
+        )
+        .await?;
+    let mut membership = members(1..=4);
+    membership.replicas.replacing = Some(ferry_protocol::cluster::members::Replacement {
+        old: "2".into(),
+        new: "4".into(),
+    });
+    group.stop(2).await;
+    let leader = group.leader().await;
+    let disk = group.disk(&leader);
+    reconcile(&leader, &disk.applied()?, &membership, &BTreeSet::from([3])).await?;
+    assert_eq!(voters(&disk), [old.clone()]);
+    assert!(
+        !disk
+            .applied()?
+            .membership
+            .membership()
+            .nodes()
+            .any(|(id, _)| *id == 4)
+    );
+
+    let streaming = BTreeSet::from([3, 4]);
+    reconcile(&leader, &disk.applied()?, &membership, &streaming).await?;
+    assert_eq!(voters(&disk), [old.clone()]);
+    wait(|| caught_up(&leader, &disk.applied().unwrap(), &BTreeSet::from([4]))).await;
+    reconcile(&leader, &disk.applied()?, &membership, &streaming).await?;
+    assert_eq!(voters(&disk), [old, new.clone()]);
+    reconcile(&leader, &disk.applied()?, &membership, &streaming).await?;
+    assert_eq!(voters(&disk), [new]);
+    Ok(())
 }
 
 #[tokio::test(start_paused = true)]
@@ -284,5 +343,5 @@ fn first_database_and_two_smallest_copy_hosts_are_assigned() {
         assigned(&members([1, 21, 11, 3])),
         BTreeSet::from([1, 3, 11])
     );
-    assert_eq!(assigned(&members([1, 3])), BTreeSet::from([1]));
+    assert_eq!(assigned(&members([1, 3])), BTreeSet::from([1, 3]));
 }

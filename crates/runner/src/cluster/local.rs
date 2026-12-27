@@ -3,6 +3,7 @@
 //! behind to be carried out later, and no answer means no running executor.
 
 use super::{
+    addresses,
     certificates::Recovery,
     directory,
     join::{self, Token},
@@ -13,9 +14,11 @@ use super::{
 use anyhow::{Context, bail, ensure};
 use clap::{Parser, Subcommand};
 #[cfg(target_os = "linux")]
+mod diagnostics;
+#[cfg(target_os = "linux")]
 mod installation;
 use ferry_protocol::cluster::{
-    Phase, Status,
+    Phase, Secret, Status, domain,
     members::{CreatedToken, MemberRole},
 };
 #[cfg(target_os = "linux")]
@@ -24,7 +27,7 @@ pub(crate) use installation::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -42,37 +45,46 @@ struct Cli {
     state_dir: Option<PathBuf>,
 }
 
+#[derive(clap::Args)]
+struct Start {
+    #[arg(long)]
+    takeover: bool,
+    #[command(flatten)]
+    arguments: Arguments,
+    /// Server image; the one of this version by default.
+    #[arg(long, env = "FERRY_SERVER_IMAGE")]
+    image: Option<String>,
+    /// Members to ask, tried in this order: IP addresses, with a port
+    /// unless it is 7443.
+    #[arg(long, value_delimiter = ',', value_parser = join::address, requires = "token")]
+    join: Vec<SocketAddr>,
+    /// Read the join token from a file, or use - for standard input.
+    #[arg(long, requires = "join")]
+    token: Option<PathBuf>,
+    /// Run here instead of as a system service, as in a container.
+    #[arg(long, env = "FERRY_CLUSTER_FOREGROUND")]
+    foreground: bool,
+    /// Restore this backup onto an empty host.
+    #[arg(long, requires = "recovery", conflicts_with_all = ["join", "token"])]
+    restore: Option<String>,
+    #[arg(long, requires = "restore")]
+    recovery: Option<PathBuf>,
+    #[arg(long, requires = "restore")]
+    passphrase_file: Option<PathBuf>,
+    #[arg(long, requires = "restore")]
+    s3_credentials: Option<PathBuf>,
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Make this host a Ferry of its own or, with --join, a member of another
     /// one's cluster; or start it again.
-    Start {
-        #[arg(long)]
-        takeover: bool,
+    Start(Start),
+    Replace {
+        #[arg(requires_all = ["join", "token"], conflicts_with = "restore")]
+        old: String,
         #[command(flatten)]
-        arguments: Arguments,
-        /// Server image; the one of this version by default.
-        #[arg(long, env = "FERRY_SERVER_IMAGE")]
-        image: Option<String>,
-        /// Members to ask, tried in this order: IP addresses, with a port
-        /// unless it is 7443.
-        #[arg(long, value_delimiter = ',', value_parser = join::address, requires = "token")]
-        join: Vec<SocketAddr>,
-        /// Read the join token from a file, or use - for standard input.
-        #[arg(long, requires = "join")]
-        token: Option<PathBuf>,
-        /// Run here instead of as a system service, as in a container.
-        #[arg(long, env = "FERRY_CLUSTER_FOREGROUND")]
-        foreground: bool,
-        /// Restore this backup onto an empty host.
-        #[arg(long, requires = "recovery", conflicts_with_all = ["join", "token"])]
-        restore: Option<String>,
-        #[arg(long, requires = "restore")]
-        recovery: Option<PathBuf>,
-        #[arg(long, requires = "restore")]
-        passphrase_file: Option<PathBuf>,
-        #[arg(long, requires = "restore")]
-        s3_credentials: Option<PathBuf>,
+        start: Start,
     },
     /// Back up this cluster from its database host.
     Backup {
@@ -81,6 +93,16 @@ enum Command {
         #[arg(long)]
         s3_credentials: Option<PathBuf>,
     },
+    Diagnose {
+        #[arg(long, default_value = "ferry-cluster-diagnostics.tar")]
+        output: PathBuf,
+    },
+    Logs {
+        #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u32).range(1..=1000))]
+        lines: u32,
+    },
+    #[command(about = super::i18n::text("clusterFreeSpace"))]
+    FreeSpace,
     Pause,
     Continue,
     Leave {
@@ -116,6 +138,8 @@ enum Command {
         /// Token lifetime in minutes. Only 60 is accepted.
         #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(60..=60))]
         minutes: u32,
+        #[arg(long)]
+        replace: Option<String>,
     },
     /// Take a member out of the cluster: its connections end at once and its
     /// certificate is not accepted any more.
@@ -134,6 +158,47 @@ enum Command {
         #[arg(long, requires = "recovery")]
         passphrase_file: Option<PathBuf>,
     },
+    /// Change this node's IP addresses or ports.
+    SetAddress {
+        #[arg(
+            long,
+            conflicts_with = "offline",
+            help = "New comma-separated private IPs. Use an empty value to clear."
+        )]
+        private_ip: Option<String>,
+        #[arg(
+            long,
+            conflicts_with = "offline",
+            help = "New comma-separated public IPs. Use an empty value to clear."
+        )]
+        public_ip: Option<String>,
+        #[arg(long, conflicts_with = "offline", value_parser = clap::value_parser!(u16).range(1..))]
+        port: Option<u16>,
+        #[arg(long, conflicts_with = "offline", value_parser = clap::value_parser!(u16).range(1..))]
+        cluster_port: Option<u16>,
+        #[command(flatten)]
+        recovery: OfflineAddress,
+    },
+    /// Change this node's domain.
+    SetDomain {
+        #[arg(
+            long,
+            conflicts_with = "offline",
+            required_unless_present = "offline",
+            help = "New DNS name. Use an empty value to clear."
+        )]
+        domain: Option<String>,
+        #[command(flatten)]
+        recovery: OfflineAddress,
+    },
+    SetCertificate {
+        #[arg(long)]
+        domain: String,
+        #[arg(long)]
+        certificate: PathBuf,
+        #[arg(long)]
+        private_key: PathBuf,
+    },
     /// Manage the encrypted cluster recovery file.
     RecoveryFile {
         #[command(subcommand)]
@@ -145,6 +210,18 @@ enum Command {
     Resume,
     /// Return from an unfinished or failed plan to the last completed one.
     Rollback,
+}
+
+#[derive(clap::Args)]
+struct OfflineAddress {
+    /// Read the same JSON table of old and new addresses on each stopped node.
+    #[arg(long, value_name = "ADDRESS_MAP")]
+    offline: Option<PathBuf>,
+    /// Encrypted cluster recovery file when this host lacks the CA key.
+    #[arg(long, requires = "offline")]
+    recovery: Option<PathBuf>,
+    #[arg(long, requires = "recovery")]
+    passphrase_file: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -170,6 +247,7 @@ enum Action {
     Redeploy,
     Token {
         minutes: u32,
+        replace: Option<String>,
     },
     Remove {
         id: String,
@@ -178,6 +256,8 @@ enum Action {
     Renew {
         recovery: Option<Recovery>,
     },
+    SetAddress(addresses::Options),
+    SetCertificate(domain::Request),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -199,41 +279,11 @@ pub(crate) fn dispatch(container: bool) -> anyhow::Result<()> {
         None => crate::service::system_state_dir(&cli.name)?,
     };
     let action = match cli.command {
-        Command::Start {
-            takeover,
-            arguments,
-            image,
-            join,
-            token,
-            foreground,
-            restore,
-            recovery,
-            passphrase_file,
-            s3_credentials,
-        } => {
-            #[cfg(target_os = "linux")]
-            return installation::start(
-                &cli.name,
-                state_dir,
-                arguments,
-                image,
-                join,
-                token,
-                container || foreground,
-                takeover,
-                restore.zip(recovery).map(|(source, recovery)| Restore {
-                    source,
-                    recovery,
-                    passphrase_file,
-                    s3_credentials,
-                }),
-            );
-            #[cfg(not(target_os = "linux"))]
-            {
-                let _ = (takeover, arguments, image, join, token, foreground);
-                let _ = (restore, recovery, passphrase_file, s3_credentials);
-                bail!("集群主机需要 Linux");
-            }
+        Command::Start(start) => {
+            return start_cluster(&cli.name, state_dir, container, start, None);
+        }
+        Command::Replace { old, start } => {
+            return start_cluster(&cli.name, state_dir, container, start, Some(old));
         }
         #[cfg(target_os = "linux")]
         Command::Pause => {
@@ -272,6 +322,20 @@ pub(crate) fn dispatch(container: bool) -> anyhow::Result<()> {
         | Command::Version
         | Command::SwarmInstaller { .. }
         | Command::SwarmInstall { .. } => bail!("集群主机需要 Linux"),
+        #[cfg(target_os = "linux")]
+        Command::Diagnose { output } => {
+            return runtime()?.block_on(diagnostics::diagnose(&directory(&state_dir), &output));
+        }
+        #[cfg(target_os = "linux")]
+        Command::Logs { lines } => {
+            return runtime()?.block_on(diagnostics::logs(&state_dir, lines));
+        }
+        #[cfg(target_os = "linux")]
+        Command::FreeSpace => return Ok(super::health::free_space(&directory(&state_dir))?),
+        #[cfg(not(target_os = "linux"))]
+        Command::Diagnose { .. } | Command::Logs { .. } | Command::FreeSpace => {
+            bail!("{}", super::i18n::text("clusterDiagnosticsLinux"));
+        }
         Command::Backup { to, s3_credentials } => {
             #[cfg(target_os = "linux")]
             {
@@ -290,7 +354,9 @@ pub(crate) fn dispatch(container: bool) -> anyhow::Result<()> {
                 bail!("集群主机需要 Linux");
             }
         }
-        Command::Token { minutes } => return token(&directory(&state_dir), minutes),
+        Command::Token { minutes, replace } => {
+            return token(&directory(&state_dir), minutes, replace);
+        }
         Command::Remove { node, confirm_lost } => Action::Remove {
             id: node,
             confirm_lost,
@@ -304,6 +370,90 @@ pub(crate) fn dispatch(container: bool) -> anyhow::Result<()> {
                 recovery.as_deref(),
                 passphrase_file.as_deref(),
             );
+        }
+        Command::SetAddress {
+            private_ip,
+            public_ip,
+            port,
+            cluster_port,
+            recovery,
+        } => {
+            ensure!(
+                private_ip.is_some()
+                    || public_ip.is_some()
+                    || port.is_some()
+                    || cluster_port.is_some()
+                    || recovery.offline.is_some(),
+                "{}",
+                super::i18n::text("clusterAddressInvalid")
+            );
+            let parse = |list: Option<String>| -> anyhow::Result<Option<Vec<IpAddr>>> {
+                list.map(|list| {
+                    if list.is_empty() {
+                        return Ok(Vec::new());
+                    }
+                    list.split(',')
+                        .map(|ip| {
+                            ip.parse()
+                                .context(super::i18n::text("clusterAddressInvalid"))
+                        })
+                        .collect()
+                })
+                .transpose()
+            };
+            return set_address(
+                &state_dir,
+                recovery,
+                addresses::Options {
+                    private_ip: parse(private_ip)?,
+                    public_ip: parse(public_ip)?,
+                    port,
+                    cluster_port,
+                    domain: None,
+                },
+            );
+        }
+        Command::SetDomain { domain, recovery } => {
+            return set_address(
+                &state_dir,
+                recovery,
+                addresses::Options {
+                    domain,
+                    ..Default::default()
+                },
+            );
+        }
+        Command::SetCertificate {
+            domain,
+            certificate,
+            private_key,
+        } => {
+            let read = |path: &Path| -> anyhow::Result<String> {
+                use std::io::Read;
+                let mut pem = String::new();
+                std::fs::File::open(path)?
+                    .take(domain::MAX_PEM as u64 + 1)
+                    .read_to_string(&mut pem)?;
+                ensure!(
+                    pem.len() <= domain::MAX_PEM,
+                    super::i18n::text("clusterDomainPemTooLarge")
+                );
+                Ok(pem)
+            };
+            let request = domain::Request::Upload {
+                domain,
+                certificate: read(&certificate)?,
+                private_key: Secret(read(&private_key)?),
+            };
+            let answer = runtime()?.block_on(ask(
+                &directory(&state_dir),
+                &Action::SetCertificate(request),
+            ))?;
+            if let Some(problem) = answer.problem {
+                bail!(problem);
+            }
+            println!("{}", super::i18n::text("clusterDomainCertificateStaging"));
+            return Ok(());
         }
         Command::RecoveryFile {
             command:
@@ -368,8 +518,49 @@ fn runtime() -> anyhow::Result<tokio::runtime::Runtime> {
     Ok(builder.enable_all().build()?)
 }
 
-fn token(dir: &Path, minutes: u32) -> anyhow::Result<()> {
-    let answer = runtime()?.block_on(ask(dir, &Action::Token { minutes }))?;
+fn start_cluster(
+    name: &str,
+    root: PathBuf,
+    container: bool,
+    start: Start,
+    replacement: Option<String>,
+) -> anyhow::Result<()> {
+    #[cfg(target_os = "linux")]
+    return installation::start(
+        name,
+        root,
+        start.arguments,
+        start.image,
+        start.join,
+        start.token,
+        container || start.foreground,
+        start.takeover,
+        start
+            .restore
+            .zip(start.recovery)
+            .map(|(source, recovery)| Restore {
+                source,
+                recovery,
+                passphrase_file: start.passphrase_file,
+                s3_credentials: start.s3_credentials,
+            }),
+        replacement,
+    );
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (name, root, container, start, replacement);
+        bail!("集群主机需要 Linux");
+    }
+}
+
+fn token(dir: &Path, minutes: u32, replace: Option<String>) -> anyhow::Result<()> {
+    let answer = runtime()?.block_on(ask(
+        dir,
+        &Action::Token {
+            minutes,
+            replace: replace.clone(),
+        },
+    ))?;
     if let Some(problem) = answer.problem {
         bail!(problem);
     }
@@ -386,11 +577,76 @@ fn token(dir: &Path, minutes: u32) -> anyhow::Result<()> {
         .collect();
     println!("{}", token.text());
     eprintln!("以上令牌可让一台主机加入，{minutes} 分钟内有效。在新主机上运行：");
+    let command = replace.map_or_else(|| "start".to_owned(), |old| format!("replace {old}"));
     eprintln!(
-        "  ferry-runner cluster start --private-ip … --public-ip … --join {} --token <文件或->",
+        "  ferry cluster {command} --private-ip … --public-ip … --join {} --token <文件或->",
         addresses.join(",")
     );
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn set_address(
+    root: &Path,
+    offline: OfflineAddress,
+    options: addresses::Options,
+) -> anyhow::Result<()> {
+    use super::i18n::text;
+    use std::io::Read;
+    ensure!(
+        unsafe { libc::geteuid() } == 0,
+        "{}",
+        text("clusterAddressRoot")
+    );
+    let dir = directory(root);
+    if let Some(table) = offline.offline {
+        check_node_state(root)?;
+        let operation = lock(root, "operation.lock")?;
+        operation
+            .try_lock()
+            .context(text("clusterAddressPending"))?;
+        let running = lock(&dir, "lock")?;
+        running.try_lock().context(text("clusterAddressStop"))?;
+        let store = Store::load(&dir)?.context(text("clusterAddressMember"))?;
+        let recovery = offline
+            .recovery
+            .as_deref()
+            .map(|path| {
+                let bundle = recovery::read(path, offline.passphrase_file.as_deref())?;
+                ensure!(
+                    bundle.cluster_id == store.get().cluster_id,
+                    "{}",
+                    recovery::message("runner.recoveryClusterMismatch")
+                );
+                Ok(bundle.authority)
+            })
+            .transpose()?;
+        const MAX_MAP: u64 = 1024 * 1024;
+        let mut bytes = Vec::new();
+        std::fs::File::open(table)?
+            .take(MAX_MAP + 1)
+            .read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() as u64 <= MAX_MAP,
+            "{}",
+            text("clusterAddressTable")
+        );
+        let map = serde_json::from_slice(&bytes).context(text("clusterAddressTable"))?;
+        addresses::offline(&store, map, recovery.as_ref())?;
+        println!("{}", text("clusterAddressOfflineSaved"));
+    } else {
+        let answer = runtime()?.block_on(ask(&dir, &Action::SetAddress(options)))?;
+        if let Some(problem) = answer.problem {
+            bail!(problem);
+        }
+        println!("{}", text("clusterAddressConfirmed"));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn set_address(_: &Path, _: OfflineAddress, _: addresses::Options) -> anyhow::Result<()> {
+    bail!("集群只支持 Linux 主机")
 }
 
 fn renew(
@@ -637,9 +893,13 @@ pub(super) fn listen(dir: &Path, cluster: super::Cluster) -> anyhow::Result<()> 
 async fn manage(cluster: &super::Cluster, action: Action) -> anyhow::Result<Option<CreatedToken>> {
     let running = cluster.running.get().context("此主机不是集群节点")?;
     match action {
-        Action::Token { minutes } => return running.token(minutes).await.map(Some),
+        Action::Token { minutes, replace } => {
+            return running.token(minutes, replace).await.map(Some);
+        }
         Action::Remove { id, confirm_lost } => running.remove(&id, confirm_lost).await?,
         Action::Renew { recovery } => running.renew(recovery.as_ref()).await?,
+        Action::SetAddress(options) => running.set_address(options).await?,
+        Action::SetCertificate(request) => running.set_domain_certificate(&request).await?,
         Action::Redeploy => running.redeploy(),
         Action::Probe | Action::Status | Action::Resume | Action::Rollback => {}
     }
@@ -654,7 +914,7 @@ async fn answer(
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut request = Vec::new();
     (&mut stream)
-        .take(64 * 1024)
+        .take(4 * domain::MAX_PEM as u64)
         .read_to_end(&mut request)
         .await?;
     let action = serde_json::from_slice(&request)?;

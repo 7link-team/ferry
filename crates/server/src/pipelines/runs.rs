@@ -591,6 +591,7 @@ pub(crate) async fn trigger_with_analysis_source(
     };
     if let Some(host) = &host {
         crate::members::ownership::usable(&tx, host, scope.workspace_id).await?;
+        crate::members::health::require_host_disk(&tx, s.cluster.as_deref(), host.id).await?;
     }
     let repo = if p.repository_id != 0 {
         Some(
@@ -687,6 +688,8 @@ pub(crate) async fn trigger_with_analysis_source(
     };
     if let Some(actions) = &actions {
         for job in &actions.jobs {
+            crate::members::health::require_host_disk(&tx, s.cluster.as_deref(), job.host_id)
+                .await?;
             crate::members::ownership::check_host(
                 &tx,
                 job.host_id.into(),
@@ -1823,6 +1826,7 @@ async fn dispatch_in_cluster(
     targets.dedup();
     for host in targets {
         if crate::members::ownership::is_machine(&s.db, host).await? {
+            crate::members::health::require_host_disk(&s.db, s.cluster.as_deref(), host).await?;
             machines.push(host);
         }
     }

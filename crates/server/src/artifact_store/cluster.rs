@@ -422,6 +422,21 @@ impl ClusterStore {
         Ok(row)
     }
 
+    async fn require_upload_space(&self) -> Result<()> {
+        use crate::members::health;
+        health::require_disk(&self.db, &self.member.to_string())
+            .await
+            .map_err(fault)?;
+        let filesystem = ferry_protocol::cluster::members::Space {
+            available: fs2::available_space(&self.root).map_err(fault)?,
+            total: fs2::total_space(&self.root).map_err(fault)?,
+        };
+        if filesystem.below(10) {
+            return Err(fault(health::disk_error()));
+        }
+        Ok(())
+    }
+
     async fn begin(&self, location: &Path) -> Result<Attempt> {
         let attempt = Attempt {
             object: id(),
@@ -1078,6 +1093,7 @@ impl ObjectStore for ClusterStore {
         if matches!(opts.mode, PutMode::Update(_)) {
             return Err(unsupported());
         }
+        self.require_upload_space().await?;
         let attempt = self.begin(location).await?;
         self.write(
             location,
@@ -1094,6 +1110,7 @@ impl ObjectStore for ClusterStore {
         location: &Path,
         _: PutMultipartOptions,
     ) -> Result<Box<dyn MultipartUpload>> {
+        self.require_upload_space().await?;
         let attempt = self.begin(location).await?;
         let work = self.work_path(&attempt.object, &attempt.copy)?;
         Ok(Box::new(Upload {

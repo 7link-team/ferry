@@ -60,6 +60,8 @@ pub struct Member {
     pub name: String,
     #[serde(flatten)]
     pub place: Place,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
     pub role: MemberRole,
     pub serial: String,
     pub public_key: String,
@@ -69,6 +71,57 @@ pub struct Member {
     /// From this host to the others, as it last found them.
     #[serde(default)]
     pub paths: Vec<Path>,
+    #[serde(default)]
+    pub health: Health,
+}
+
+pub const MAX_CLOCK_OFFSET_MS: u64 = 30_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Filesystem {
+    Docker,
+    State,
+    Database,
+    Backup,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Space {
+    pub available: u64,
+    pub total: u64,
+}
+
+impl Space {
+    pub fn valid(self) -> bool {
+        self.total > 0 && self.available <= self.total
+    }
+
+    pub fn below(self, percent: u8) -> bool {
+        self.valid()
+            && u128::from(self.available) * 100 < u128::from(self.total) * u128::from(percent)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Health {
+    pub clock_offset_ms: Option<i64>,
+    pub disks: std::collections::BTreeMap<Filesystem, Space>,
+}
+
+impl Health {
+    pub fn clock_skewed(&self) -> bool {
+        self.clock_offset_ms
+            .is_some_and(|offset| offset.unsigned_abs() > MAX_CLOCK_OFFSET_MS)
+    }
+
+    pub fn disk_warning(&self) -> bool {
+        self.disks.values().any(|space| space.below(15))
+    }
+
+    pub fn disk_blocked(&self) -> bool {
+        self.disks.values().any(|space| space.below(10))
+    }
 }
 
 /// A certificate, and what must be known about it without reading it.
@@ -106,6 +159,8 @@ pub struct Applicant {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Join {
     pub token: Secret,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace: Option<String>,
     /// The host's own time, in Unix milliseconds.
     pub clock: i64,
     pub node: Applicant,
@@ -140,6 +195,7 @@ pub enum Refused {
     ExpiredToken,
     /// Another host has used this token.
     UsedToken,
+    ReplacementUnavailable,
     /// The host behind this token was removed again.
     Removed,
     BadSignature,
@@ -200,20 +256,56 @@ pub enum Enrolled {
 pub struct Sync {
     pub id: String,
     pub paths: Vec<Path>,
+    #[serde(default)]
+    pub clock: Option<i64>,
+    #[serde(default)]
+    pub clock_offset_ms: Option<i64>,
+    #[serde(default)]
+    pub disks: std::collections::BTreeMap<Filesystem, Space>,
     /// Of the list it has; the answer waits a little for a newer one.
     pub version: i64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct ClockSample {
+    pub server_ms: i64,
+    pub reference_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Members {
     pub version: i64,
     pub active: Vec<Member>,
+    #[serde(default)]
+    pub replicas: ReplicaPlacement,
     /// Removed member IDs and their registered public keys.
     #[serde(default)]
     pub removed: std::collections::BTreeMap<String, String>,
     /// Certificates of removed members.
     #[serde(default)]
     pub denied: Vec<String>,
+}
+
+pub const REPLACEMENT_READY: &str = "/replacement-ready";
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ReplicaPlacement {
+    pub assigned: Vec<String>,
+    pub replacing: Option<Replacement>,
+}
+
+impl ReplicaPlacement {
+    pub fn blocks_removal(&self, id: &str) -> bool {
+        self.replacing.as_ref().is_some_and(|replacement| {
+            replacement.new == id || self.assigned.iter().any(|assigned| assigned == id)
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Replacement {
+    pub old: String,
+    pub new: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -248,6 +340,8 @@ pub struct RemoveRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewToken {
     pub minutes: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace: Option<String>,
 }
 
 /// The part of a token that is secret.
@@ -261,6 +355,124 @@ pub struct CreatedToken {
 pub struct Renew {
     pub id: String,
     pub public_key: String,
+}
+
+/// An advertised address configuration, independent of local listener bindings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Address {
+    pub place: Place,
+    #[serde(default)]
+    pub domain: Option<String>,
+}
+
+impl Address {
+    pub fn valid(&self) -> bool {
+        let place = &self.place;
+        let ips: std::collections::BTreeSet<_> =
+            place.private.iter().chain(&place.public).collect();
+        (1..=16).contains(&ips.len())
+            && ips.len() == place.private.len() + place.public.len()
+            && ips.iter().all(|ip| {
+                let usable = match ip.to_canonical() {
+                    IpAddr::V4(ip) => !ip.is_broadcast() && !ip.is_link_local(),
+                    IpAddr::V6(ip) => !ip.is_unicast_link_local(),
+                };
+                usable
+                    && ip.to_canonical() == **ip
+                    && !ip.is_unspecified()
+                    && !ip.is_loopback()
+                    && !ip.is_multicast()
+            })
+            && place.port != 0
+            && place.cluster_port != 0
+            && place.port != 80
+            && place.cluster_port != 80
+            && place.port != place.cluster_port
+            && self.domain.as_deref().is_none_or(|domain| {
+                domain.len() <= 253
+                    && domain.contains('.')
+                    && domain.parse::<IpAddr>().is_err()
+                    && domain.split('.').all(|label| {
+                        (1..=63).contains(&label.len())
+                            && !label.starts_with('-')
+                            && !label.ends_with('-')
+                            && label
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    })
+            })
+    }
+}
+
+impl From<&Member> for Address {
+    fn from(member: &Member) -> Self {
+        Self {
+            place: member.place.clone(),
+            domain: member.domain.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddressChange {
+    pub old: Address,
+    pub new: Address,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddressMap {
+    pub cluster_id: String,
+    pub members: std::collections::BTreeMap<String, AddressChange>,
+}
+
+pub const ADDRESSES: &str = "/addresses";
+
+impl AddressMap {
+    pub fn message(&self) -> serde_json::Result<Vec<u8>> {
+        let mut message = b"ferry-recover-addresses\n".to_vec();
+        serde_json::to_writer(&mut message, self)?;
+        Ok(message)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveredAddresses {
+    pub map: AddressMap,
+    pub signature: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case")]
+pub enum AddressRequest {
+    Prepare {
+        operation: String,
+        serial: String,
+        change: AddressChange,
+    },
+    Publish {
+        operation: String,
+    },
+    Confirm {
+        operation: String,
+    },
+    Recover {
+        recovery: RecoveredAddresses,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "answer", rename_all = "snake_case")]
+pub enum AddressReply {
+    Prepared { issued: Issued },
+    Published,
+    Recovered { issued: Issued },
+    Confirmed,
+    Awaiting { members: Vec<String> },
+    Busy { member: String },
+    Conflict,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

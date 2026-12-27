@@ -770,6 +770,9 @@ async fn due(
     recovery: bool,
     record: Option<&crate::scheduler::Handle>,
 ) -> Result<()> {
+    if !crate::members::health::scheduler_clock_ok(&s.db, s.cluster.as_deref()).await? {
+        return Ok(());
+    }
     let now = db::now();
     loop {
         let candidates = jobs::Entity::find()
@@ -791,6 +794,9 @@ async fn due(
                 )
             })?;
             let tx = crate::variables::transaction(s, job.workspace_id.into()).await?;
+            if !crate::members::health::scheduler_clock_ok(&tx, s.cluster.as_deref()).await? {
+                return Ok(());
+            }
             let timezone =
                 crate::accounts::workspace::business_timezone(&tx, job.workspace_id.into()).await?;
             let future = next_schedule(
@@ -1445,6 +1451,16 @@ pub async fn scheduler(
                     for row in rows {
                         if s.require_live_cluster().is_err() {
                             break;
+                        }
+                        if row.trigger_kind == "scheduled"
+                            && !crate::members::health::scheduler_clock_ok(
+                                &s.db,
+                                s.cluster.as_deref(),
+                            )
+                            .await
+                            .unwrap_or(false)
+                        {
+                            continue;
                         }
                         let claimed = runs::Entity::update_many()
                             .col_expr(runs::Column::State, Expr::value("running"))

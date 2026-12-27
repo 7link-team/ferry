@@ -141,6 +141,7 @@ pub async fn tick(
     if cluster.is_some_and(|c| c.direct_lost()) {
         return Err(crate::cluster::unavailable());
     }
+    let clock_ok = crate::members::health::scheduler_clock_ok(db, cluster).await?;
     let now = crate::db::now();
     let nodes: Vec<i64> = live
         .iter()
@@ -163,7 +164,7 @@ pub async fn tick(
             assign(db, handle, lease, row, wanted).await?;
             continue;
         }
-        if row.enabled == 0 {
+        if row.enabled == 0 || !clock_ok {
             continue;
         }
         let routing = Routing::parse(&row.routing)

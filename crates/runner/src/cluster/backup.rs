@@ -109,6 +109,10 @@ pub(super) fn status(dir: &Path) -> anyhow::Result<serde_json::Value> {
     Ok(status)
 }
 
+pub(super) fn local_target(dir: &Path) -> anyhow::Result<Option<PathBuf>> {
+    Ok(Repository::target(&State::load(dir)?.target)?.host)
+}
+
 fn read<T: DeserializeOwned>(path: impl AsRef<Path>) -> anyhow::Result<Option<T>> {
     match fs::read(path.as_ref()) {
         Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
@@ -451,19 +455,37 @@ struct Disk {
 
 fn disk(path: &Path) -> anyhow::Result<Disk> {
     let metadata = path.metadata()?;
+    let stats = disk_stats(path)?;
+    Ok(Disk {
+        device: metadata.dev(),
+        free: space(stats).available,
+        // NFS, CIFS and SMB2 are remote even when shown as a directory.
+        remote: matches!(stats.f_type as u64, 0x6969 | 0xff534d42 | 0xfe534d42),
+    })
+}
+
+fn disk_stats(path: &Path) -> anyhow::Result<libc::statfs> {
     let path = CString::new(path.as_os_str().as_bytes())?;
     let mut stats = std::mem::MaybeUninit::<libc::statfs>::uninit();
     // The call initializes the structure only when it succeeds.
     if unsafe { libc::statfs(path.as_ptr(), stats.as_mut_ptr()) } != 0 {
         return Err(std::io::Error::last_os_error().into());
     }
-    let stats = unsafe { stats.assume_init() };
-    Ok(Disk {
-        device: metadata.dev(),
-        free: (stats.f_bavail as u64).saturating_mul(stats.f_bsize as u64),
-        // NFS, CIFS and SMB2 are remote even when shown as a directory.
-        remote: matches!(stats.f_type as u64, 0x6969 | 0xff534d42 | 0xfe534d42),
-    })
+    Ok(unsafe { stats.assume_init() })
+}
+
+fn space(stats: libc::statfs) -> ferry_protocol::cluster::members::Space {
+    let bytes = stats.f_bsize as u64;
+    ferry_protocol::cluster::members::Space {
+        available: (stats.f_bavail as u64).saturating_mul(bytes),
+        total: (stats.f_blocks as u64).saturating_mul(bytes),
+    }
+}
+
+pub(super) fn filesystem_space(
+    path: &Path,
+) -> anyhow::Result<ferry_protocol::cluster::members::Space> {
+    Ok(space(disk_stats(path)?))
 }
 
 fn available(disks: &[(Disk, u64)]) -> bool {
@@ -938,6 +960,12 @@ async fn drill(dir: &Path, store: &Store) -> anyhow::Result<()> {
 pub(super) async fn schedule(dir: PathBuf, store: Arc<Store>) {
     loop {
         tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+        if !store
+            .clock()
+            .is_some_and(|clock| clock.within_limit(super::members::now()))
+        {
+            continue;
+        }
         let daily = async {
             if store.get().id.is_empty() || isolating(&dir)? {
                 return Ok::<_, anyhow::Error>(());

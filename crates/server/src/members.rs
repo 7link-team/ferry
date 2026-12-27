@@ -29,7 +29,12 @@ use sea_orm::{
 };
 use std::{collections::BTreeSet, sync::OnceLock, time::Duration};
 
+mod acme;
+mod addresses;
+mod domain;
+pub(crate) mod health;
 pub(crate) mod ownership;
+mod replacement;
 
 /// A member that has not reported for this long is shown as away.
 const ONLINE_MS: i64 = 30_000;
@@ -60,10 +65,22 @@ pub fn routes() -> Router<AppState> {
         .route("/join", post(join))
         .route("/renew", post(renew))
         .route("/sync", post(sync))
+        .route("/clock", post(health::clock))
+        .route(
+            ferry_protocol::cluster::members::ADDRESSES,
+            post(addresses::command),
+        )
         .route("/activation", post(activation))
+        .route(
+            ferry_protocol::cluster::members::REPLACEMENT_READY,
+            post(replacement::ready),
+        )
+        .route(ferry_protocol::cluster::domain::ENTRY, post(domain::entry))
+        .route(ferry_protocol::cluster::domain::LOCAL, post(domain::local))
         .route("/remove", post(remove));
     Router::new()
         .nest(INTERNAL, routes)
+        .merge(domain::routes())
         .merge(ownership::routes())
 }
 
@@ -293,6 +310,7 @@ async fn insert(
         updated_at: now,
         updated_by: 0,
     };
+    health::require_issuer_clock(conn).await?;
     let certificate = issue(s, info, &node)?;
     node.certificate = certificate.certificate;
     node.certificate_serial = certificate.serial;
@@ -431,6 +449,9 @@ async fn register(
         Some(node) => node,
         None if active(&tx).await?.is_empty() => {
             let node = insert(&s, &tx, &info, &body.node, MemberRole::Database).await?;
+            if let Some(name) = body.node.domain.as_deref() {
+                domain::configure_initial(&s, &tx, name).await?;
+            }
             crate::accounts::platform::audit(
                 &s,
                 &tx,
@@ -455,9 +476,9 @@ async fn register(
 async fn create_token(
     State(s): State<AppState>,
     operator: LocalOperator,
-    Json(_body): Json<NewToken>,
+    Json(body): Json<NewToken>,
 ) -> Result<Json<CreatedToken>> {
-    create_credential(&s, &operator.0, None).await
+    create_credential(&s, &operator.0, None, body.replace.as_deref()).await
 }
 
 async fn create_token_platform(
@@ -465,13 +486,14 @@ async fn create_token_platform(
     proof: crate::accounts::reauth::Reauthenticated,
 ) -> Result<Json<CreatedToken>> {
     proof.require(crate::accounts::reauth::Operation::JoinCredential, None)?;
-    create_credential(&s, &proof.admin.0.user, Some(&proof.admin)).await
+    create_credential(&s, &proof.admin.0.user, Some(&proof.admin), None).await
 }
 
 async fn create_credential(
     s: &AppState,
     actor: &crate::accounts::auth::User,
     admin: Option<&crate::accounts::platform::Admin>,
+    replace: Option<&str>,
 ) -> Result<Json<CreatedToken>> {
     let tx = s.db.begin().await?;
     crate::accounts::platform::lock(&tx).await?;
@@ -479,12 +501,15 @@ async fn create_credential(
         crate::accounts::platform::check_admin(&tx, admin).await?;
     }
     known(lock(&tx).await?)?;
+    if let Some(old) = replace {
+        replacement::available(&replacement::placement(&tx).await?, old)?;
+    }
     let (token, now) = (secret(), db::now());
     let expires_at = now + JOIN_LIFETIME_MS;
     let id = s.next_id()?;
     tokens::Entity::insert(tokens::ActiveModel {
         id: Set(id.into()),
-        token_hash: Set(fingerprint(&token)),
+        token_hash: Set(replacement::credential_hash(&token, replace)),
         public_key: Set(String::new()),
         node_id: Set(0),
         expires_at: Set(expires_at),
@@ -505,7 +530,7 @@ async fn create_credential(
         "create-join-credential",
         "machines",
         id,
-        serde_json::json!({"expires_at": expires_at}),
+        serde_json::json!({"expires_at": expires_at, "replace": replace}),
     )
     .await?;
     tx.commit().await?;
@@ -555,9 +580,9 @@ async fn decide(
     if !certificates::verify(&request.node.public_key, &message, &signed.signature) {
         return Ok(Err(Refused::BadSignature));
     }
-    if (request.clock - now).abs() > CLOCK_MS {
+    if request.clock.abs_diff(now) > CLOCK_MS as u64 {
         return Ok(Err(Refused::Clock {
-            ahead: request.clock - now,
+            ahead: request.clock.saturating_sub(now),
         }));
     }
     if let Err(refused) = check(&request.node) {
@@ -568,11 +593,18 @@ async fn decide(
     crate::accounts::platform::lock(&tx).await?;
     let info = known(lock(&tx).await?)?;
     let found = tokens::Entity::find()
-        .filter(tokens::Column::TokenHash.eq(fingerprint(&request.token.0)))
+        .filter(tokens::Column::TokenHash.eq(replacement::credential_hash(
+            &request.token.0,
+            request.replace.as_deref(),
+        )))
         .one(&tx)
         .await?;
     let Some(token) = found else {
-        return Ok(Err(Refused::UnknownToken));
+        return Ok(Err(if request.replace.is_some() {
+            Refused::ReplacementUnavailable
+        } else {
+            Refused::UnknownToken
+        }));
     };
     if !token.public_key.is_empty() {
         if token.public_key != request.node.public_key {
@@ -592,6 +624,11 @@ async fn decide(
     }
     if now >= token.expires_at {
         return Ok(Err(Refused::ExpiredToken));
+    }
+    if let Some(old) = request.replace.as_deref()
+        && replacement::available(&replacement::placement(&tx).await?, old).is_err()
+    {
+        return Ok(Err(Refused::ReplacementUnavailable));
     }
     let taken: BTreeSet<_> = active(&tx)
         .await?
@@ -615,6 +652,7 @@ async fn decide(
         }));
     }
     let node = insert(s, &tx, &info, &request.node, MemberRole::Server).await?;
+    replacement::joined(&tx, node.id, request.replace.clone(), now).await?;
     tokens::Entity::update_many()
         .col_expr(tokens::Column::PublicKey, Expr::value(key))
         .col_expr(tokens::Column::NodeId, Expr::value(node.id))
@@ -630,7 +668,7 @@ async fn decide(
         "join",
         "machines",
         node.id.into(),
-        serde_json::json!({"fingerprint": fingerprint(&node.public_key)}),
+        serde_json::json!({"fingerprint": fingerprint(&node.public_key), "replace": request.replace}),
     )
     .await?;
     tx.commit().await?;
@@ -664,6 +702,8 @@ async fn renew(
     let info = known(lock(&tx).await?)?;
     let node = authenticate_call(&tx, "/renew", &proof).await?;
     let _: Renew = serde_json::from_str(&proof.payload.0).map_err(|_| ApiError::missing())?;
+    health::require_clock(&tx, &node.id.to_string()).await?;
+    health::require_issuer_clock(&tx).await?;
     let issued = issue(&s, &info, &node)?;
     nodes::Entity::update_many()
         .col_expr(nodes::Column::Certificate, Expr::value(&issued.certificate))
@@ -705,18 +745,27 @@ async fn sync(
     }
     let body: Sync = serde_json::from_str(&proof.payload.0).map_err(|_| ApiError::missing())?;
     let id = node.id;
+    let tx = s.db.begin().await?;
     let paths = serde_json::to_string(&body.paths).map_err(|_| broken("paths"))?;
     let kept = nodes::Entity::update_many()
         .col_expr(nodes::Column::SeenAt, Expr::value(db::now()))
         .col_expr(nodes::Column::Paths, Expr::value(paths))
         .filter(nodes::Column::Id.eq(id))
         .filter(nodes::Column::State.eq("active"))
-        .exec(&s.db)
+        .exec(&tx)
         .await?
         .rows_affected;
     if kept != 1 {
         return Ok(Json(Synced::Removed));
     }
+    if let Some(clock) = body.clock {
+        let offset = body
+            .clock_offset_ms
+            .unwrap_or_else(|| clock.saturating_sub(proof.sent_at));
+        health::save(&tx, id, offset, &body.disks).await?;
+    }
+    tx.commit().await?;
+    addresses::acknowledge(&s, id, &body).await?;
     let deadline = tokio::time::Instant::now() + WAIT;
     loop {
         let version = known(info::Entity::find_by_id(1).one(&s.db).await?)?.version;
@@ -752,6 +801,7 @@ async fn authenticate_call(
 
 async fn list(s: &AppState, version: i64) -> Result<Members> {
     let now = db::now();
+    let health = health::all(&s.db).await?;
     let (active, removed): (Vec<_>, Vec<_>) = nodes::Entity::find()
         .order_by_asc(nodes::Column::Id)
         .all(&s.db)
@@ -762,6 +812,7 @@ async fn list(s: &AppState, version: i64) -> Result<Members> {
         Some(Member {
             id: node.id.to_string(),
             name: node.name,
+            domain: Some(node.domain).filter(|domain| !domain.is_empty()),
             place: serde_json::from_str(&node.place).ok()?,
             role: match node.role.as_str() {
                 "database" => MemberRole::Database,
@@ -772,10 +823,15 @@ async fn list(s: &AppState, version: i64) -> Result<Members> {
             host_id: (node.host_id > 0).then(|| node.host_id.to_string()),
             online: node.seen_at > now - ONLINE_MS,
             paths: serde_json::from_str::<Vec<Path>>(&node.paths).unwrap_or_default(),
+            health: health
+                .get(&node.id.to_string())
+                .cloned()
+                .unwrap_or_default(),
         })
     };
     Ok(Members {
         version,
+        replicas: replacement::placement(&s.db).await?,
         active: active.into_iter().filter_map(member).collect(),
         denied: removed
             .iter()
@@ -1132,6 +1188,7 @@ async fn remove_machine(
             _ => {}
         }
         let now = db::now();
+        replacement::removing(&tx, id).await?;
         nodes::Entity::update_many()
             .col_expr(nodes::Column::State, Expr::value("removed"))
             .col_expr(nodes::Column::RemovedAt, Expr::value(now))

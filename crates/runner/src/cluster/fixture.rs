@@ -95,6 +95,8 @@ pub(crate) struct World {
     pub(crate) replica_free: Option<u64>,
     #[cfg(target_os = "linux")]
     pub(crate) replica_system: Option<String>,
+    #[cfg(target_os = "linux")]
+    pub(crate) replica_primary_sql: std::collections::VecDeque<(&'static str, &'static str)>,
     /// Distinct journals seen on disk, as phase and volume states.
     pub(crate) journals: Vec<(String, Vec<(String, Volume)>)>,
     calls: usize,
@@ -334,15 +336,30 @@ impl Host for Fake {
     }
 
     #[cfg(target_os = "linux")]
-    async fn disk_free(&self, _: Option<&str>) -> anyhow::Result<u64> {
-        self.call(|world| Ok(world.replica_free.unwrap_or(u64::MAX)))
-            .await
+    async fn disk_usage(
+        &self,
+        _: Option<&str>,
+        _: Option<&str>,
+    ) -> anyhow::Result<ferry_protocol::cluster::members::Space> {
+        self.call(|world| {
+            Ok(ferry_protocol::cluster::members::Space {
+                available: world.replica_free.unwrap_or(u64::MAX),
+                total: u64::MAX,
+            })
+        })
+        .await
     }
 
     #[cfg(target_os = "linux")]
-    async fn primary_sql(&self, _: &str) -> anyhow::Result<String> {
-        self.call(|_| anyhow::bail!("a follower must not administer the primary"))
-            .await
+    async fn primary_sql(&self, sql: &str) -> anyhow::Result<String> {
+        self.call(|world| {
+            let Some((expected, output)) = world.replica_primary_sql.pop_front() else {
+                anyhow::bail!("a follower must not administer the primary");
+            };
+            assert!(sql.starts_with(expected), "{sql}");
+            Ok(output.to_owned())
+        })
+        .await
     }
 
     #[cfg(target_os = "linux")]

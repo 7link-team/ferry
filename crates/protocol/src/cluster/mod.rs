@@ -4,6 +4,7 @@
 
 #[cfg(feature = "certificates")]
 pub mod certificates;
+pub mod domain;
 pub mod members;
 pub mod replica;
 

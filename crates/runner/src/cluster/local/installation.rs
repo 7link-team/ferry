@@ -86,6 +86,28 @@ pub(crate) fn active(root: &Path) -> anyhow::Result<bool> {
     Ok(Installation::load(root)?.is_some_and(|state| state.mode == Mode::Active))
 }
 
+pub(super) fn log_command(root: &Path, lines: &str) -> anyhow::Result<tokio::process::Command> {
+    let state = Installation::load(root)?.context(text("clusterDiagnosticsNodeMissing"))?;
+    Ok(match state.owner {
+        Owner::Service(name) => {
+            let mut command = tokio::process::Command::new("journalctl");
+            command.args([
+                "--unit",
+                &format!("{name}.service"),
+                "--lines",
+                lines,
+                "--no-pager",
+            ]);
+            command
+        }
+        Owner::Container => {
+            let mut command = tokio::process::Command::new("docker");
+            command.args(["logs", "--tail", lines, NODE_CONTAINER]);
+            command
+        }
+    })
+}
+
 pub(crate) fn service_owner(root: &Path, name: &str) -> anyhow::Result<Option<bool>> {
     Ok(Installation::load(root)?.map(|state| state.owner == Owner::Service(name.to_owned())))
 }
@@ -182,6 +204,7 @@ pub(super) fn start(
     container: bool,
     takeover: bool,
     restore: Option<super::Restore>,
+    replacement: Option<String>,
 ) -> anyhow::Result<()> {
     ensure!(unsafe { libc::geteuid() } == 0, "请以 root 运行");
     ensure!(root.is_absolute(), "--state-dir 必须是绝对路径");
@@ -214,6 +237,16 @@ pub(super) fn start(
     let dir = directory(&root);
     let store = Store::load(&dir)?;
     let previous = store.as_ref().map(Store::get);
+    if let Some(old) = &replacement {
+        ensure!(
+            previous
+                .as_ref()
+                .is_none_or(|node| node.joined_to_replace.as_ref() == Some(old))
+                || state.mode == Mode::Left,
+            "{}",
+            text("clusterReplacementNeedsNew"),
+        );
+    }
     if replacing_owner || state.mode == Mode::Left || store.is_none() {
         gate.try_lock().context("请先停止原有启动器")?;
     }
@@ -291,7 +324,8 @@ pub(super) fn start(
         }
         ensure!(
             store.get().arguments == arguments,
-            "启动参数与已安装节点不同，请使用原参数"
+            "{}",
+            text("clusterAddressStartMismatch")
         );
         if restore.is_some() {
             eprintln!("本机已有集群，未再次恢复。");
@@ -348,6 +382,7 @@ pub(super) fn start(
                     &join,
                     token,
                     Duration::from_secs(2),
+                    replacement,
                 ),
             )?,
             None if !rejoining && restore.is_some() => {
@@ -794,6 +829,37 @@ async fn ensure_swarm_node(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paused_installation_uses_its_local_log_source() {
+        let root = tempfile::tempdir().unwrap();
+        let mut installed = Installation {
+            owner: Owner::Service("local-node".into()),
+            mode: Mode::Paused,
+            used_token: None,
+        };
+        installed.save(root.path()).unwrap();
+        let command = log_command(root.path(), "25").unwrap();
+        assert_eq!(command.as_std().get_program(), "journalctl");
+        assert!(command.as_std().get_args().eq([
+            "--unit",
+            "local-node.service",
+            "--lines",
+            "25",
+            "--no-pager",
+        ]));
+
+        installed.owner = Owner::Container;
+        installed.save(root.path()).unwrap();
+        let command = log_command(root.path(), "25").unwrap();
+        assert_eq!(command.as_std().get_program(), "docker");
+        assert!(
+            command
+                .as_std()
+                .get_args()
+                .eq(["logs", "--tail", "25", NODE_CONTAINER])
+        );
+    }
 
     #[test]
     fn ownership_requires_an_explicit_handover_and_pause_survives_it() {

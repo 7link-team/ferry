@@ -67,6 +67,7 @@ impl Lab {
         self.members.active.push(Member {
             id: node.id.clone(),
             name: format!("host-{index}"),
+            domain: None,
             place: node.arguments.place(),
             role,
             serial: node.certificates.serial.clone(),
@@ -74,6 +75,7 @@ impl Lab {
             host_id: None,
             online: true,
             paths: vec![],
+            health: Default::default(),
         });
         let store = Arc::new(Store::create(dir.path(), node).unwrap());
         self.hosts.push(Host {
@@ -292,6 +294,9 @@ async fn another_member_at_the_address_is_not_taken_for_the_right_one() {
 struct Answers {
     calls: Vec<String>,
     next: Vec<Synced>,
+    reference_offset_ms: i64,
+    reports: Vec<Sync>,
+    signed_at: Vec<i64>,
 }
 
 async fn server(authority: Authority, answers: Arc<Mutex<Answers>>) -> SocketAddr {
@@ -302,9 +307,12 @@ async fn server(authority: Authority, answers: Arc<Mutex<Answers>>) -> SocketAdd
         answers
             .calls
             .push(format!("sync {} {}", report.id, report.version));
+        let version = report.version;
+        answers.reports.push(report);
+        answers.signed_at.push(proof.sent_at);
         Json(match answers.next.len() {
             0 => Synced::Members(Members {
-                version: report.version,
+                version,
                 ..Default::default()
             }),
             _ => answers.next.remove(0),
@@ -322,6 +330,15 @@ async fn server(authority: Authority, answers: Arc<Mutex<Answers>>) -> SocketAdd
             issued: issued.unwrap(),
         })
     };
+    let clock_answers = answers.clone();
+    let clock = move || async move {
+        let server_ms = now();
+        let offset = clock_answers.lock().unwrap().reference_offset_ms;
+        Json(ClockSample {
+            server_ms,
+            reference_ms: server_ms + offset,
+        })
+    };
     let note = answers;
     let renew = move |Json(proof): Json<ferry_protocol::cluster::members::SignedCall>| async move {
         let body: Renew = serde_json::from_str(&proof.payload.0).unwrap();
@@ -334,6 +351,7 @@ async fn server(authority: Authority, answers: Arc<Mutex<Answers>>) -> SocketAdd
         Json(issue("c-1", &authority, &body.public_key, id, names, 365).unwrap())
     };
     let app = Router::new()
+        .route(&format!("{INTERNAL}/clock"), post(clock))
         .route(&format!("{INTERNAL}/sync"), post(sync))
         .route(&format!("{INTERNAL}/register"), post(register))
         .route(&format!("{INTERNAL}/renew"), post(renew));
@@ -341,6 +359,43 @@ async fn server(authority: Authority, answers: Arc<Mutex<Answers>>) -> SocketAdd
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await });
     address
+}
+
+#[tokio::test]
+async fn clock_skew_is_reported_without_renewing_and_does_not_prevent_sync() {
+    use ferry_protocol::cluster::members::{Filesystem, Space};
+    let dir = tempfile::tempdir().unwrap();
+    let (store, answers, server) = alone(dir.path(), "7", MemberRole::Server).await;
+    answers.lock().unwrap().reference_offset_ms = -40_000;
+    store
+        .update(|node| node.certificates.valid_until = now())
+        .unwrap();
+    store.disks.send_replace(
+        [(
+            Filesystem::Docker,
+            Space {
+                available: 9,
+                total: 100,
+            },
+        )]
+        .into(),
+    );
+    let peers = Peers::new(store.clone());
+    assert!(step(&store, &server, &peers).await.unwrap());
+    {
+        let answer = answers.lock().unwrap();
+        assert_eq!(answer.calls, ["sync 7 0"]);
+        assert!(answer.signed_at[0].abs_diff(now()) < 2_000);
+        let report = &answer.reports[0];
+        assert!(report.clock_offset_ms.unwrap() > 30_000);
+        assert!(report.disks[&Filesystem::Docker].below(10));
+    }
+    answers.lock().unwrap().reference_offset_ms = 0;
+    assert!(step(&store, &server, &peers).await.unwrap());
+    assert_eq!(
+        answers.lock().unwrap().calls,
+        ["sync 7 0", "sync 7 0", "renew 7"]
+    );
 }
 
 async fn alone(
@@ -423,7 +478,7 @@ async fn a_certificate_is_renewed_long_before_it_ends() {
     }
     assert_ne!(store.get().certificates.serial, before.serial);
     let calls = answers.lock().unwrap().calls.join(",");
-    assert_eq!(calls, "renew 7,sync 7 0,sync 7 0", "once is enough");
+    assert_eq!(calls, "sync 7 0,renew 7,sync 7 0", "once is enough");
 }
 
 #[tokio::test]

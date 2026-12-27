@@ -39,6 +39,7 @@ pub(super) enum Request {
     Reachable,
     Describe,
     RetireVoter(u64),
+    ReplaceVoter(u64),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -51,6 +52,7 @@ pub(super) enum Reply {
     Reachable(bool),
     Description(super::Status),
     Retired,
+    ReplacementAdvanced,
 }
 
 impl Request {
@@ -60,7 +62,7 @@ impl Request {
             Self::PreVote(rpc) | Self::Vote(rpc) => Some(&rpc.vote),
             Self::Snapshot(vote, ..) => Some(vote),
             Self::Transfer(rpc) => Some(rpc.from_leader()),
-            Self::Reachable | Self::Describe | Self::RetireVoter(_) => None,
+            Self::Reachable | Self::Describe | Self::RetireVoter(_) | Self::ReplaceVoter(_) => None,
         }
     }
 
@@ -141,6 +143,16 @@ pub(in crate::cluster) async fn answer(
             .await?;
             return write(&mut stream, &Reply::Retired).await;
         }
+        if let Request::ReplaceVoter(id) = request {
+            let database = super::database_id(&node.members);
+            ensure!(
+                database.is_some() && database == member.parse().ok(),
+                "{}",
+                crate::cluster::i18n::text("clusterReplacementInvalid")
+            );
+            super::advance_replacement(store, &consensus, id).await?;
+            return write(&mut stream, &Reply::ReplacementAdvanced).await;
+        }
         if let Some(sender) = request.sender(member)? {
             let assigned = super::assigned(&node.members);
             let metrics = consensus.raft.metrics();
@@ -172,7 +184,7 @@ pub(super) async fn dispatch(raft: &Raft, request: Request) -> anyhow::Result<Re
         ),
         Request::Transfer(rpc) => Reply::Transfer(raft.handle_transfer_leader(rpc).await?),
         Request::Reachable => Reply::Reachable(super::has_quorum(raft).await),
-        Request::Describe | Request::RetireVoter(_) => {
+        Request::Describe | Request::RetireVoter(_) | Request::ReplaceVoter(_) => {
             anyhow::bail!("请求需要本机的集群状态")
         }
     })

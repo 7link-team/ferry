@@ -105,6 +105,19 @@ pub async fn execute_with(s: &AppState, handle: &Handle, dispatch: Dispatch, han
     if s.require_live_cluster().is_err() {
         return;
     }
+    if !crate::members::health::scheduler_clock_ok(&s.db, s.cluster.as_deref())
+        .await
+        .unwrap_or(false)
+    {
+        let manual = dispatch.run_id > 0
+            && runs::Entity::find_by_id(dispatch.run_id)
+                .one(&s.db)
+                .await
+                .is_ok_and(|run| run.is_some_and(|run| run.trigger == "manual"));
+        if !manual {
+            return;
+        }
+    }
     if dispatch.run_id > 0 {
         // Only the node the run was given to takes it, and only once.
         let claimed = runs::Entity::update_many()
