@@ -45,6 +45,8 @@ pub(crate) struct Owners {
     #[cfg(all(windows, target_arch = "x86_64"))]
     channel_fence: Mutex<u64>,
     #[cfg(all(windows, target_arch = "x86_64"))]
+    input_fence: std::sync::RwLock<()>,
+    #[cfg(all(windows, target_arch = "x86_64"))]
     active_fence: std::sync::atomic::AtomicU64,
     #[cfg(all(windows, target_arch = "x86_64"))]
     registry: Mutex<Registry>,
@@ -58,6 +60,8 @@ impl Owners {
             first_lane: tokio::sync::Notify::new(),
             #[cfg(all(windows, target_arch = "x86_64"))]
             channel_fence: Mutex::new(0),
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            input_fence: std::sync::RwLock::new(()),
             #[cfg(all(windows, target_arch = "x86_64"))]
             active_fence: std::sync::atomic::AtomicU64::new(0),
             #[cfg(all(windows, target_arch = "x86_64"))]
@@ -265,6 +269,7 @@ struct Viewer {
     subscriber: output::Subscriber,
     last_seen: Instant,
     epoch: Option<u64>,
+    occupied: bool,
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -408,6 +413,9 @@ impl Owners {
         if fence <= *current {
             return false;
         }
+        let Ok(_input) = self.input_fence.write() else {
+            return false;
+        };
         *current = fence;
         self.active_fence.store(fence, Ordering::Release);
         true
@@ -415,6 +423,21 @@ impl Owners {
 
     pub(crate) fn current_channel(&self, fence: u64) -> bool {
         fence > 0 && self.active_fence.load(Ordering::Acquire) == fence
+    }
+
+    fn write_at_fence<T>(
+        &self,
+        fence: u64,
+        write: impl FnOnce() -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
+        let _guard = self
+            .input_fence
+            .read()
+            .map_err(|_| std::io::Error::other("terminal input fence poisoned"))?;
+        if !self.current_channel(fence) {
+            return Err(std::io::Error::other("terminal input fence changed"));
+        }
+        write()
     }
 
     pub(crate) fn close_channel(&self, fence: u64) {
@@ -1041,9 +1064,20 @@ impl Owners {
             && let Err(reason) =
                 reader.resume(&mut file, authoritative, |cwd| source.matches_cwd(cwd))
         {
+            ensure!(
+                reason != Fault::Io,
+                "terminal record temporarily unreadable"
+            );
             return Ok(fault(reason));
         }
-        Ok(reader.next_frame(&mut file, &file_key, exited, |cwd| source.matches_cwd(cwd)))
+        let frame = reader.next_frame(&mut file, &file_key, exited, |cwd| source.matches_cwd(cwd));
+        ensure!(
+            !matches!(&frame,
+                Some(FromRunner::RecordSeal { blocked_reason: Some(reason), .. } |
+                    FromRunner::RecordFault { reason, .. }) if reason == Fault::Io.code()),
+            "terminal record temporarily unreadable"
+        );
+        Ok(frame)
     }
 
     /// The file may first appear after the hook was acknowledged. Open it by
@@ -1080,16 +1114,11 @@ impl Owners {
         let source = match (source, verified_path, recorded_key) {
             (Some(source), _, _) => Ok(source),
             (_, Some(path), _) => hook::RecordSource::recover_verified(&binding, path),
-            (_, _, Some(key)) => hook::RecordSource::recover(&binding, &key),
+            (_, _, Some(_)) => hook::RecordSource::recover(&binding),
             _ => return Ok(RecordFile::NoSource),
         };
-        let Ok(source) = source else {
-            return Ok(RecordFile::Replaced);
-        };
-        let opened = match source.open() {
-            Ok(opened) => opened,
-            Err(_) => return Ok(RecordFile::Replaced),
-        };
+        let source = source?;
+        let opened = source.open()?;
         let mut state = lock(&lane.state)?;
         if state.fence != id.fence {
             return Ok(RecordFile::Pending);
@@ -1108,7 +1137,7 @@ impl Owners {
                             ..
                         }
                 ) {
-                    RecordFile::Replaced
+                    anyhow::bail!("bound terminal record temporarily unavailable")
                 } else {
                     RecordFile::Missing
                 },
@@ -1188,6 +1217,18 @@ impl Owners {
             if matches!(action, ViewerAction::Poll) {
                 return Ok(ViewerEvent::Idle);
             }
+            if matches!(
+                action,
+                ViewerAction::Client {
+                    message: ClientMessage::Ack { .. }
+                        | ClientMessage::Resize { .. }
+                        | ClientMessage::Acquire { .. }
+                        | ClientMessage::Renew { .. }
+                        | ClientMessage::Release { .. }
+                }
+            ) {
+                return Ok(ViewerEvent::Busy);
+            }
             return Ok(ViewerEvent::Closed);
         };
         if !self.current_channel(id.fence) || !state.accept(id) {
@@ -1237,17 +1278,20 @@ impl Owners {
                 return Ok(ViewerEvent::Closed);
             }
             writer.disconnect(&writer_id);
+            let occupied = writer.occupied(&writer_id, now);
             viewers.insert(
                 connection,
                 Viewer {
                     subscriber: output::Subscriber::new(after, now),
                     last_seen: now,
                     epoch: None,
+                    occupied,
                 },
             );
             return Ok(page(ServerMessage::WriterState {
                 generation,
                 epoch: None,
+                occupied,
             }));
         }
         let Some(viewer) = viewers.get_mut(&connection) else {
@@ -1263,31 +1307,37 @@ impl Owners {
                     }
                     ClientMessage::Acquire { .. } => {
                         let Ok(out) = output.try_lock() else {
-                            return Ok(ViewerEvent::Idle);
+                            return Ok(ViewerEvent::Busy);
                         };
                         viewer.epoch = writer.acquire(
-                            writer_id,
+                            writer_id.clone(),
                             viewer.subscriber.caught_up(out.sequence()),
                             now,
                         );
+                        viewer.occupied = writer.occupied(&writer_id, now);
                         page(ServerMessage::WriterState {
                             generation,
                             epoch: viewer.epoch,
+                            occupied: viewer.occupied,
                         })
                     }
                     ClientMessage::Renew { epoch, .. } => {
                         viewer.epoch = writer.renew(&writer_id, epoch, now).then_some(epoch);
+                        viewer.occupied = writer.occupied(&writer_id, now);
                         page(ServerMessage::WriterState {
                             generation,
                             epoch: viewer.epoch,
+                            occupied: viewer.occupied,
                         })
                     }
                     ClientMessage::Release { epoch, .. } => {
                         writer.release(&writer_id, epoch);
                         viewer.epoch = writer.epoch(&writer_id, now);
+                        viewer.occupied = writer.occupied(&writer_id, now);
                         page(ServerMessage::WriterState {
                             generation,
                             epoch: viewer.epoch,
+                            occupied: viewer.occupied,
                         })
                     }
                     ClientMessage::Input {
@@ -1325,9 +1375,15 @@ impl Owners {
             }
             ViewerAction::Poll => {
                 let epoch = writer.epoch(&writer_id, now);
-                if epoch != viewer.epoch {
+                let occupied = writer.occupied(&writer_id, now);
+                if epoch != viewer.epoch || occupied != viewer.occupied {
                     viewer.epoch = epoch;
-                    return Ok(page(ServerMessage::WriterState { generation, epoch }));
+                    viewer.occupied = occupied;
+                    return Ok(page(ServerMessage::WriterState {
+                        generation,
+                        epoch,
+                        occupied,
+                    }));
                 }
                 if let Some(check) = writer.prepare_for(&writer_id, now) {
                     return Ok(ViewerEvent::Check {
@@ -1426,6 +1482,16 @@ impl Owners {
         let job = state.job.as_ref().expect("attached terminal Job");
         let stdin = job.input().cloned();
         let allowed = allowed && stdin.is_some() && !job.input_stopping();
+        let output = Arc::clone(&state.output);
+        let mut resize_output = if allowed && state.writer.is_resize(check) {
+            let Ok(output) = output.try_lock() else {
+                state.writer.defer_resize(check);
+                return Ok(None);
+            };
+            Some(output)
+        } else {
+            None
+        };
         let Some(authorization) = state.writer.authorize(check, allowed, Instant::now()) else {
             return Ok(None);
         };
@@ -1434,10 +1500,7 @@ impl Owners {
             input::Authorization::Apply(input::Operation::Resize { cols, rows }) => {
                 let job = state.job.as_ref().expect("attached terminal Job");
                 let result = (|| {
-                    let mut output = state
-                        .output
-                        .try_lock()
-                        .map_err(|_| anyhow::anyhow!("terminal output is busy"))?;
+                    let output = resize_output.as_mut().expect("authorized resize output");
                     ensure!(
                         self.current_channel(id.fence) && check.current(Instant::now()),
                         "terminal input authorization expired"
@@ -1459,12 +1522,13 @@ impl Owners {
                     let job = state.job.as_ref().expect("attached terminal Job");
                     let stop = job.input_stop()?;
                     *lock(&lane.input_stop)? = Some((state.journal.binding().clone(), stop));
-                    let result =
+                    let result = self.write_at_fence(id.fence, || {
                         super::windows::write_input(&mut input, &bytes, check.deadline(), || {
                             self.current_channel(id.fence)
                                 && state.rights_current()
                                 && !job.input_stopping()
-                        });
+                        })
+                    });
                     *lock(&lane.input_stop)? = None;
                     Ok(result?)
                 })()
@@ -1657,6 +1721,55 @@ mod tests {
         assert!(owner.current_channel(11));
     }
     use std::sync::mpsc;
+
+    #[test]
+    fn terminal_owner_fence_waits_between_authorization_and_system_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = Owners::new(dir.path());
+        assert!(owner.open_channel(1));
+        let (checked, checking) = mpsc::channel();
+        let (resume, paused) = mpsc::channel();
+        let (replacing, attempted) = mpsc::channel();
+        let (replaced, finished) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let owner = &owner;
+            scope.spawn(move || {
+                let mut pipe = tempfile::tempfile().unwrap();
+                let bytes = owner
+                    .write_at_fence(1, || {
+                        super::super::windows::write_input(
+                            &mut pipe,
+                            b"x",
+                            Instant::now() + Duration::from_secs(3),
+                            || {
+                                let authorized = owner.current_channel(1);
+                                checked.send(()).unwrap();
+                                paused.recv_timeout(Duration::from_secs(2)).unwrap();
+                                authorized
+                            },
+                        )
+                    })
+                    .unwrap();
+                assert_eq!(bytes, 1);
+            });
+            checking.recv_timeout(Duration::from_secs(2)).unwrap();
+            scope.spawn(move || {
+                replacing.send(()).unwrap();
+                assert!(owner.open_channel(2));
+                replaced.send(()).unwrap();
+            });
+            attempted.recv_timeout(Duration::from_secs(2)).unwrap();
+            let early = finished.recv_timeout(Duration::from_millis(100));
+            resume.send(()).unwrap();
+            assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
+            finished.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert!(
+                owner
+                    .write_at_fence::<()>(1, || panic!("old permit reached the write"))
+                    .is_err()
+            );
+        });
+    }
 
     fn binding() -> Binding {
         Binding {
@@ -2165,7 +2278,8 @@ mod tests {
                 ),
                 page(ServerMessage::WriterState {
                     generation,
-                    epoch: None
+                    epoch: None,
+                    occupied: false,
                 })
             );
         }
@@ -2174,7 +2288,12 @@ mod tests {
             output.lock().unwrap().advance(b"x").unwrap();
             assert!(matches!(action(fast, ViewerAction::Poll),
                 ViewerEvent::Page { message: ServerMessage::Output { seq: seen, .. } } if seen == seq));
-            client(fast, ClientMessage::Ack { generation, seq });
+            let ack = ClientMessage::Ack { generation, seq };
+            {
+                let _busy = lane.state.lock().unwrap();
+                assert_eq!(client(fast, ack.clone()), ViewerEvent::Busy);
+            }
+            assert_eq!(client(fast, ack), ViewerEvent::Idle);
             if seq == 1 {
                 assert!(matches!(
                     action(slow, ViewerAction::Poll),
@@ -2198,10 +2317,19 @@ mod tests {
             panic!("caught-up viewer must be able to write");
         };
         assert_eq!(
+            action(slow, ViewerAction::Poll),
+            page(ServerMessage::WriterState {
+                generation,
+                epoch: None,
+                occupied: true,
+            })
+        );
+        assert_eq!(
             client(slow, ClientMessage::Acquire { generation }),
             page(ServerMessage::WriterState {
                 generation,
-                epoch: None
+                epoch: None,
+                occupied: true,
             })
         );
         assert_eq!(
@@ -2222,8 +2350,53 @@ mod tests {
             })
         );
         assert_eq!(action(fast, ViewerAction::Poll), ViewerEvent::Idle);
+        assert_eq!(
+            client(
+                fast,
+                ClientMessage::Resize {
+                    generation,
+                    epoch: first,
+                    seq: 2,
+                    cols: 100,
+                    rows: 30,
+                }
+            ),
+            ViewerEvent::Idle
+        );
+        let ViewerEvent::Check {
+            epoch,
+            seq,
+            challenge,
+        } = action(fast, ViewerAction::Poll)
+        else {
+            panic!("expected resize check");
+        };
+        {
+            let _busy = output.lock().unwrap();
+            assert_eq!(
+                action(
+                    fast,
+                    ViewerAction::Permit {
+                        epoch,
+                        seq,
+                        challenge
+                    }
+                ),
+                ViewerEvent::Idle
+            );
+        }
+        assert!(matches!(action(fast, ViewerAction::Poll),
+            ViewerEvent::Check { epoch, seq: 2, .. } if epoch == first));
         assert_eq!(action(fast, ViewerAction::Detach), ViewerEvent::Idle);
         client(slow, ClientMessage::Ack { generation, seq: 1 });
+        assert_eq!(
+            action(slow, ViewerAction::Poll),
+            page(ServerMessage::WriterState {
+                generation,
+                epoch: None,
+                occupied: false,
+            })
+        );
         assert!(matches!(
             action(slow, ViewerAction::Poll),
             ViewerEvent::Page {
@@ -2288,7 +2461,8 @@ mod tests {
             ),
             page(ServerMessage::WriterState {
                 generation,
-                epoch: None
+                epoch: None,
+                occupied: false,
             })
         );
         assert_eq!(

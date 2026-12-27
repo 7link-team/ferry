@@ -1,4 +1,12 @@
 {
+  "terminalAnotherWindow": ["Controlled from another window.", "另一窗口正在输入。", "另一視窗正在輸入。", "別のウィンドウから操作中です。", "다른 창에서 입력 중입니다.", "Dikawal dari tetingkap lain."],
+  "terminalWriterLost": ["You lost control of the terminal.", "终端控制权已丢失。", "終端機控制權已失去。", "ターミナルの操作権を失いました。", "터미널 제어권을 잃었습니다.", "Anda kehilangan kawalan terminal."],
+  "terminalScrollLost": ["The previous scroll position is no longer available.", "无法恢复之前的滚动位置。", "無法恢復先前的捲動位置。", "以前のスクロール位置を復元できません。", "이전 스크롤 위치를 복원할 수 없습니다.", "Kedudukan tatal sebelumnya tidak dapat dipulihkan."],
+  "terminalDefaultModel": ["Default model", "默认模型", "預設模型", "既定のモデル", "기본 모델", "Model lalai"],
+  "terminalHostOnline": ["Online", "在线", "在線", "オンライン", "온라인", "Dalam talian"],
+  "terminalHostUnknown": ["Connection unknown", "连接状态未知", "連線狀態未知", "接続状態は不明", "연결 상태 알 수 없음", "Status sambungan tidak diketahui"],
+  "terminalHostSuitable": ["Supports terminal conversations", "支持终端会话", "支援終端機對話", "ターミナル会話に対応", "터미널 대화 지원", "Menyokong perbualan terminal"],
+  "terminalChoiceInvalid": ["Enter a listed name or ID.", "请输入列表中的名称或 ID。", "請輸入清單中的名稱或 ID。", "一覧の名前または ID を入力してください。", "목록에 있는 이름이나 ID를 입력하세요.", "Masukkan nama atau ID dalam senarai."],
   "terminalView": ["Terminal", "终端", "終端機", "ターミナル", "터미널", "Terminal"],
   "terminalChat": ["Chat", "聊天", "聊天", "チャット", "채팅", "Sembang"],
   "terminalSwitch": ["Conversation view", "会话视图", "對話檢視", "会話の表示", "대화 보기", "Paparan perbualan"],

@@ -348,9 +348,9 @@ mod windows {
             })
         }
 
-        /// A recovered source is only accepted if the OS file identity still
-        /// matches the identity persisted after the original hook.
-        pub(crate) fn recover(binding: &Binding, expected_key: &str) -> Result<Self> {
+        /// Find a legacy source so the owner can compare its open handle
+        /// with the file identity already persisted in the journal.
+        pub(crate) fn recover(binding: &Binding) -> Result<Self> {
             let profile = std::env::var_os("USERPROFILE")
                 .map(PathBuf::from)
                 .context("terminal Windows user profile unavailable")?;
@@ -361,17 +361,12 @@ mod windows {
                 paths.len() == 1,
                 "terminal record cannot be recovered uniquely"
             );
-            let source = Self {
+            Ok(Self {
                 root,
                 path: paths.pop().expect("unique record path"),
                 native: binding.native_id.clone(),
                 cwd,
-            };
-            ensure!(
-                source.open()?.is_some_and(|(_, key)| key == expected_key),
-                "terminal record file identity changed"
-            );
-            Ok(source)
+            })
         }
 
         pub(crate) fn open(&self) -> Result<Option<(File, String)>> {
@@ -804,6 +799,13 @@ mod windows {
                 proof: stored, file_key: Some(key), ..
             } if stored == &proof && key == &file_key));
             cursor.file_key = Some(file_key);
+            let exclusive = OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(path)
+                .unwrap();
+            assert!(owner.record_tick(&id, &cursor, &mut reader).is_err());
+            drop(exclusive);
             let Some(FromRunner::RecordLine { after, blocks, .. }) =
                 owner.record_tick(&id, &cursor, &mut reader).unwrap()
             else {

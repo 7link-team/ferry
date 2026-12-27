@@ -209,6 +209,27 @@ impl Writer {
         }
     }
 
+    pub(crate) fn occupied(&mut self, identity: &WriterIdentity, now: Instant) -> bool {
+        self.expire(now);
+        self.lease
+            .as_ref()
+            .is_some_and(|lease| lease.identity != *identity)
+    }
+
+    pub(crate) fn defer_resize(&mut self, check: &Check) {
+        if self.check.as_ref() == Some(check) {
+            self.check = None;
+        }
+    }
+
+    pub(crate) fn is_resize(&self, check: &Check) -> bool {
+        self.check.as_ref() == Some(check)
+            && self
+                .pending
+                .front()
+                .is_some_and(|item| matches!(item.action, Action::Resize { .. }))
+    }
+
     pub(crate) fn enqueue(
         &mut self,
         identity: &WriterIdentity,

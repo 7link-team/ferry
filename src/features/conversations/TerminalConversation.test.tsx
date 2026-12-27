@@ -5,16 +5,26 @@ import * as api from "../../shared/api/api";
 import { conversationText as t } from "./resource-config";
 import { TerminalConversation } from "./TerminalConversation";
 
-const xterm = vi.hoisted(() => ({ data: undefined as ((text: string) => void) | undefined }));
+const xterm = vi.hoisted(() => ({
+  data: undefined as ((text: string) => void) | undefined,
+  user: undefined as (() => void) | undefined,
+  painting: undefined as (() => void) | undefined,
+  pause: false,
+}));
 vi.mock("../hosts/HostTerminal", () => ({
   terminalTheme: () => ({}),
   openTerminalSurface: () => ({
     fit: { proposeDimensions: () => ({ cols: 120, rows: 30 }) },
     terminal: {
       options: {}, cols: 120, rows: 30, resize() {}, clear() {}, reset() {}, dispose() {},
+      _core: { coreService: { onUserInput(callback: () => void) { xterm.user = callback; return { dispose() {} }; } } },
       attachCustomKeyEventHandler() {},
       onData(callback: (text: string) => void) { xterm.data = callback; return { dispose() {} }; },
-      write(_: Uint8Array, done: () => void) { xterm.data?.("\x1b[1;1R"); done(); },
+      write(_: Uint8Array, done: () => void) {
+        xterm.data?.("\x1b[1;1R");
+        if (xterm.pause) xterm.painting = done;
+        else done();
+      },
     },
   }),
 }));
@@ -98,13 +108,14 @@ it("remembers the view and keeps the writer, socket and transcript while switchi
   const socket = Socket.all[0]!;
   await act(async () => { socket.open(); socket.snapshot(1); socket.frame("writer_state", { epoch: 2 }); });
   await act(async () => button("terminalView").click());
-  expect(button("terminalRelease")).toBeTruthy();
   expect(localStorage.getItem("terminal-conversation-view")).toBe("terminal");
   await act(async () => button("terminalChat").click());
   expect(host.querySelector(".conversation-feed")).toBe(chat);
   expect(chat.scrollTop).toBe(42);
   expect(Socket.all).toHaveLength(1);
   expect(socket.sent.map(item => item.type)).toEqual(["subscribe", "ack"]);
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  expect(socket.sent.at(-1)).toMatchObject({ type: "renew", epoch: 2 });
   expect(api.api).not.toHaveBeenCalledWith(expect.stringContaining("/stops"), expect.anything());
 });
 
@@ -125,20 +136,70 @@ it.each([
   if (state === "ended" || state === "stopping") expect(button("terminalEnd")).toBeUndefined();
 });
 
-it("treats an unavailable writer as occupied and drops buffered input on disconnect", async () => {
+it("shows another writer before acquisition and drops buffered input on disconnect", async () => {
   await mount();
   const socket = Socket.all[0]!;
   await act(async () => { socket.open(); socket.snapshot(1); });
+  await act(async () => socket.frame("writer_state", { epoch: null, occupied: true }));
+  expect(status()).toContain(t("terminalAnotherWindow"));
+  expect(socket.sent.some(frame => frame.type === "acquire")).toBe(false);
   await act(async () => button("terminalTake").click());
-  await act(async () => socket.frame("writer_state", { epoch: null }));
-  expect(status()).toContain(t("terminalOccupied"));
-  await act(async () => { socket.frame("writer_state", { epoch: 2 }); xterm.data?.("a"); socket.close(); });
+  await act(async () => { socket.frame("writer_state", { epoch: 2 }); xterm.user?.(); xterm.data?.("a"); socket.close(); });
   expect(socket.sent.at(-1)).toMatchObject({ type: "input", epoch: 2, seq: 1, text: "a" });
   await act(async () => vi.advanceTimersByTimeAsync(250));
   const replacement = Socket.all[1]!;
   await act(async () => { replacement.open(); replacement.frame("state", { phase: "running" }); });
   expect(replacement.sent).toEqual([{ type: "subscribe", generation: 1, after: 1 }]);
   expect(status()).toContain(t("terminalInputUnknown"));
+});
+
+it("queues real keystrokes in order through a paint and drops parser replies", async () => {
+  await mount();
+  const socket = Socket.all[0]!;
+  await act(async () => { socket.open(); socket.snapshot(1); socket.frame("writer_state", { epoch: 2 }); });
+  xterm.pause = true;
+  try {
+    await act(async () => {
+      socket.frame("output", { seq: 2, bytes: [120] });
+      xterm.user?.(); xterm.data?.("a");
+      xterm.user?.(); xterm.data?.("\r");
+    });
+    expect(socket.sent.filter(frame => frame.type === "input")).toEqual([]);
+    await act(async () => xterm.painting?.());
+    expect(socket.sent.filter(frame => frame.type === "input").map(frame => frame.text)).toEqual(["a", "\r"]);
+  } finally {
+    xterm.pause = false;
+    xterm.painting = undefined;
+  }
+});
+
+it("waits for the initial snapshot before acquiring and sending the first typed key", async () => {
+  wide = true;
+  await mount();
+  const socket = Socket.all[0]!;
+  xterm.pause = true;
+  try {
+    await act(async () => {
+      socket.open(); socket.snapshot(1);
+      xterm.user?.(); xterm.data?.("a");
+    });
+    expect(socket.sent.map(frame => frame.type)).toEqual(["subscribe"]);
+    await act(async () => xterm.painting?.());
+    expect(socket.sent.map(frame => frame.type)).toEqual(["subscribe", "ack", "acquire"]);
+    await act(async () => socket.frame("writer_state", { epoch: 2, occupied: false }));
+    expect(socket.sent.at(-1)).toMatchObject({ type: "input", epoch: 2, seq: 1, text: "a" });
+  } finally {
+    xterm.pause = false;
+    xterm.painting = undefined;
+  }
+});
+
+it("shows the Runner disconnect in chat even while detail reads still work", async () => {
+  localStorage.setItem("terminal-conversation-view", "chat");
+  await mount();
+  const socket = Socket.all[0]!;
+  await act(async () => { socket.open(); socket.close(); });
+  expect(host.querySelector("header")?.textContent).toContain(t("terminalOffline"));
 });
 
 it("reconnects after a gap with a new snapshot and acknowledges it only after the last part", async () => {

@@ -447,8 +447,8 @@ export function ConversationsWorkspace({
   );
   const terminalNavigation = <Dialog.Root open={terminalSidebar} onOpenChange={setTerminalSidebar}>
       <Dialog.Trigger asChild>
-        <Button className="size-11 min-[1200px]:hidden" variant="ghost" size="icon"
-          aria-label={t("conversationList")}><MessageSquare /></Button>
+        <Button className="size-11 shrink-0" variant="ghost" size="icon"
+          aria-label={t("conversationList")}><ArrowLeft /></Button>
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-40 bg-black/40" />

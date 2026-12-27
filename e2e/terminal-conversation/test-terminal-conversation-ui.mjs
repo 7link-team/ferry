@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { evidence, launchBrowser, servePage } from '../lib/env.mjs';
+import { wait } from '../lib/conversation-stream.mjs';
 
 const locale = JSON.parse(await readFile(new URL('../../src/shared/i18n/locales/conversations.json', import.meta.url), 'utf8'));
 const label = key => locale[key][0];
@@ -13,7 +14,8 @@ const title = 'Terminal layout fixture';
 
 async function fixture(browser, origin, width, options, test) {
   const context = await browser.newContext({ viewport: { width, height: 820 }, locale: 'en-US', hasTouch: width < 1200 });
-  let detail = { id: '2', generation: 1, title, cwd: `C:/fixture/${'long-path'.repeat(50)}`, phase: 'running', record_state: 'reading', ...options.detail };
+  let detail = { id: '2', generation: 1, title, agent_id: '20', agent_name: 'Fixture Agent',
+    cwd: `C:/fixture/${'long-path'.repeat(50)}`, phase: 'running', record_state: 'reading', ...options.detail };
   const requests = [];
   const created = [];
   const stopped = [];
@@ -41,7 +43,8 @@ async function fixture(browser, origin, width, options, test) {
         if (options.offline) return route.fulfill({ status: 503, json: { error: 'Offline' } });
         json = detail;
       } else if (path === `${resource}/2/messages`) json = envelope(detail.record_state === 'waiting' ? [] :
-        Array.from({ length: 65 }, (_, index) => ({ role: index % 2 ? 'assistant' : 'user', body: `Record line ${index + 1}`, line_offset: index, block_no: 0 })));
+        Array.from({ length: 65 }, (_, index) => ({ role: index % 2 ? 'assistant' : 'user',
+          body: `Record line ${index + 1}`, line_offset: index, block_no: 0, created_at: Date.UTC(2026, 11, 27, 9, index) })));
       else if (path === `${resource}/2/stops` && method === 'POST') {
         stopped.push(route.request().postDataJSON());
         detail = { ...detail, phase: 'ended', record_state: 'complete' };
@@ -62,11 +65,11 @@ async function fixture(browser, origin, width, options, test) {
         const frame = JSON.parse(text.toString());
         requests.push(frame);
         if (frame.type === 'subscribe' && detail.phase === 'running') {
-          send('writer_state', { epoch: null });
+          send('writer_state', { epoch: null, occupied: !!occupied });
           send('snapshot', { seq: 1, part: 0, parts: 2, bytes: [120, 0, 30, 0] });
           send('snapshot', { seq: 1, part: 1, parts: 2, bytes: [...Buffer.from('Terminal fixture')] });
         }
-        if (frame.type === 'acquire') { writer = occupied ? null : 1; send('writer_state', { epoch: writer }); }
+        if (frame.type === 'acquire') { writer = occupied ? null : 1; send('writer_state', { epoch: writer, occupied: !!occupied }); }
         if (frame.type === 'release') { writer = null; send('writer_state', { epoch: writer }); }
         if (frame.type === 'input' || frame.type === 'resize') send('input_result', { epoch: writer, seq: frame.seq, status: 'applied' });
       });
@@ -102,35 +105,46 @@ try {
       await view.locator('.conversation-feed').evaluate(node => { node.scrollTop = 450; });
       const place = await view.locator('.conversation-feed').evaluate(node => node.scrollTop);
       assert(place > 0);
-      await view.locator('summary').click();
+      const more = button(view, 'conversationActions');
+      const menuItem = key => page.getByRole('menuitem', { name: new RegExp('^' + label(key)) });
+      await more.click();
+      await page.getByText(label('terminalDirectory'), { exact: true }).waitFor();
       await noOverflow(page);
-      await view.locator('summary').click();
+      await page.keyboard.press('Escape');
       await page.screenshot({ path: join(shots, `chat-${width}.png`) });
       await terminal.click();
+      await view.getByText(label('terminalAnotherWindow'), { exact: true }).waitFor();
+      assert.equal(requests.filter(frame => frame.type === 'acquire').length, 0);
+      if (width < 768) assert((await view.getByRole('region', { name: new RegExp('^' + label('terminalScroll')) }).boundingBox()).y <= 110);
       const take = button(view, 'terminalTake');
       await take.click();
-      await view.getByText(label('terminalOccupied'), { exact: true }).waitFor();
+      await view.getByText(label('terminalAnotherWindow'), { exact: true }).waitFor();
       releaseOccupant();
       await take.click();
-      const release = button(view, 'terminalRelease');
-      await release.waitFor();
+      await more.click();
+      await menuItem('terminalRelease').waitFor();
+      await page.keyboard.press('Escape');
       await chat.click();
       assert.equal(await view.locator('.conversation-feed').evaluate(node => node.scrollTop), place);
       await terminal.click();
       assert.equal(socketCount(), 1);
       assert.equal(requests.filter(frame => frame.type === 'acquire').length, 2);
-      for (const target of [chat, terminal, release, button(view, 'terminalEnd')]) {
+      for (const target of [chat, terminal, more]) {
         const bounds = await target.boundingBox();
         assert(bounds && bounds.width >= 44 && bounds.height >= 44, 'touch target is below 44 px');
       }
-      const focus = button(view, 'terminalFocus');
-      await focus.click();
+      if (width < 768) assert((await view.getByRole('region', { name: new RegExp('^' + label('terminalScroll')) }).boundingBox()).y <= 110);
+      await more.click();
+      await menuItem('terminalFocus').click();
+      await page.waitForFunction(() => document.activeElement?.classList.contains('xterm-helper-textarea'));
       await page.keyboard.press('Shift+Escape');
-      assert(await focus.evaluate(node => node === document.activeElement && node.matches(':focus-visible')));
+      assert(await more.evaluate(node => node === document.activeElement && node.matches(':focus-visible')));
       await noOverflow(page);
       await page.screenshot({ path: join(shots, `terminal-${width}.png`) });
-      await release.click();
-      await button(view, 'terminalEnd').click();
+      await more.click();
+      await menuItem('terminalRelease').click();
+      await more.click();
+      await menuItem('terminalEnd').click();
       const confirmation = page.getByRole('alertdialog');
       await confirmation.getByText(label('terminalEndConfirm')).waitFor();
       await button(confirmation, 'terminalEnd').click();
@@ -152,21 +166,23 @@ try {
       await page.screenshot({ path: join(shots, `${key}-320.png`) });
     });
   }
-  await fixture(browser, site.origin, 390, {}, async ({ page, created }) => {
+  await fixture(browser, site.origin, 390, {}, async ({ page, created, requests }) => {
     await page.goto(`${site.origin}/en-US${list}`);
-    await page.getByText(title, { exact: true }).waitFor();
+    await page.locator('[data-mobile-conversation-list]').getByRole('link', { name: new RegExp(title) }).waitFor();
+    await page.screenshot({ path: join(shots, 'list-390.png') });
     await button(page, 'newConversation').click();
     const dialog = page.getByRole('dialog');
     await button(dialog, 'terminalView').click();
     const choose = async (field, name) => {
-      await dialog.getByRole('combobox', { name: label(field) }).click();
-      await page.getByRole('option', { name, exact: true }).click();
+      await dialog.getByRole('combobox', { name: label(field) }).fill(name);
     };
     await choose('terminalAgent', 'Fixture Agent');
     await choose('terminalHost', 'Fixture host');
     await dialog.getByLabel(label('terminalDirectory')).fill('C:/first');
-    await choose('terminalAgent', 'Other Agent');
+    await choose('terminalAgent', '21');
     assert.equal(await dialog.getByLabel(label('terminalDirectory')).inputValue(), '');
+    assert.equal(await dialog.getByLabel(label('terminalDirectory')).isDisabled(), true);
+    await dialog.getByRole('combobox', { name: label('terminalHost') }).fill('not a host');
     assert.equal(await dialog.getByLabel(label('terminalDirectory')).isDisabled(), true);
     await choose('terminalHost', 'Fixture host');
     await dialog.getByLabel(label('terminalDirectory')).fill('C:/next');
@@ -176,6 +192,12 @@ try {
     assert.equal(created.length, 1);
     assert.deepEqual({ ...created[0], request_id: undefined }, { request_id: undefined,
       host_id: '40', agent_id: '21', revision_id: '11', cwd: 'C:/next', title });
+    const view = room(page);
+    await button(view, 'terminalView').click();
+    await wait('fresh terminal snapshot ACK', () => requests.some(frame => frame.type === 'ack'));
+    await view.locator('.xterm').click();
+    await page.keyboard.type('k');
+    await wait('first key after touch acquisition', () => requests.some(frame => frame.type === 'input' && frame.text === 'k'));
   });
   await fixture(browser, site.origin, 390, { disabled: true }, async ({ page, socketCount }) => {
     await page.goto(`${site.origin}/en-US${direct}`);

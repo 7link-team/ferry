@@ -152,16 +152,17 @@ async fn capability(
             && let Ok(agent) = crate::conversations::available(&s.db, &caller.scope, agent).await
             && let Ok((host, _)) = store::claude_target(&s.db, workspace, &agent).await
             && target.host_id.is_none_or(|id| i64::from(id) == host)
-            && crate::cluster::target_advertises_terminal(&s, workspace, host.into())
-                .await
-                .unwrap_or(false)
             && let Some(host) = hosts::Entity::find_by_id(host)
                 .filter(hosts::Column::WorkspaceId.eq(workspace))
                 .one(&s.db)
                 .await?
         {
+            let available =
+                crate::cluster::target_advertises_terminal(&s, workspace, host.id.into())
+                    .await
+                    .unwrap_or(false);
             return Ok(Json(
-                json!({"terminal_v1": true, "host": {"id": Id::from(host.id), "name": host.name}}),
+                json!({"terminal_v1": available, "host": {"id": Id::from(host.id), "name": host.name, "state": host.state}}),
             ));
         }
         return Ok(Json(json!({"terminal_v1": false})));
@@ -206,7 +207,14 @@ async fn detail(
     let started = tokio::time::Instant::now();
     let row = caller.owned(&s.db, id).await?;
     caller.read()?;
-    let response = Json(view(&row)).into_response();
+    use crate::entities::ai_agents;
+    let agent = ai_agents::Entity::find_by_id(row.agent_id)
+        .filter(ai_agents::Column::WorkspaceId.eq(row.workspace_id))
+        .one(&s.db)
+        .await?;
+    let mut value = view(&row);
+    value["agent_name"] = json!(agent.map(|agent| agent.name));
+    let response = Json(value).into_response();
     super::stream::finish_read(&s, &caller, id, started, response).await
 }
 
@@ -247,6 +255,7 @@ async fn messages(
                 "block_no": item.block_no,
                 "role": item.role,
                 "body": item.body,
+                "created_at": item.created_at,
             })
         })
         .collect();

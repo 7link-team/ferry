@@ -10,7 +10,10 @@ pub(crate) mod owner;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) mod windows;
 
-pub(crate) const TERMINAL_V1: bool = false;
+#[cfg(all(feature = "terminal-conversation-test", not(debug_assertions)))]
+compile_error!("terminal-conversation-test is forbidden in release builds");
+
+pub(crate) const TERMINAL_V1: bool = cfg!(feature = "terminal-conversation-test");
 
 pub(crate) fn enabled() -> bool {
     TERMINAL_V1 && cfg!(all(windows, target_arch = "x86_64"))

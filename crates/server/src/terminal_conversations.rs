@@ -7,7 +7,10 @@ pub(crate) mod store;
 pub(crate) mod stream;
 
 // Keep closed until the negotiated Runner relay and the record-root cutover land.
-pub(crate) const TERMINAL_V1: bool = false;
+#[cfg(all(feature = "terminal-conversation-test", not(debug_assertions)))]
+compile_error!("terminal-conversation-test is forbidden in release builds");
+
+pub(crate) const TERMINAL_V1: bool = cfg!(feature = "terminal-conversation-test");
 
 pub(crate) async fn require_membership(
     db: &impl ConnectionTrait,

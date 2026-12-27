@@ -452,7 +452,7 @@ impl View<'_> {
                     continue;
                 }
             };
-            let started = Instant::now();
+            let mut started = Instant::now();
             let polling = matches!(action, ViewerAction::Poll);
             let input = match &action {
                 ViewerAction::Client {
@@ -466,13 +466,28 @@ impl View<'_> {
             if row.phase != "running" && !writes && self.fence.is_none() {
                 continue;
             }
-            row = timeout_at(started + CHECK_LIFE, self.check(writes))
-                .await
-                .map_err(|_| unavailable())??;
-            let answer = timeout_at(started + CHECK_LIFE, self.exchange(&row, action))
-                .await
-                .map_err(|_| unavailable())
-                .and_then(|answer| answer);
+            let answer = loop {
+                row = timeout_at(started + CHECK_LIFE, self.check(writes))
+                    .await
+                    .map_err(|_| unavailable())??;
+                let answer = timeout_at(started + CHECK_LIFE, self.exchange(&row, action.clone()))
+                    .await
+                    .map_err(|_| unavailable())
+                    .and_then(|answer| answer);
+                if !matches!(
+                    &answer,
+                    Ok(Reply {
+                        event: ViewerEvent::Busy,
+                        ..
+                    })
+                ) {
+                    break answer;
+                }
+                // Busy means the Runner did not consume the sequence or ACK.
+                // Keep exactly this submission ahead of all subsequent frames.
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                started = Instant::now();
+            };
             let Reply { fence, mut event } = match answer {
                 Ok(answer) => answer,
                 Err(error) => {
@@ -526,7 +541,7 @@ impl View<'_> {
                     }
                     Instant::now()
                 }
-                ViewerEvent::Closed | ViewerEvent::Check { .. } => {
+                ViewerEvent::Closed | ViewerEvent::Busy | ViewerEvent::Check { .. } => {
                     if let Some((epoch, seq)) = input {
                         self.pending.insert((epoch, seq));
                     }

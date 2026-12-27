@@ -908,6 +908,11 @@ async fn list_route(
     }
     let mut caller = None;
     let started = tokio::time::Instant::now();
+    #[cfg(test)]
+    let pause = request
+        .extensions()
+        .get::<terminal_conversations::list::PauseResponse>()
+        .cloned();
     let enabled = terminal_conversations::TERMINAL_V1;
     #[cfg(test)]
     let enabled = enabled
@@ -922,26 +927,45 @@ async fn list_route(
             .ok()
             .filter(|caller| caller.read().is_ok());
     }
-    let response = list_rows(&s, &scope, &raw, caller.as_ref())
-        .await?
-        .into_response();
-    if let Some(caller) = caller {
-        let deadline = started + terminal_conversations::stream::CHECK_LIFE;
-        tokio::time::timeout_at(
-            deadline,
-            caller.recheck_list(&s, scope.workspace_id, scope.user.id),
-        )
-        .await
-        .map_err(|_| crate::cluster::unavailable())??;
-        if tokio::time::Instant::now() >= deadline {
-            return Err(crate::cluster::unavailable());
+    let Some(caller) = caller else {
+        return Ok(list_rows(&s.db, &scope, &raw, None).await?.into_response());
+    };
+    let deadline = started + terminal_conversations::stream::CHECK_LIFE;
+    let response = tokio::time::timeout_at(deadline, async {
+        let tx = history_snapshot(&s.db).await?;
+        let Json(initial) = list_rows(&tx, &scope, &raw, Some(&caller)).await?;
+        tx.commit().await?;
+        let encoded = Json(initial.clone()).into_response();
+        #[cfg(test)]
+        if let Some(pause) = pause {
+            pause.encoded.notify_one();
+            pause.resume.notified().await;
         }
+        // The second authorisation snapshot detects changes both on and off
+        // the requested page. In particular, an off-page removal changes total.
+        let tx = history_snapshot(&s.db).await?;
+        let Json(current) = list_rows(&tx, &scope, &raw, Some(&caller)).await?;
+        tx.commit().await?;
+        let response = if current == initial {
+            encoded
+        } else {
+            Json(current).into_response()
+        };
+        caller
+            .recheck_list(&s, scope.workspace_id, scope.user.id)
+            .await?;
+        Ok::<_, crate::error::ApiError>(response)
+    })
+    .await
+    .map_err(|_| crate::cluster::unavailable())??;
+    if tokio::time::Instant::now() >= deadline {
+        return Err(crate::cluster::unavailable());
     }
     Ok(response)
 }
 
 async fn list_rows(
-    s: &AppState,
+    db: &impl ConnectionTrait,
     scope: &Scope,
     raw: &HashMap<String, String>,
     caller: Option<&crate::terminal_conversations::api::Caller>,
@@ -962,8 +986,7 @@ async fn list_rows(
             .clone()
             .filter(conversations::Column::WorkspaceId.eq(scope.workspace_id));
         let (entries, total) =
-            terminal_conversations::list::page(&s.db, caller, ordinary.clone(), &spec, &query)
-                .await?;
+            terminal_conversations::list::page(db, caller, ordinary.clone(), &spec, &query).await?;
         let rows = ordinary
             .filter(
                 conversations::Column::Id.is_in(
@@ -973,13 +996,13 @@ async fn list_rows(
                         .map(|entry| entry.id),
                 ),
             )
-            .all(&s.db)
+            .all(db)
             .await?;
         combined = Some(entries);
         (rows, total)
     } else {
         crate::resources::resource::list::<conversations::Entity, conversations::Model>(
-            &s.db,
+            db,
             &spec,
             ordinary,
             &scope.workspace_id,
@@ -996,11 +1019,11 @@ async fn list_rows(
         )
         .distinct()
         .into_tuple::<i64>()
-        .all(&s.db)
+        .all(db)
         .await?;
-    let counts = interactions::counts(&s.db, &scope, &rows).await?;
-    let pending = pending_counts(&s.db, &scope, &rows).await?;
-    let last = last_messages(&s.db, &rows).await?;
+    let counts = interactions::counts(db, scope, &rows).await?;
+    let pending = pending_counts(db, scope, &rows).await?;
+    let last = last_messages(db, &rows).await?;
     use crate::entities::ai_chat_worktrees as trees;
     let protected = trees::Entity::find()
         .select_only()
@@ -1009,7 +1032,7 @@ async fn list_rows(
         .filter(trees::Column::ConversationId.is_in(rows.iter().map(|r| r.id)))
         .distinct()
         .into_tuple::<i64>()
-        .all(&s.db)
+        .all(db)
         .await?;
     let mut items = rows
         .iter()
@@ -1055,7 +1078,7 @@ async fn list(
     scope: Scope,
     Query(raw): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>> {
-    list_rows(&s, &scope, &raw, None).await
+    list_rows(&s.db, &scope, &raw, None).await
 }
 /// Each conversation's latest message for list previews, like messaging apps:
 /// one line of text, who sent it and when. Platform notices are skipped.

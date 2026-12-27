@@ -16,6 +16,13 @@ use serde_json::{Value, json};
 #[derive(Clone)]
 pub(crate) struct EnableTest;
 
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(crate) struct PauseResponse {
+    pub(crate) encoded: std::sync::Arc<tokio::sync::Notify>,
+    pub(crate) resume: std::sync::Arc<tokio::sync::Notify>,
+}
+
 #[derive(FromQueryResult)]
 pub(crate) struct Entry {
     pub id: i64,
@@ -127,7 +134,7 @@ mod tests {
         let mut ordinary = crate::conversations::routes().with_state(s.clone());
         let mut enabled = crate::conversations::routes()
             .layer(Extension(EnableTest))
-            .with_state(s);
+            .with_state(s.clone());
         let query = "/1/conversations?terminal_v=1&sort=-updated_at&state=active&agent_id=1&q=terminal&page_size=1";
         let first = list(&mut enabled, 1, query).await;
         assert_eq!(first["items"][0]["kind"], "terminal");
@@ -160,6 +167,49 @@ mod tests {
             legacy,
             list(&mut ordinary, 1, "/1/conversations?terminal_v=1").await
         );
+
+        use crate::entities::ai_chat_members as members;
+        let mut shared = chat::Entity::find_by_id(899)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        shared.id = 904;
+        shared.owner_id = 2;
+        shared.title = "Terminal shared".into();
+        chat::Entity::insert(shared.into_active_model())
+            .exec(&s.db)
+            .await
+            .unwrap();
+        members::Entity::insert(
+            members::Model {
+                id: 904,
+                workspace_id: 1,
+                conversation_id: 904,
+                user_id: 1,
+            }
+            .into_active_model(),
+        )
+        .exec(&s.db)
+        .await
+        .unwrap();
+        let pause = PauseResponse::default();
+        let mut paused = crate::conversations::routes()
+            .layer(Extension(EnableTest))
+            .layer(Extension(pause.clone()))
+            .with_state(s.clone());
+        let pending = tokio::spawn(async move { list(&mut paused, 1, query).await });
+        tokio::time::timeout(std::time::Duration::from_secs(2), pause.encoded.notified())
+            .await
+            .unwrap();
+        members::Entity::delete_by_id(904)
+            .exec(&s.db)
+            .await
+            .unwrap();
+        pause.resume.notify_one();
+        let page = pending.await.unwrap();
+        assert_eq!(page["total"], 2);
+        assert_eq!(page["items"][0]["id"], "900");
     }
 }
 

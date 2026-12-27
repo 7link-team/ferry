@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
 import { currentLocale } from "../../shared/i18n/locale";
 import { Button } from "../../shared/ui/button";
 import { useTheme } from "../../shared/theme/theme";
@@ -12,18 +12,21 @@ type Frame = { generation: number } & (
   | { type: "output"; seq: number; bytes: number[] }
   | { type: "resize"; seq: number; cols: number; rows: number }
   | { type: "gap"; seq: number }
-  | { type: "writer_state"; epoch: number | null }
+  | { type: "writer_state"; epoch: number | null; occupied?: boolean }
   | { type: "input_result"; epoch: number; seq: number; status: "applied" | "rejected" | "unknown" }
   | { type: "state"; phase: TerminalPhase }
   | { type: "history_changed" | "revoked" }
 );
 
-export function TerminalView({ endpoint, generation, phase, active, writable, onState, onHistory, onRevoked }: {
+export type TerminalActions = { focus: () => void; take: () => void; release: () => void };
+
+export function TerminalView({ endpoint, generation, phase, active, writable, menu, actionsRef, onWriter, onOffline, onState, onHistory, onRevoked }: {
   endpoint: string; generation: number; phase: TerminalPhase; active: boolean; writable: boolean;
   onState: (phase: TerminalPhase) => void; onHistory: () => void; onRevoked: () => void;
+  menu: RefObject<HTMLButtonElement | null>; actionsRef: RefObject<TerminalActions | null>;
+  onWriter: (owned: boolean, available: boolean) => void; onOffline: (offline: boolean) => void;
 }) {
   const mount = useRef<HTMLDivElement>(null);
-  const escape = useRef<HTMLButtonElement>(null);
   const surface = useRef<ReturnType<typeof openTerminalSurface>>(null);
   const actions = useRef<{ take: () => void; release: () => void; resize: () => void }>(null);
   const [online, setOnline] = useState(false);
@@ -32,15 +35,22 @@ export function TerminalView({ endpoint, generation, phase, active, writable, on
   const [writer, setWriter] = useState<number | null>(null);
   const [notice, setNotice] = useState("");
   const [populated, setPopulated] = useState(false);
+  const [occupied, setOccupied] = useState(false);
+  const [scrollLost, setScrollLost] = useState(false);
   const { palette } = useTerminalPalette();
   const theme = useTheme();
   const readTheme = useEffectEvent((element: HTMLElement) => terminalTheme(element, palette));
   const canType = useEffectEvent(() => active && writable);
+  const isRunning = useEffectEvent(() => phase === "running");
+  const connectionChanged = useEffectEvent(onOffline);
   const callbacks = useEffectEvent((frame: Frame) => {
     if (frame.type === "state") onState(frame.phase);
     else if (frame.type === "history_changed") onHistory();
     else if (frame.type === "revoked") onRevoked();
   });
+  useEffect(() => {
+    onWriter(writer !== null, writable && online && ready && phase === "running");
+  }, [writer, writable, online, ready, phase, onWriter]);
 
   useEffect(() => {
     const element = mount.current;
@@ -51,7 +61,7 @@ export function TerminalView({ endpoint, generation, phase, active, writable, on
     terminal.resize(120, 30);
     terminal.attachCustomKeyEventHandler(event => {
       if (event.key === "Escape" && event.shiftKey) {
-        if (event.type === "keydown") escape.current?.focus();
+        if (event.type === "keydown") menu.current?.focus();
         return false;
       }
       return true;
@@ -64,6 +74,13 @@ export function TerminalView({ endpoint, generation, phase, active, writable, on
     let rendered: number | undefined;
     let application = 0;
     let applying = false;
+    let resizeWhenPainted = false;
+    let acquiring = false;
+    let releasing = false;
+    let takeAfterPaint = false;
+    let occupiedElsewhere = false;
+    let scrollAnchor: { type: string; lines: string[] } | undefined;
+    const keys: string[] = [];
     let epoch: number | null = null;
     let sequence = 0;
     let observedPhase: TerminalPhase | undefined;
@@ -76,7 +93,12 @@ export function TerminalView({ endpoint, generation, phase, active, writable, on
     };
     const lost = () => {
       if (pending.size) setNotice("terminalInputUnknown");
+      else if (keys.length) setNotice("terminalInputRejected");
+      else if (epoch !== null) setNotice("terminalWriterLost");
       pending.clear();
+      keys.length = 0;
+      acquiring = false;
+      takeAfterPaint = false;
       epoch = null;
       setWriter(null);
     };
@@ -93,27 +115,70 @@ export function TerminalView({ endpoint, generation, phase, active, writable, on
       }
     };
     const resize = () => {
-      if (!canType() || epoch === null || applying) return;
+      if (!canType() || epoch === null) return;
+      if (applying) {
+        resizeWhenPainted = true;
+        return;
+      }
       const size = fit.proposeDimensions();
       if (!size) return;
       const cols = Math.min(300, Math.max(20, size.cols));
       const rows = Math.min(120, Math.max(5, size.rows));
       if (cols !== terminal.cols || rows !== terminal.rows) submit("resize", { cols, rows });
     };
+    const take = () => {
+      if (rendered !== undefined && !acquiring && !releasing && epoch === null && canType() && isRunning() && send("acquire")) {
+        acquiring = true;
+      }
+    };
     actions.current = {
-      take: () => { if (send("acquire")) setNotice("terminalWriterPending"); },
-      release: () => { if (epoch !== null && send("release", { epoch })) lost(); },
+      take,
+      release: () => {
+        if (epoch !== null && send("release", { epoch })) {
+          releasing = true;
+          lost();
+          setNotice("");
+        }
+      },
       resize,
     };
+    actionsRef.current = { ...actions.current, focus: () => terminal.focus() };
+    const flushKeys = () => {
+      if (applying || epoch === null) return;
+      for (const text of keys.splice(0)) submit("input", { text });
+    };
+    const activate = () => {
+      if (occupiedElsewhere || !canType() || !isRunning()) return;
+      if (rendered === undefined) takeAfterPaint = true;
+      else take();
+    };
+    element.addEventListener("pointerdown", activate);
+    // xterm marks keyboard, paste and IME input before its synchronous data
+    // event. Parser responses use the same data event without this marker.
+    const core = (terminal as unknown as { _core?: { coreService: {
+      onUserInput: (notify: () => void) => { dispose: () => void };
+    } } })._core?.coreService;
+    let fromUser = false;
+    const userInput = core?.onUserInput(() => { fromUser = true; });
     const input = terminal.onData(text => {
-      // xterm also emits onData for some parser replies. Only the live Runner
-      // can answer terminal queries.
-      if (applying) return;
+      const realInput = fromUser;
+      fromUser = false;
+      if (!realInput || !canType() || !isRunning() || occupiedElsewhere) return;
       if (new TextEncoder().encode(text).length > 4096) {
         setNotice("terminalInputRejected");
         return;
       }
-      submit("input", { text });
+      if (keys.length + pending.size >= 32) {
+        setNotice("terminalInputRejected");
+        return;
+      }
+      if (epoch === null && !acquiring) take();
+      if (epoch === null && !acquiring && !(applying && rendered === undefined && !releasing)) {
+        setNotice("terminalInputRejected");
+        return;
+      }
+      keys.push(text);
+      flushKeys();
     });
     const observer = new ResizeObserver(resize);
     observer.observe(element);
@@ -127,14 +192,34 @@ export function TerminalView({ endpoint, generation, phase, active, writable, on
       setPopulated(true);
       if (!send("ack", { seq })) socket?.close();
     };
-    const paint = (current: WebSocket, seq: number, bytes: Uint8Array) => {
+    const paint = (current: WebSocket, seq: number, bytes: Uint8Array, fresh = false) => {
       applying = true;
       const operation = ++application;
       terminal.write(bytes, () => {
         if (disposed || operation !== application) return;
         applying = false;
+        if (fresh && scrollAnchor) {
+          const buffer = terminal.buffer.active;
+          const { type, lines } = scrollAnchor;
+          const matches: number[] = [];
+          if (buffer.type === type) for (let line = 0; line <= buffer.baseY; line++) {
+            if (lines.every((text, index) => buffer.getLine(line + index)?.translateToString(true) === text)) matches.push(line);
+          }
+          if (matches.length === 1) terminal.scrollToLine(matches[0]!);
+          setScrollLost(matches.length !== 1);
+          scrollAnchor = undefined;
+        }
         rendered = seq;
-        if (current === socket && current.readyState === WebSocket.OPEN) ack(seq);
+        if (current === socket && current.readyState === WebSocket.OPEN) {
+          ack(seq);
+          if (!occupiedElsewhere && (takeAfterPaint || keys.length)) take();
+          takeAfterPaint = false;
+          flushKeys();
+          if (resizeWhenPainted) {
+            resizeWhenPainted = false;
+            resize();
+          }
+        }
       });
     };
     const connect = () => {
@@ -147,7 +232,6 @@ export function TerminalView({ endpoint, generation, phase, active, writable, on
       current.onopen = () => {
         if (current !== socket || disposed) return;
         setOnline(true);
-        setDisconnected(false);
         send("subscribe", { after: rendered ?? null });
       };
       current.onmessage = event => {
@@ -176,15 +260,21 @@ export function TerminalView({ endpoint, generation, phase, active, writable, on
               current.close();
               break;
             case "writer_state":
+              setDisconnected(false);
+              connectionChanged(false);
+              if (releasing && frame.epoch !== null) break;
+              releasing = false;
+              acquiring = false;
+              occupiedElsewhere = frame.occupied === true;
+              setOccupied(occupiedElsewhere);
               if (epoch !== frame.epoch) {
-                lost();
+                if (epoch !== null) lost();
                 epoch = frame.epoch;
                 sequence = 0;
                 setWriter(epoch);
-                if (epoch !== null) { setNotice(""); resize(); }
+                if (epoch !== null) { setNotice(""); flushKeys(); resize(); }
               }
-              if (frame.epoch === null) setNotice(previous =>
-                previous === "terminalWriterPending" ? "terminalOccupied" : previous);
+              if (frame.epoch === null) keys.length = 0;
               break;
             case "input_result":
               if (frame.epoch === epoch) {
@@ -216,10 +306,16 @@ export function TerminalView({ endpoint, generation, phase, active, writable, on
                 snapshot = undefined;
                 if (bytes.length < 5) { current.close(); break; }
                 const size = new DataView(bytes.buffer);
+                const buffer = terminal.buffer?.active;
+                if (buffer && buffer.viewportY < buffer.baseY) {
+                  const lines = Array.from({ length: 3 }, (_, index) =>
+                    buffer.getLine(buffer.viewportY + index)?.translateToString(true) ?? "");
+                  scrollAnchor = { type: buffer.type, lines };
+                }
                 terminal.resize(size.getUint16(0, true), size.getUint16(2, true));
                 terminal.reset();
                 terminal.clear();
-                paint(current, frame.seq, bytes.subarray(4));
+                paint(current, frame.seq, bytes.subarray(4), true);
               }
               break;
             }
@@ -248,6 +344,10 @@ export function TerminalView({ endpoint, generation, phase, active, writable, on
         lost();
         setOnline(false);
         setDisconnected(true);
+        releasing = false;
+        connectionChanged(true);
+        occupiedElsewhere = false;
+        setOccupied(false);
         setReady(false);
         snapshot = undefined;
         if (!revoked) {
@@ -263,12 +363,15 @@ export function TerminalView({ endpoint, generation, phase, active, writable, on
       clearInterval(renewal);
       socket?.close();
       observer.disconnect();
+      element.removeEventListener("pointerdown", activate);
+      userInput?.dispose();
       input.dispose();
       terminal.dispose();
       surface.current = null;
       actions.current = null;
+      actionsRef.current = null;
     };
-  }, [endpoint, generation]);
+  }, [endpoint, generation, actionsRef, menu]);
 
   useEffect(() => {
     if (mount.current && surface.current) surface.current.terminal.options.theme = terminalTheme(mount.current, palette);
@@ -277,20 +380,17 @@ export function TerminalView({ endpoint, generation, phase, active, writable, on
 
   return <section hidden={!active} className="min-h-0 min-w-0 flex-1 overflow-hidden" aria-label={t("terminalView")}>
     <div className="flex h-full min-w-0 flex-col gap-2 p-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <Button ref={escape} type="button" variant="outline" className="min-h-11"
-          onClick={() => surface.current?.terminal.focus()}>{t("terminalFocus")}</Button>
-        {writable && writer === null && <Button type="button" className="min-h-11"
-          disabled={!online || !ready || phase !== "running"} onClick={() => actions.current?.take()}>{t("terminalTake")}</Button>}
-        {writable && writer !== null && <Button type="button" variant="outline" className="min-h-11"
-          onClick={() => actions.current?.release()}>{t("terminalRelease")}</Button>}
-        <span role="status">{t(disconnected && phase === "running" ? "terminalOffline" :
-          writer !== null ? "terminalWriter" : notice || "terminalReadOnly")}</span>
-        {notice && (writer !== null || disconnected && phase === "running") && <span role="status">{t(notice)}</span>}
-      </div>
-      <p className="text-sm text-muted-foreground">{t("terminalKeyboardHelp")}</p>
+      {(occupied || notice || scrollLost || disconnected && phase === "running") && <div className="order-last flex flex-wrap items-center gap-2 text-sm">
+        {disconnected && phase === "running" && <span role="status">{t("terminalOffline")}</span>}
+        {occupied && <span role="status">{t("terminalAnotherWindow")}</span>}
+        {notice && <span role="status">{t(notice)}</span>}
+        {scrollLost && <span role="status">{t("terminalScrollLost")}</span>}
+        {writable && writer === null && (occupied || notice === "terminalWriterLost") &&
+          <Button type="button" variant="outline" className="min-h-11"
+            disabled={!online || !ready || phase !== "running"} onClick={() => actions.current?.take()}>{t("terminalTake")}</Button>}
+      </div>}
       <div className="min-h-0 min-w-0 flex-1 overflow-auto rounded-lg border bg-card p-2"
-        role="region" aria-label={t("terminalScroll")} tabIndex={0}>
+        role="region" aria-label={`${t("terminalScroll")} · ${t("terminalKeyboardHelp")}`} tabIndex={0}>
         {!populated && phase === "running" && <p role="status">{t("terminalLoading")}</p>}
         <div ref={mount} className="h-full min-h-0 min-w-0 focus-within:ring-2 focus-within:ring-ring" />
       </div>

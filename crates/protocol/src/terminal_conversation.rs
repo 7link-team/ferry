@@ -418,6 +418,7 @@ pub enum ViewerAction {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ViewerEvent {
     Idle,
+    Busy,
     Closed,
     Page {
         message: ServerMessage,
@@ -468,6 +469,8 @@ pub enum ServerMessage {
     WriterState {
         generation: u64,
         epoch: Option<u64>,
+        #[serde(default)]
+        occupied: bool,
     },
     InputResult {
         generation: u64,
