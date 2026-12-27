@@ -328,8 +328,9 @@ async function reviewFile(harness, width, member, outsider, failures, withdraw =
       const load = button(review, 'New version available. Load');
       const revised = blockText(content, cutoff);
       await wait('third revision or load action', async () => await revised.isVisible()
-        || (await load.isVisible() && await load.isEnabled()), 20000);
-      if (!await revised.isVisible() && await load.isVisible()) await load.click();
+        || (await load.isVisible() && await load.isEnabled({ timeout: 500 }).catch(() => false)), 20000);
+      // The page can load the version by itself at any moment, which removes the button.
+      if (!await revised.isVisible() && await load.isVisible()) await load.click({ timeout: 3000 }).catch(() => {});
       await visible(revised);
       assert.deepEqual((await view()).revisions.map(row => row.source_id), [firstFile.id, secondFile.id, thirdFile.id]);
       await selectComments(2);
