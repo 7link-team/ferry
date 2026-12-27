@@ -177,7 +177,8 @@ async function run(source, base) {
     for (const [path, side, line, quote, body] of [
       [tracked, 'old', 5, oldLine, 'Replace the old Monday schedule.'],
       [tracked, 'new', 5, newLine, 'Move dispatch to Thursday.'],
-      [added, 'new', 3, addedLine, 'What hours can we publish for pickup?'],
+      // More than three lines from the top: a line added there moves the comment instead of losing it.
+      [added, 'new', 5, addedLine, 'What hours can we publish for pickup?'],
     ]) {
       const anchor = { path, side, start: line, end: line };
       const comment = await request(review + '/comments', 'POST', {
@@ -215,7 +216,7 @@ async function run(source, base) {
     assert(patchFor(second, added).includes('\n+Dispatch desk instructions\n'));
     assert.deepEqual(second, await read(diffPath));
     assert.deepEqual(await revision(1), diff);
-    for (const [index, state, line, quote] of [[0, 'exact', 5, oldLine], [1, 'changed', 5, fixedLine], [2, 'moved', 4, addedLine]]) {
+    for (const [index, state, line, quote] of [[0, 'exact', 5, oldLine], [1, 'changed', 5, fixedLine], [2, 'moved', 6, addedLine]]) {
       const before = comments[index];
       const after = revised.comments.find(comment => comment.id === before.id);
       assert.deepEqual(after.anchor, before.anchor);
