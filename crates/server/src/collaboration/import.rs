@@ -1248,6 +1248,9 @@ async fn run(s: &AppState, scope: &Scope, body: &ImportBody) -> Result<Value> {
             next.start_date = v.clone();
         }
         if let Some(v) = &w.due_date {
+            if *v != next.due_date {
+                next.api_token_origin = i64::from(crate::members::ownership::via_token());
+            }
             next.due_date = v.clone();
         }
         if !next.start_date.is_empty()
@@ -1796,6 +1799,7 @@ fn blank(id: i64, ws: Id, now: i64, by: i64) -> items::Model {
         assignee_id: 0,
         start_date: String::new(),
         due_date: String::new(),
+        api_token_origin: 0,
         estimate_minutes: 0,
         blocked_reason: String::new(),
         conversation_id: 0,

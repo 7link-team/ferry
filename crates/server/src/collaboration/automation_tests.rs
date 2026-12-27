@@ -70,6 +70,48 @@ async fn edit_rule(s: &AppState, id: &Value, body: Value) -> crate::error::Resul
     .map(|Json(v)| v)
 }
 
+#[tokio::test]
+async fn timed_work_keeps_the_origin_of_the_rule_and_due_date() {
+    let (_dir, s) = setup().await;
+    let trigger = json!({"type":"due","when":"today"});
+    let created = crate::members::ownership::with_token_origin(
+        true,
+        rule(
+            &s,
+            admin(1),
+            json!({"name":"Due","trigger":trigger,"actions":[{"type":"note","text":"Due today"}]}),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(created["trigger"], trigger);
+    let stored = crate::entities::work_item_rules::Entity::find_by_id(i64::from(id_of(&created)))
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&stored.trigger_config).unwrap()["api_token"],
+        true
+    );
+
+    let item = crate::members::ownership::with_token_origin(
+        true,
+        create_item(
+            &s,
+            admin(1),
+            json!({"kind":"task","title":"Timed work","due_date":"2026-01-10"}),
+        ),
+    )
+    .await;
+    let saved = work_items::Entity::find_by_id(i64::from(id_of(&item)))
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.api_token_origin, 1);
+}
+
 async fn runs(s: &AppState) -> Vec<Value> {
     let Json(v) = automation::runs(
         State(s.clone()),

@@ -161,6 +161,22 @@ async fn load(s: &AppState, conn: &impl ConnectionTrait, id: i64) -> Result<Stor
         })
         .unwrap_or_else(|| Ok(Stored::default()))
 }
+
+pub(super) async fn confirm_management(
+    s: &AppState,
+    conn: &impl ConnectionTrait,
+    id: i64,
+    code: &str,
+) -> Result<()> {
+    let mut data = load(s, conn, id).await?;
+    if data.secret.is_some() {
+        if !consume(&mut data, id, code, false, (db::now() / 1000) as u64)? {
+            return Err(invalid());
+        }
+        save(s, conn, id, &data).await?;
+    }
+    Ok(())
+}
 async fn save(s: &AppState, conn: &impl ConnectionTrait, id: i64, data: &Stored) -> Result<()> {
     let payload = s.vault.seal(
         &serde_json::to_string(data).map_err(std::io::Error::other)?,

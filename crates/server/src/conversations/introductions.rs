@@ -141,6 +141,7 @@ fn model(
         } else {
             crate::i18n::store_message(&Message::new("conversations.introductionPermission"))
         },
+        api_token_origin: i64::from(crate::members::ownership::via_token()),
         usage: "null".into(),
         decisions: "{}".into(),
         created_at: now,

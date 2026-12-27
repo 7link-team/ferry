@@ -106,6 +106,39 @@ async fn heartbeat_leaves_steers_for_the_dispatch_loop() {
 }
 
 #[tokio::test]
+async fn a_token_steer_is_rejected_when_the_turn_is_on_a_member() {
+    steerable_host();
+    let (_dir, s, id) = seeded().await;
+    let turn = sent(&s, id, "machine").await;
+    let (_, _, owner) = run::claim(&s, turn).await.unwrap().unwrap();
+    crate::members::ownership::with_token_origin(
+        true,
+        steer(&s, admin(1), id, turn, "token input"),
+    )
+    .await
+    .unwrap();
+    steer(&s, admin(1), id, turn, "session input")
+        .await
+        .unwrap();
+    let taken = steers::take(&s, turn.into(), &owner, true).await.unwrap();
+    assert_eq!(
+        taken
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect::<Vec<_>>(),
+        ["session input"]
+    );
+    let refused = steers_rows::Entity::find()
+        .filter(steers_rows::Column::TurnId.eq(i64::from(turn)))
+        .filter(steers_rows::Column::ApiTokenOrigin.eq(1))
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(refused.state, "failed");
+}
+
+#[tokio::test]
 async fn steer_is_delivered_only_after_handover() {
     steerable_host();
     let (_dir, s, id) = seeded().await;
@@ -114,7 +147,9 @@ async fn steer_is_delivered_only_after_handover() {
     let created = steer(&s, admin(1), id, turn, "also check the tests")
         .await
         .unwrap();
-    let taken = steers::take(&s, i64::from(turn), &owner).await.unwrap();
+    let taken = steers::take(&s, i64::from(turn), &owner, false)
+        .await
+        .unwrap();
     assert_eq!(taken.len(), 1);
     assert_eq!(taken[0].1, "also check the tests");
     let row = |s: AppState| async move {
@@ -131,7 +166,7 @@ async fn steer_is_delivered_only_after_handover() {
         "not delivered before handover"
     );
     assert!(
-        steers::take(&s, i64::from(turn), &owner)
+        steers::take(&s, i64::from(turn), &owner, false)
             .await
             .unwrap()
             .is_empty(),
@@ -165,7 +200,9 @@ async fn ended_legacy_steer(released: bool) {
         steer(&s, admin(1), id, turn, "one more thing")
             .await
             .unwrap();
-        let taken = steers::take(&s, i64::from(turn), &owner).await.unwrap();
+        let taken = steers::take(&s, i64::from(turn), &owner, false)
+            .await
+            .unwrap();
         assert_eq!(taken.len(), 1);
         // The loop ends before sending it; a crash skips the release.
         if released {
@@ -392,7 +429,7 @@ async fn q15_group_unconfirmed_steer_is_never_retried() {
     steer(&s, owner, id, running.id.into(), "possible duplicate")
         .await
         .unwrap();
-    let taken = steers::take(&s, running.id, &running.lease_owner)
+    let taken = steers::take(&s, running.id, &running.lease_owner, false)
         .await
         .unwrap();
     assert_eq!(taken.len(), 1);
@@ -430,7 +467,7 @@ async fn q8_lost_lease_cannot_take_release_or_handover() {
     steer(&s, admin(1), id, turn, "already claimed")
         .await
         .unwrap();
-    let taken = steers::take(&s, running.id, &owner).await.unwrap();
+    let taken = steers::take(&s, running.id, &owner, false).await.unwrap();
     let first = taken[0].0;
     steer(&s, admin(1), id, turn, "still pending")
         .await
@@ -439,7 +476,7 @@ async fn q8_lost_lease_cannot_take_release_or_handover() {
     current.expires_at = sea_orm::Set(0);
     let running = current.update(&s.db).await.unwrap();
     assert!(
-        steers::take(&s, running.id, &owner)
+        steers::take(&s, running.id, &owner, false)
             .await
             .unwrap()
             .is_empty()
@@ -478,7 +515,12 @@ async fn q8_stop_between_renewal_and_take_does_not_claim_pending_input() {
         super::cancel(State(s.clone()), admin(1), Path(("w1".into(), id, turn)))
             .await
             .unwrap();
-        assert!(steers::take(&s, row.id, &owner).await.unwrap().is_empty());
+        assert!(
+            steers::take(&s, row.id, &owner, false)
+                .await
+                .unwrap()
+                .is_empty()
+        );
         // Reuse this fixture to exercise the interleaving without a Runner.
         turns::Entity::update_many()
             .col_expr(

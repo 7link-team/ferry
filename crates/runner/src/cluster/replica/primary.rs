@@ -70,11 +70,20 @@ impl Primary {
     ) -> anyhow::Result<()> {
         let mut members = self.store.members();
         let mut gate = self.gate.clone();
-        admitted(&members.borrow(), member, *gate.borrow_and_update())?;
+        self.check_member(member, certificate)?;
+        gate.borrow_and_update();
         let request: Request = tokio::time::timeout(CONTROL, join::read(&mut stream)).await??;
-        if let Request::Stream { id } = request {
+        if let Request::Stream { id, epoch, backup } = request {
             let mut allowed = self.allowed.subscribe();
             let record = self.store.get();
+            let decision = self.store.record();
+            ensure!(
+                !decision.protected
+                    || (decision.epoch == epoch
+                        && self.store.is_primary(true)
+                        && epoch > record.replicas.refused_through),
+                "Replication epoch refused"
+            );
             ensure!(
                 record
                     .replicas
@@ -87,14 +96,21 @@ impl Primary {
             let address = (*gate.borrow()).context("主库尚未开放")?;
             let copying = async {
                 join::write(&mut stream, &Reply::Streaming).await?;
-                wire::relay(stream, address, &login(&id)).await
+                wire::relay(stream, address, &login(&id), backup).await
             };
             tokio::select! {
                 biased;
                 _ = gate.changed() => Ok(()),
                 _ = members.wait_for(|members| {
-                    channel::denied(certificate, members) || !chosen(members).iter().any(|m| m.id == member)
+                    channel::denied(certificate, members) || !picked(&self.store).iter().any(|m| m.id == member)
                 }) => Ok(()),
+                _ = async {
+                    loop {
+                        let record = self.store.record();
+                        if record.protected && (record.epoch != epoch || !self.store.is_primary(true)) { break; }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                } => Ok(()),
                 _ = allowed.wait_for(|allowed| !allowed.contains(&id)) => Ok(()),
                 result = copying => result,
             }
@@ -172,7 +188,19 @@ impl Primary {
         let members = self.store.members();
         let members = members.borrow();
         ensure!(!channel::denied(certificate, &members), "证书已被停用");
-        admitted(&members, member, *self.gate.borrow())
+        if self.store.record().protected {
+            ensure!(
+                picked(&self.store).iter().any(|m| m.id == member),
+                "此成员未被选为备用副本"
+            );
+            ensure!(
+                self.gate.borrow().is_some() && self.store.is_primary(true),
+                "主库尚未开放"
+            );
+            Ok(())
+        } else {
+            admitted(&members, member, *self.gate.borrow())
+        }
     }
 
     async fn inspect(&self, grant: Option<&Grant>, size: bool) -> anyhow::Result<Info> {
@@ -243,9 +271,6 @@ impl Primary {
                  SET log_min_error_statement = 'panic';
                  SET password_encryption = 'scram-sha-256';
                  DO $$ BEGIN
-                     IF current_setting('synchronous_standby_names') <> '' THEN
-                         RAISE EXCEPTION 'expected asynchronous replication';
-                     END IF;
                      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role}') THEN
                          CREATE ROLE {role};
                      END IF;
@@ -341,7 +366,7 @@ impl Primary {
 
     fn status(&self) -> Vec<Status> {
         let node = self.store.get();
-        let chosen = chosen(&node.members);
+        let chosen = picked(&self.store);
         let mut reports = self.reports.lock().unwrap_or_else(|e| e.into_inner());
         reports.retain(|id, _| chosen.iter().any(|m| &m.id == id));
         chosen
@@ -375,9 +400,12 @@ impl Primary {
             {
                 let _serial = self.control.lock().await;
                 let node = self.store.get();
-                let chosen = chosen(&node.members);
+                let chosen = picked(&self.store);
                 for (member, grant) in &node.replicas.grants {
-                    if (grant.retiring || !chosen.iter().any(|m| &m.id == member))
+                    let record = self.store.record();
+                    let listed = member.parse().ok().and_then(|id| record.listed.get(&id));
+                    if listed.is_none()
+                        && (grant.retiring || !chosen.iter().any(|m| &m.id == member))
                         && let Err(error) = self.retire(member, grant).await
                     {
                         tracing::warn!(%error, "无法清理主库的复制授权");
@@ -389,6 +417,21 @@ impl Primary {
                 _ = tokio::time::sleep(EVERY) => {}
             }
         }
+    }
+
+    pub(in crate::cluster) fn streaming_ids(&self) -> BTreeMap<u64, String> {
+        let streaming = self.streaming();
+        self.store
+            .get()
+            .replicas
+            .grants
+            .into_iter()
+            .filter_map(|(id, grant)| {
+                let id = id.parse().ok()?;
+                (streaming.contains(&id) && grant.ready && !grant.retiring)
+                    .then_some((id, grant.id))
+            })
+            .collect()
     }
 }
 

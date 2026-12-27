@@ -8,6 +8,7 @@ use crate::entities::{cluster_leases as rows, hosts};
 use crate::{error::Result, snowflake::Id};
 use sea_orm::{
     ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
+    TransactionTrait,
     sea_query::{Expr, ExprTrait, Query},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -77,6 +78,27 @@ impl Node {
     /// The caller must already hold the member's data-directory lock.
     pub(crate) async fn start(db: DatabaseConnection, member: &str) -> anyhow::Result<Arc<Self>> {
         Self::start_with(Leases::new(db, member.into())?, member, Timing::default()).await
+    }
+
+    pub(crate) async fn start_on_route(
+        db: DatabaseConnection,
+        member: &str,
+        route: Arc<super::database_route::DatabaseRoute>,
+    ) -> anyhow::Result<Arc<Self>> {
+        Self::start_with(
+            Leases::new(db, member.into())?.on_route(route),
+            member,
+            Timing::default(),
+        )
+        .await
+    }
+
+    pub(crate) fn database_route(&self) -> Option<&super::database_route::DatabaseRoute> {
+        self.leases.route()
+    }
+
+    pub(crate) fn may_reclaim(&self) -> bool {
+        self.leases.may_reclaim()
     }
 
     async fn start_with(leases: Leases, member: &str, timing: Timing) -> anyhow::Result<Arc<Self>> {
@@ -152,6 +174,9 @@ impl Node {
     }
 
     async fn sweep(&self) -> Result<()> {
+        if !self.may_reclaim() {
+            return Ok(());
+        }
         self.verify().await?;
         self.leases.sweep(Duration::ZERO).await?;
         let mut after = String::new();
@@ -202,6 +227,9 @@ impl Node {
                 }
                 if gone {
                     self.require_held()?;
+                    if !self.may_reclaim() {
+                        return Ok(());
+                    }
                     let host_exists = Expr::exists(
                         Query::select()
                             .expr(Expr::val(1))
@@ -209,12 +237,16 @@ impl Node {
                             .and_where(hosts::Column::Id.eq(host))
                             .to_owned(),
                     );
-                    rows::Entity::delete_many()
+                    let deletion = rows::Entity::delete_many()
                         .filter(rows::Column::Name.eq(&after))
                         .filter(rows::Column::Revision.eq(row.revision))
-                        .filter(host_exists.not())
-                        .exec(self.leases.database())
-                        .await?;
+                        .filter(host_exists.not());
+                    let tx = self.leases.database().begin().await?;
+                    if !self.may_reclaim() {
+                        return Ok(());
+                    }
+                    deletion.exec(&tx).await?;
+                    tx.commit().await?;
                 }
             }
         }
@@ -343,9 +375,11 @@ impl Node {
             return Ok(true);
         }
         let key = node_key(id);
-        let Some(lease) = self.leases.get(&key).await? else {
-            return Ok(false);
-        };
+        let lease = self.leases.get(&key).await?;
+        if !self.may_reclaim() {
+            return Ok(true);
+        }
+        let Some(lease) = lease else { return Ok(false) };
         self.require_held()?;
         if self.leases.remove_abandoned(&key, lease.revision).await? {
             return Ok(false);
@@ -418,6 +452,12 @@ impl Node {
             return Err(unavailable());
         }
         self.require_held()?;
+        if attempted == Some(record.revision) && self.leases.needs_durable_readback() {
+            if !self.leases.confirm_revision(&key, record.revision).await? {
+                return Err(unavailable());
+            }
+            self.require_held()?;
+        }
         current.info = owner.info.clone();
         let value = encode(&current)?;
         if value == record.value {
@@ -487,10 +527,15 @@ impl Node {
                 },
             };
             node.require_held()?;
-            let written = node
-                .leases
-                .edit_record_at(Some(&node.lease), &cleanup.key, change, revision)
-                .await?;
+            let written = if old.is_some() {
+                node.leases
+                    .edit_record_reclaiming(&node.lease, &cleanup.key, change, revision)
+                    .await?
+            } else {
+                node.leases
+                    .edit_record_at(Some(&node.lease), &cleanup.key, change, revision)
+                    .await?
+            };
             if written.is_none() {
                 cleanup.disarm();
                 return Ok(None);
@@ -611,7 +656,7 @@ impl Node {
                 return;
             }
             let pending = locked(&node.owner_cleanup).clone();
-            if pending.is_empty() || node.settle().await.is_err() {
+            if pending.is_empty() || !node.may_reclaim() || node.settle().await.is_err() {
                 continue;
             }
             for (key, old) in pending {
@@ -830,9 +875,11 @@ impl Node {
             .transpose()?
             .unwrap_or_default();
         let mut after = before.clone();
+        let mut reclaiming = false;
         for id in before.holders() {
             if id != self.id && !self.live(&id).await? {
                 after.remove(&id);
+                reclaiming = true;
             }
         }
         let wants_read = local.pending.iter().any(|request| !request.write)
@@ -840,7 +887,7 @@ impl Node {
         let grant = local.plan(self, &mut after, wants_read);
         self.require_held()?;
         if !self
-            .save_reservations(key, entry.as_ref(), &before, &after)
+            .save_reservations(key, entry.as_ref(), &before, &after, reclaiming)
             .await?
         {
             local.dirty = true;
@@ -857,6 +904,7 @@ impl Node {
         entry: Option<&Record>,
         before: &Reservations,
         after: &Reservations,
+        reclaiming: bool,
     ) -> Result<bool> {
         let value;
         let change = match entry {
@@ -881,11 +929,16 @@ impl Node {
                 }
             }
         };
-        Ok(self
-            .leases
-            .edit_record(Some(&self.lease), key, change)
-            .await?
-            .is_some())
+        let written = if reclaiming {
+            self.leases
+                .edit_record_reclaiming(&self.lease, key, change, new_revision())
+                .await?
+        } else {
+            self.leases
+                .edit_record(Some(&self.lease), key, change)
+                .await?
+        };
+        Ok(written.is_some())
     }
 }
 

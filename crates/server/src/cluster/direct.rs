@@ -45,6 +45,7 @@ pub(crate) async fn start(
     db: DatabaseConnection,
     directory: &std::path::Path,
     member: &str,
+    route: Arc<super::database_route::DatabaseRoute>,
 ) -> anyhow::Result<Arc<Cluster>> {
     use anyhow::Context;
     use sea_orm::{DatabaseBackend, EntityTrait};
@@ -68,7 +69,7 @@ pub(crate) async fn start(
         .await
         .map_err(|error| anyhow::anyhow!("{}", error.1))?
         .cluster_message_bytes;
-    let node = Node::start(db.clone(), member).await?;
+    let node = Node::start_on_route(db.clone(), member, route).await?;
     let connector = match connector(directory, node.id()) {
         Ok(connector) => connector,
         Err(error) => {
@@ -293,6 +294,9 @@ impl Direct {
     }
 
     pub(super) async fn runner_offline_condition(&self, host: &str) -> Result<Option<SimpleExpr>> {
+        if !self.node.may_reclaim() {
+            return Ok(None);
+        }
         let revision = match self.node.owner_snapshot(host).await? {
             Some((_, true)) => return Ok(None),
             Some((revision, false)) => Some(revision),

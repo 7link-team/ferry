@@ -22,6 +22,7 @@ use std::{
 use tokio::sync::{mpsc, oneshot};
 
 mod broker;
+pub(crate) mod database_route;
 pub(crate) mod direct;
 pub(crate) mod leases;
 #[cfg(test)]
@@ -652,6 +653,20 @@ impl Cluster {
         matches!(&self.transport, Transport::Direct(direct) if !direct.node.held())
     }
 
+    pub(crate) fn may_reclaim_database_work(&self) -> bool {
+        match &self.transport {
+            Transport::Direct(direct) => direct.node.may_reclaim(),
+            Transport::Nats(_) => true,
+        }
+    }
+
+    pub(crate) fn database_route(&self) -> Option<&database_route::DatabaseRoute> {
+        match &self.transport {
+            Transport::Direct(direct) => direct.node.database_route(),
+            Transport::Nats(_) => None,
+        }
+    }
+
     pub(crate) async fn finish(&self) -> anyhow::Result<()> {
         if let Transport::Direct(direct) = &self.transport {
             direct.node.finish().await?;
@@ -725,6 +740,9 @@ impl Cluster {
                     diagnostic(transport, "open", "ownership_changed");
                     return Err(unavailable());
                 }
+                let host_id = host.parse::<Id>().map_err(|_| ApiError::missing())?;
+                crate::members::ownership::check_host(&s.db, host_id, owner.workspace, false)
+                    .await?;
                 crate::hosts::runner::cluster_open(
                     &host,
                     &session,

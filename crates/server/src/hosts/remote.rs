@@ -48,6 +48,7 @@ pub struct CommandRequest {
 pub async fn execute_command(
     State(s): State<AppState>,
     scope: Scope,
+    credential: Option<axum::Extension<crate::accounts::workspace::StreamCredential>>,
     Path((_, id)): Path<(String, Id)>,
     Json(body): Json<CommandRequest>,
 ) -> Result<Json<Value>> {
@@ -63,6 +64,7 @@ pub async fn execute_command(
         ));
     }
     let channel = open(&s, &scope.workspace_id, &id).await?;
+    let machine = crate::members::ownership::is_machine(&s.db, id.into()).await?;
     // The approval contains the command; persistent host audit records metadata only.
     crate::hosts::activity(
         &s,
@@ -89,12 +91,23 @@ pub async fn execute_command(
         cancelled,
     );
     tokio::pin!(execution);
+    let revoked = wait_for_host_revocation(
+        &s,
+        machine,
+        credential.map(|value| value.0),
+        scope.workspace_id,
+        scope.user.id,
+        id,
+        "hosts.terminal",
+    );
+    tokio::pin!(revoked);
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let mut truncated = false;
     let code = loop {
         tokio::select! {
             result=&mut execution=>break result?,
+            _=&mut revoked=>return Err(ApiError::forbidden()),
             Some((stream,bytes))=receiver.recv()=>{
                 let remaining=ferry_protocol::resources::byte_limit(policy.command_output_bytes).saturating_sub(stdout.len().saturating_add(stderr.len()));
                 let count=remaining.min(bytes.len());
@@ -126,6 +139,29 @@ pub async fn execute_command(
     Ok(Json(
         json!({"code":code,"stdout":String::from_utf8_lossy(&stdout),"stderr":String::from_utf8_lossy(&stderr),"truncated":truncated}),
     ))
+}
+
+async fn wait_for_host_revocation(
+    s: &AppState,
+    machine: bool,
+    credential: Option<crate::accounts::workspace::StreamCredential>,
+    workspace: Id,
+    actor: Id,
+    host: Id,
+    permission: &str,
+) {
+    if !machine {
+        std::future::pending::<()>().await;
+    }
+    crate::members::ownership::wait_for_revocation(|| async {
+        let scope = match credential {
+            Some(credential) => credential.recheck(s, workspace, actor).await?,
+            None => Scope::for_actor(s, workspace, actor).await?,
+        };
+        scope.require(permission)?;
+        crate::members::ownership::require_machine_share(&s.db, host.into(), workspace.into()).await
+    })
+    .await
 }
 
 /// Discover mounted filesystems through the existing host channel.
@@ -225,12 +261,23 @@ pub struct Host {
 pub async fn terminal(
     State(s): State<AppState>,
     scope: Scope,
+    credential: Option<axum::Extension<crate::accounts::workspace::StreamCredential>>,
     Path((_, id)): Path<(String, String)>,
     Query(raw): Query<HashMap<String, String>>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response> {
     let id = id.parse::<Id>().map_err(|_| ApiError::missing())?;
     scope.require("hosts.terminal")?;
+    let machine = crate::members::ownership::is_machine(&s.db, id.into()).await?;
+    if machine
+        && !matches!(
+            credential.as_ref().map(|value| value.0),
+            Some(crate::accounts::workspace::StreamCredential::Session(_))
+        )
+    {
+        return Err(ApiError::forbidden());
+    }
+    let workspace = scope.workspace_id;
     let size = PtySize {
         cols: raw.get("cols").and_then(|v| v.parse().ok()).unwrap_or(80),
         rows: raw.get("rows").and_then(|v| v.parse().ok()).unwrap_or(24),
@@ -257,12 +304,23 @@ pub async fn terminal(
         .on_upgrade(move |socket| {
             crate::i18n::with_locale(locale, async move {
                 let opened = db::now();
-                pump(socket, pty, channel).await;
+                tokio::select! {
+                    _ = pump(socket, pty, channel) => {}
+                    _ = wait_for_host_revocation(
+                        &state, machine, credential.map(|value| value.0), workspace, who.id, host, "hosts.terminal",
+                    ) => {}
+                }
                 // The close is audited too: how long a session lasted is the part an
                 // operator actually asks about afterwards.
                 let seconds = (db::now() - opened) / 1000;
                 let scope = Scope {
-                    workspace_id: state_workspace(&state, &host).await.unwrap_or_default(),
+                    workspace_id: if machine {
+                        workspace
+                    } else {
+                        hosts::Entity::find_by_id(i64::from(host))
+                            .one(&state.db).await.ok().flatten()
+                            .map(|row| Id::from(row.workspace_id)).unwrap_or_default()
+                    },
                     user: who,
                     permissions,
                 };
@@ -277,17 +335,6 @@ pub async fn terminal(
                 .await;
             })
         }))
-}
-
-/// The scope is gone by the time the socket closes, so the workspace is looked
-/// up again rather than captured and trusted.
-async fn state_workspace(s: &AppState, host_id: &Id) -> Option<Id> {
-    hosts::Entity::find_by_id(i64::from(*host_id))
-        .one(&s.db)
-        .await
-        .ok()
-        .flatten()
-        .map(|row| Id::from(row.workspace_id))
 }
 
 /// Copies bytes both ways until either side stops. The channel is held for the
@@ -480,6 +527,7 @@ pub async fn create_entry(
 pub async fn download(
     State(s): State<AppState>,
     scope: Scope,
+    credential: Option<axum::Extension<crate::accounts::workspace::StreamCredential>>,
     Path((_, id)): Path<(String, String)>,
     Query(query): Query<PathQuery>,
 ) -> Result<Response> {
@@ -500,6 +548,25 @@ pub async fn download(
         json!({ "path": path, "bytes": meta.size }),
     )
     .await?;
+    let machine = crate::members::ownership::is_machine(&s.db, id.into()).await?;
+    let stream = stream.map_err(std::io::Error::other);
+    let body = if machine {
+        let revoked = async move {
+            wait_for_host_revocation(
+                &s,
+                true,
+                credential.map(|value| value.0),
+                scope.workspace_id,
+                scope.user.id,
+                id,
+                "hosts.files",
+            )
+            .await;
+        };
+        Body::from_stream(stream.take_until(revoked))
+    } else {
+        Body::from_stream(stream)
+    };
     Ok((
         [
             (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
@@ -514,7 +581,7 @@ pub async fn download(
             ),
             (header::CONTENT_LENGTH, meta.size.to_string()),
         ],
-        Body::from_stream(stream.map_err(std::io::Error::other)),
+        body,
     )
         .into_response())
 }
@@ -522,6 +589,7 @@ pub async fn download(
 pub async fn upload(
     State(s): State<AppState>,
     scope: Scope,
+    credential: Option<axum::Extension<crate::accounts::workspace::StreamCredential>>,
     Path((_, id)): Path<(String, String)>,
     Query(query): Query<PathQuery>,
     body: Body,
@@ -558,7 +626,16 @@ pub async fn upload(
         .and_then(|entries| entries.into_iter().find(|entry| entry.name == name))
         .map(|entry| entry.mode & 0o777)
         .unwrap_or(0o644);
-    channel.write_file(path, mode, stream).await?;
+    let work = channel.write_file(path, mode, stream);
+    if crate::members::ownership::is_machine(&s.db, id.into()).await? {
+        tokio::select! {
+            result = work => result?,
+            _ = wait_for_host_revocation(&s, true, credential.map(|value| value.0),
+                scope.workspace_id, scope.user.id, id, "hosts.files") => return Err(ApiError::forbidden()),
+        }
+    } else {
+        work.await?;
+    }
     crate::hosts::activity(
         &s,
         &scope,

@@ -65,6 +65,7 @@ pub(super) async fn create(
             turn_id: row.id,
             text: body.text,
             state: "pending".into(),
+            api_token_origin: i64::from(crate::members::ownership::via_token()),
             created_at: now,
             created_by: scope.user.id.into(),
             updated_at: now,
@@ -159,7 +160,12 @@ async fn lease(
 }
 
 /// Claims the pending steers of a running turn for the dispatch loop.
-pub(super) async fn take(s: &AppState, turn: i64, owner: &str) -> Result<Vec<(i64, String)>> {
+pub(super) async fn take(
+    s: &AppState,
+    turn: i64,
+    owner: &str,
+    machine: bool,
+) -> Result<Vec<(i64, String)>> {
     let Some(tx) = lease(s, turn, owner, false).await? else {
         return Ok(Vec::new());
     };
@@ -172,6 +178,11 @@ pub(super) async fn take(s: &AppState, turn: i64, owner: &str) -> Result<Vec<(i6
         .await?;
     let mut out = Vec::with_capacity(pending.len());
     for steer in pending {
+        if machine && steer.api_token_origin != 0 {
+            let changed = super::queue::reconcile_steer(&tx, &steer, "failed").await?;
+            save_outcome(s, &tx, steer, "failed", changed).await?;
+            continue;
+        }
         let claimed = steers::Entity::update_many()
             .col_expr(
                 steers::Column::State,
@@ -365,7 +376,12 @@ pub(crate) async fn settle(s: &AppState) -> Result<()> {
 
         // A legacy pending steer was never handed over. Its client id makes
         // fallback idempotent across settlers and restarts.
-        let state = match enqueue(s, &turn, &steer).await {
+        let state = match crate::members::ownership::with_token_origin(
+            steer.api_token_origin != 0,
+            enqueue(s, &turn, &steer),
+        )
+        .await
+        {
             Ok(()) => "queued",
             Err(e) => {
                 tracing::warn!(error = %e.1, steer = steer.id, "Cannot queue a steer after its turn ended");

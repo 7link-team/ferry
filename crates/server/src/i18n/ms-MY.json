@@ -1,4 +1,5 @@
 {
+  "error.databaseOutcomeUnknown": "Sambungan pangkalan data terputus sebelum pengesahan. Semak sama ada perubahan disimpan sebelum mencuba lagi.",
   "restore.cronJobs": "Jadual Cron",
   "restore.schedulerTasks": "Tugas penjadual",
   "restore.marketplace": "Sumber pasaran",

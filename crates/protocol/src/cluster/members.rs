@@ -62,6 +62,8 @@ pub struct Member {
     pub place: Place,
     pub role: MemberRole,
     pub serial: String,
+    pub public_key: String,
+    pub host_id: Option<String>,
     #[serde(default)]
     pub online: bool,
     /// From this host to the others, as it last found them.
@@ -197,7 +199,6 @@ pub enum Enrolled {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Sync {
     pub id: String,
-    pub serial: String,
     pub paths: Vec<Path>,
     /// Of the list it has; the answer waits a little for a newer one.
     pub version: i64,
@@ -207,6 +208,9 @@ pub struct Sync {
 pub struct Members {
     pub version: i64,
     pub active: Vec<Member>,
+    /// Removed member IDs and their registered public keys.
+    #[serde(default)]
+    pub removed: std::collections::BTreeMap<String, String>,
     /// Certificates of removed members.
     #[serde(default)]
     pub denied: Vec<String>,
@@ -257,4 +261,22 @@ pub struct CreatedToken {
 pub struct Renew {
     pub id: String,
     pub public_key: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SignedCall {
+    pub id: String,
+    pub sent_at: i64,
+    pub payload: Secret,
+    pub signature: String,
+}
+
+impl SignedCall {
+    pub fn message(&self, operation: &str) -> Vec<u8> {
+        format!(
+            "ferry-node-call\n{operation}\n{}\n{}\n{}",
+            self.id, self.sent_at, self.payload.0
+        )
+        .into_bytes()
+    }
 }

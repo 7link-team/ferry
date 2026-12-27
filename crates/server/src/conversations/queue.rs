@@ -336,10 +336,20 @@ pub(super) async fn reconcile_steer(
     let (to, reason, linked) = match state {
         "delivered" => ("steered", "", steer.id),
         "unconfirmed" => ("paused", UNCONFIRMED, steer.id),
+        "failed" => ("paused", "conversations.queueRejected", 0),
         "returned" if row.reason.is_empty() => ("queued", "", 0),
         "returned" => ("paused", row.reason.as_str(), 0),
         _ => return Err(invalid()),
     };
+    if matches!(state, "returned" | "failed")
+        && steer.api_token_origin != 0
+        && row.api_token_origin == 0
+    {
+        update_row(&row)
+            .col_expr(rows::Column::ApiTokenOrigin, Expr::value(1_i64))
+            .exec(tx)
+            .await?;
+    }
     transition(tx, &row, to, reason, steer.turn_id, linked, 0).await?;
     Ok(true)
 }
@@ -639,6 +649,9 @@ async fn add_steer(
             turn_id: target,
             text: row.prompt.clone(),
             state: "pending".into(),
+            api_token_origin: i64::from(
+                row.api_token_origin != 0 || crate::members::ownership::via_token(),
+            ),
             created_at: now,
             created_by: actor.into(),
             updated_at: now,
@@ -721,6 +734,7 @@ async fn enqueue(
         workspace_id: c.workspace_id,
         conversation_id: c.id,
         client_id: body.client_id.clone(),
+        api_token_origin: i64::from(crate::members::ownership::via_token()),
         position: tail.checked_add(1).ok_or_else(conflict)?,
         state: "queued".into(),
         reason: String::new(),
@@ -953,6 +967,9 @@ async fn edit(
     check_version(&row, body.version)?;
     let live = editing(&tx, row.id).await?;
     let mut changes = <rows::ActiveModel as Default>::default();
+    if crate::members::ownership::via_token() {
+        changes.api_token_origin = Set(1);
+    }
     let content = body.prompt.is_some() || body.attachments.is_some() || body.reply_to.is_some();
     let mut changed = false;
     if body.use_current_options {
@@ -1187,6 +1204,13 @@ async fn merge(
     let changed = update_row(first)
         .col_expr(rows::Column::Prompt, Expr::value(merged.prompt))
         .col_expr(
+            rows::Column::ApiTokenOrigin,
+            Expr::value(i64::from(
+                crate::members::ownership::via_token()
+                    || rows.iter().any(|row| row.api_token_origin != 0),
+            )),
+        )
+        .col_expr(
             rows::Column::Attachments,
             Expr::value(serde_json::to_string(&merged.attachments).unwrap()),
         )
@@ -1301,10 +1325,13 @@ async fn resume(
     } else {
         let turn = match existing_turn(&tx, c.id, &row.client_id).await? {
             Some(turn) => turn,
-            None => Box::pin(send_in(&s, &tx, &scope, id, message, &resources))
-                .await?
-                .message
-                .into(),
+            None => Box::pin(crate::members::ownership::with_token_origin(
+                row.api_token_origin != 0,
+                send_in(&s, &tx, &scope, id, message, &resources),
+            ))
+            .await?
+            .message
+            .into(),
         };
         transition(&tx, &row, "sent", "", turn, 0, scope.user.id.into()).await?;
     }
@@ -1439,10 +1466,13 @@ async fn send_head(
             return Err(rejected(reason));
         }
         let (message, resources) = prepared?;
-        Box::pin(send_in(s, tx, &scope, c.id.into(), message, &resources))
-            .await?
-            .message
-            .into()
+        Box::pin(crate::members::ownership::with_token_origin(
+            head.api_token_origin != 0,
+            send_in(s, tx, &scope, c.id.into(), message, &resources),
+        ))
+        .await?
+        .message
+        .into()
     };
     transition(tx, head, "sent", "", turn, 0, 0).await
 }
@@ -1557,6 +1587,28 @@ mod tests {
 
     fn result_id(view: &Value) -> Id {
         serde_json::from_value(view["result"]["id"].clone()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn queued_api_token_origin_survives_dispatch() {
+        let (_dir, s, id) = fixture().await;
+        let first = already_running(&s, id).await;
+        crate::members::ownership::with_token_origin(true, post_message(&s, id, "token", "queued"))
+            .await
+            .unwrap();
+        let pending = unfinished(id.into()).one(&s.db).await.unwrap().unwrap();
+        assert_eq!(pending.api_token_origin, 1);
+        assert!(!crate::members::ownership::via_token());
+        turn_state(&s, first, "completed").await;
+        dispatch(&s, id.into()).await.unwrap();
+        let turn = turns::Entity::find()
+            .filter(turns::Column::ConversationId.eq(id))
+            .filter(turns::Column::ClientId.eq("token"))
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(turn.api_token_origin, 1);
     }
 
     #[tokio::test]
@@ -1721,7 +1773,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            super::super::steers::take(&s, running.id, &owner)
+            super::super::steers::take(&s, running.id, &owner, false)
                 .await
                 .unwrap()
                 .is_empty()
@@ -1767,7 +1819,7 @@ mod tests {
         let (running, _, owner) = run::claim(&s, turn).await.unwrap().unwrap();
         let pristine = linked_steer(&s, id, turn, "pristine").await;
         let edited = linked_steer(&s, id, turn, "edited").await;
-        let handed = super::super::steers::take(&s, running.id, &owner)
+        let handed = super::super::steers::take(&s, running.id, &owner, false)
             .await
             .unwrap();
         assert_eq!(handed.len(), 2);
@@ -1848,7 +1900,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let taken = super::super::steers::take(&s, running.id, &owner)
+        let taken = super::super::steers::take(&s, running.id, &owner, false)
             .await
             .unwrap();
         assert_eq!(
@@ -1949,7 +2001,7 @@ mod tests {
         let (running, _, owner) = run::claim(&s, turn).await.unwrap().unwrap();
         let row = linked_steer(&s, id, turn, "resend").await;
         assert_eq!(
-            super::super::steers::take(&s, running.id, &owner)
+            super::super::steers::take(&s, running.id, &owner, false)
                 .await
                 .unwrap()
                 .len(),

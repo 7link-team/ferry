@@ -1,5 +1,8 @@
-//! Shadow consensus. The only live application command mirrors the existing database.
+//! Database decisions and their independent Raft transport.
 pub(super) mod network;
+#[cfg(target_os = "linux")]
+pub(super) mod postgres;
+pub(super) mod route;
 mod state;
 mod store;
 
@@ -22,7 +25,8 @@ use openraft::{
     async_runtime::watch::WatchReceiver, raft::Precondition,
 };
 use serde::{Deserialize, Serialize};
-use state::{Command, CopyId, Record, Refusal};
+use state::{Command, Phase, Position, Refusal};
+pub(super) use state::{CopyId, Fork, Record};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -37,6 +41,14 @@ type Raft = openraft::Raft<Config, store::Store>;
 const EVERY: Duration = Duration::from_millis(500);
 const PROBE: Duration = Duration::from_secs(2);
 const RETIRE: Duration = Duration::from_secs(6);
+const AUTOMATIC_SWITCH: bool = false;
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Promotion {
+    copy: CopyId,
+    epoch: u64,
+    position: Position,
+}
 
 #[derive(Clone)]
 pub(super) struct Consensus {
@@ -50,12 +62,33 @@ pub(super) struct Status {
     leader: Option<u64>,
     term: u64,
     reachable: bool,
-    record: Record,
+    pub(super) record: Record,
+    #[serde(default)]
+    automatic: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
 
 impl Consensus {
+    fn verify_protection_voters(&self, command: &Command) -> anyhow::Result<()> {
+        if let Command::Protect { barriers, .. } = command {
+            let applied = self.disk.applied()?;
+            let membership = applied.membership.membership();
+            let configs = membership.get_joint_config();
+            ensure!(
+                configs.len() == 1
+                    && configs[0].len() == 3
+                    && barriers.iter().all(|barrier| {
+                        configs[0].contains(&barrier.primary.copy.member_id)
+                            && configs[0].contains(&barrier.standby.copy.member_id)
+                    }),
+                "{}",
+                super::i18n::text("runner.protectNeedsThree")
+            );
+        }
+        Ok(())
+    }
+
     async fn describe(&self) -> anyhow::Result<Status> {
         ensure!(
             self.raft.is_leader() && has_quorum(&self.raft).await,
@@ -74,6 +107,7 @@ impl Consensus {
             term: metrics.current_term,
             reachable: true,
             record: applied.record,
+            automatic: AUTOMATIC_SWITCH,
             error: None,
         })
     }
@@ -81,32 +115,75 @@ impl Consensus {
 
 impl Status {
     pub(super) async fn for_node(self, node: &super::node::Node, peers: &Arc<Peers>) -> Self {
-        if node.role == MemberRole::Database
-            || node.raft_member.is_some()
-            || node.removed
-            || node
-                .id
-                .parse()
-                .is_ok_and(|id| copies(&node.members).contains(&id))
-        {
+        if node.removed || (self.reachable && self.leader == node.id.parse().ok()) {
             return self;
         }
-        let network = Network::member(peers);
-        let mut probes = futures_util::stream::FuturesUnordered::new();
-        for id in assigned(&node.members) {
+        tokio::time::timeout(Duration::from_millis(750), confirmed(peers))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(self)
+    }
+}
+
+impl Consensus {
+    pub(super) fn record(&self) -> anyhow::Result<Record> {
+        Ok(self.disk.applied()?.record)
+    }
+
+    async fn submit(&self, command: Command) -> anyhow::Result<()> {
+        tokio::time::timeout(PROBE, self.raft.client_write(command))
+            .await??
+            .data
+            .map_err(|reason| anyhow::anyhow!("Raft: {reason:?}"))
+    }
+}
+
+async fn confirmed(peers: &Arc<Peers>) -> anyhow::Result<Status> {
+    let network = Network::member(peers);
+    let node = peers.store().get();
+    let mut probes = futures_util::stream::FuturesUnordered::new();
+    if let Some(consensus) = peers.store().consensus()
+        && consensus.raft.is_leader()
+    {
+        return consensus.describe().await;
+    }
+    use futures_util::StreamExt;
+    for member in &node.members.active {
+        if let Ok(id) = member.id.parse()
+            && member.id != node.id
+        {
             probes.push(network.send(id, Request::Describe));
         }
-        use futures_util::StreamExt;
-        let answer = tokio::time::timeout(Duration::from_millis(750), async {
-            while let Some(reply) = probes.next().await {
-                if let Ok(Reply::Description(status)) = reply {
-                    return Some(status);
-                }
-            }
+    }
+    while let Some(reply) = probes.next().await {
+        if let Ok(Reply::Description(status)) = reply {
+            return Ok(status);
+        }
+    }
+    anyhow::bail!("Raft majority unavailable")
+}
+
+async fn submit(peers: &Arc<Peers>, status: &Status, command: Command) -> anyhow::Result<()> {
+    let leader = status.leader.context("Raft leader unavailable")?;
+    if let Some(consensus) = peers.store().consensus()
+        && *consensus.raft.node_id() == leader
+    {
+        let _membership = if matches!(&command, Command::Protect { .. }) {
+            Some(peers.store().raft_membership.lock().await)
+        } else {
             None
-        })
-        .await;
-        answer.ok().flatten().unwrap_or(self)
+        };
+        consensus.verify_protection_voters(&command)?;
+        return consensus.submit(command).await;
+    }
+    match Network::member(peers)
+        .send(leader, Request::Decide(command))
+        .await?
+    {
+        Reply::Decision(None) => Ok(()),
+        Reply::Decision(Some(error)) => anyhow::bail!("{error}"),
+        _ => anyhow::bail!("Invalid Raft decision reply"),
     }
 }
 
@@ -184,7 +261,11 @@ async fn run(
         }
         if let Ok(id) = node.id.parse::<u64>() {
             let genesis = node.role == MemberRole::Database;
-            if genesis || node.raft_member.is_some() || copies(&node.members).contains(&id) {
+            if genesis
+                || node.raft_member.is_some()
+                || copies(&node.members).contains(&id)
+                || store.record().protected
+            {
                 ensure!(
                     id != 0 && node.raft_member.is_none_or(|prior| prior == id),
                     "Raft 成员编号不匹配"
@@ -226,6 +307,8 @@ async fn run(
 
     let metrics = raft.metrics();
     let network = Network::member(peers);
+    let mut round_started = None;
+    let mut candidate_missing = None;
     loop {
         let node = store.get();
         if node.removed || peers.removed() || status.is_closed() {
@@ -256,9 +339,23 @@ async fn run(
             term,
             reachable,
             record: applied.record.clone(),
+            automatic: AUTOMATIC_SWITCH,
             error,
         });
         if reachable && leader == Some(id) {
+            if applied.record.protected {
+                if let Err(error) = advance_switch(
+                    &raft,
+                    &network,
+                    &applied.record,
+                    &mut round_started,
+                    &mut candidate_missing,
+                )
+                .await
+                {
+                    tracing::debug!(%error, "Database switch decision pending");
+                }
+            }
             let streaming = streaming();
             let result = tokio::time::timeout(PROBE, async {
                 let _membership = store.raft_membership.lock().await;
@@ -273,7 +370,7 @@ async fn run(
                 {
                     let primary = CopyId {
                         member_id: id,
-                        replica_id: database::VOLUME.into(),
+                        replica_id: node.database_volume().into(),
                     };
                     raft.client_write(Command::Mirror { primary }).await?;
                 }
@@ -300,6 +397,166 @@ async fn run(
         }
         tokio::time::sleep(EVERY).await;
     }
+}
+
+async fn advance_switch(
+    raft: &Raft,
+    network: &Network,
+    record: &Record,
+    observed: &mut Option<((u64, u64), tokio::time::Instant)>,
+    missing: &mut Option<(u64, tokio::time::Instant)>,
+) -> anyhow::Result<()> {
+    let available = |id| async move {
+        id == *raft.node_id()
+            || matches!(
+                network.send(id, Request::Routing).await,
+                Ok(Reply::Routing(_))
+            )
+    };
+    if let Phase::Selected(candidate) = &record.phase {
+        *observed = None;
+        if available(candidate.copy.member_id).await {
+            *missing = None;
+        } else {
+            let now = tokio::time::Instant::now();
+            if missing.is_none_or(|(epoch, _)| epoch != record.epoch) {
+                *missing = Some((record.epoch, now));
+            }
+            if missing
+                .is_some_and(|(_, since)| now.duration_since(since) >= Duration::from_secs(15))
+            {
+                raft.client_write(Command::Disable {
+                    epoch: record.epoch,
+                })
+                .await?;
+            }
+        }
+        return Ok(());
+    }
+    *missing = None;
+    if record.phase != Phase::Disabled {
+        *observed = None;
+        return Ok(());
+    }
+    let key = (record.epoch, record.round);
+    if observed.as_ref().is_none_or(|(prior, _)| *prior != key) {
+        *observed = Some((key, tokio::time::Instant::now()));
+    }
+    let candidate = (record.reports.len() >= record.listed.len().saturating_sub(1))
+        .then(|| {
+            record.reports.values().find(|candidate| {
+                candidate.position.lsn >= record.floor
+                    && record
+                        .target
+                        .is_none_or(|id| id == candidate.copy.member_id)
+                    && record
+                        .reports
+                        .values()
+                        .all(|report| report.position.can_follow(&candidate.position))
+            })
+        })
+        .flatten();
+    let mut candidate_ready = None;
+    if let Some(candidate) = candidate
+        && available(candidate.copy.member_id).await
+    {
+        candidate_ready = Some(candidate);
+    }
+    let command = if let Some(candidate) = candidate_ready {
+        Command::Select {
+            epoch: record.epoch,
+            round: record.round,
+            candidate: candidate.clone(),
+        }
+    } else if observed
+        .as_ref()
+        .is_some_and(|(_, start)| start.elapsed() >= Duration::from_secs(15))
+    {
+        Command::NewRound {
+            epoch: record.epoch,
+            round: record.round,
+        }
+    } else {
+        return Ok(());
+    };
+    tokio::time::timeout(PROBE, raft.client_write(command))
+        .await??
+        .data
+        .map_err(|reason| anyhow::anyhow!("Raft: {reason:?}"))
+}
+
+pub(super) async fn switch(peers: &Arc<Peers>, target: Option<u64>) -> anyhow::Result<()> {
+    let status = confirmed(peers).await?;
+    let record = &status.record;
+    ensure!(
+        record.protected,
+        "{}",
+        super::i18n::text("runner.switchUnprotected")
+    );
+    if matches!(record.phase, Phase::Selected(_)) {
+        ensure!(
+            record.target == target,
+            "{}",
+            super::i18n::text("runner.switchInProgress")
+        );
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    if let (Some(target), Some(primary)) = (target, record.active_copy()) {
+        let network = Network::member(peers);
+        let store = peers.store();
+        let own = store.get().id.parse() == Ok(primary.member_id);
+        let open = if own {
+            route::ready(store).is_ok()
+        } else {
+            matches!(network.send(primary.member_id, Request::Routing).await,
+                Ok(Reply::Routing(route)) if route.generation.is_some())
+        };
+        if open {
+            let answer = if own {
+                postgres::plan_switch(store, record.epoch, target).await
+            } else {
+                match network
+                    .send(
+                        primary.member_id,
+                        Request::PlanSwitch {
+                            epoch: record.epoch,
+                            target,
+                        },
+                    )
+                    .await
+                {
+                    Ok(Reply::Decision(None)) => Ok(()),
+                    Ok(Reply::Decision(Some(reason))) => Err(anyhow::anyhow!("{reason}")),
+                    Ok(_) => Err(anyhow::anyhow!("Invalid Raft decision reply")),
+                    Err(error) => Err(error.into()),
+                }
+            };
+            if answer.is_err()
+                && let Ok(status) = confirmed(peers).await
+            {
+                let current = &status.record;
+                if (current.epoch >= record.epoch && current.target == Some(target))
+                    || (current.epoch > record.epoch
+                        && current
+                            .active_copy()
+                            .is_some_and(|copy| copy.member_id == target))
+                {
+                    return Ok(());
+                }
+            }
+            return answer;
+        }
+    }
+    submit(
+        peers,
+        &status,
+        Command::Switch {
+            epoch: record.epoch,
+            target,
+        },
+    )
+    .await
 }
 
 async fn has_quorum(raft: &Raft) -> bool {
@@ -359,65 +616,84 @@ async fn change_membership(
     let Some(current) = configs.last() else {
         return Ok(());
     };
-    let Some(database) = database_id(members) else {
-        return Ok(());
-    };
-    let active: BTreeSet<_> = members
-        .active
-        .iter()
-        .filter_map(|m| m.id.parse::<u64>().ok())
-        .collect();
-    let single = BTreeSet::from([database]);
     let mut nodes: BTreeMap<_, _> = membership
         .nodes()
         .map(|(id, node)| (*id, node.clone()))
         .collect();
-    let desired_copies = copies(members);
     let next = if configs.len() > 1 {
         // The target of the committed joint entry survives leader changes.
         nodes.retain(|id, _| current.contains(id));
         vec![current.clone()]
-    } else if current.len() == 3
-        && (active.len() < 3
-            || !current.is_subset(&active)
-            || retiring.is_some_and(|id| current.contains(&id)))
-    {
-        vec![current.clone(), single]
-    } else if current == &single {
-        nodes.retain(|id, _| *id == database || desired_copies.contains(id));
-        if retiring.is_none()
-            && applied.record.primary.is_some()
-            && desired_copies.len() == 2
-            && desired_copies.is_subset(streaming)
-        {
-            let frontier = applied.membership.log_id();
-            let caught_up = {
-                let metrics = raft.metrics();
-                let metrics = metrics.borrow_watched();
-                desired_copies.iter().all(|id| {
-                    metrics
-                        .replication
-                        .as_ref()
-                        .and_then(|r| r.get(id))
-                        .and_then(Option::as_ref)
-                        .is_some_and(|matched| Some(matched) >= frontier.as_ref())
-                })
+    } else {
+        let active: BTreeSet<_> = members
+            .active
+            .iter()
+            .filter_map(|m| m.id.parse().ok())
+            .collect();
+        let caught_up = |id| {
+            let metrics = raft.metrics();
+            let metrics = metrics.borrow_watched();
+            metrics
+                .replication
+                .as_ref()
+                .and_then(|matches| matches.get(&id))
+                .and_then(Option::as_ref)
+                .is_some_and(|matched| Some(matched) >= applied.membership.log_id().as_ref())
+        };
+        if applied.record.protected {
+            let Some((retired, replacement)) =
+                protected_voter_swap(&applied.record, current, &active)
+            else {
+                return Ok(());
             };
-            if desired_copies.iter().all(|id| nodes.contains_key(id)) && caught_up {
-                vec![single, assigned(members)]
+            if nodes.contains_key(&replacement) && caught_up(replacement) {
+                let mut next = current.clone();
+                next.remove(&retired);
+                next.insert(replacement);
+                vec![current.clone(), next]
             } else {
-                nodes.extend(
-                    desired_copies
-                        .into_iter()
-                        .map(|id| (id, BasicNode::default())),
-                );
-                vec![single]
+                nodes.insert(replacement, BasicNode::default());
+                vec![current.clone()]
             }
         } else {
-            vec![single]
+            let Some(database) = database_id(members) else {
+                return Ok(());
+            };
+            let single = BTreeSet::from([database]);
+            let desired_copies = copies(members);
+            if current.len() == 3
+                && (active.len() < 3
+                    || !current.is_subset(&active)
+                    || retiring.is_some_and(|id| current.contains(&id)))
+            {
+                vec![current.clone(), single]
+            } else if current == &single {
+                nodes.retain(|id, _| *id == database || desired_copies.contains(id));
+                if retiring.is_none()
+                    && applied.record.primary.is_some()
+                    && desired_copies.len() == 2
+                    && desired_copies.is_subset(streaming)
+                {
+                    if desired_copies
+                        .iter()
+                        .all(|id| nodes.contains_key(id) && caught_up(*id))
+                    {
+                        vec![single, assigned(members)]
+                    } else {
+                        nodes.extend(
+                            desired_copies
+                                .into_iter()
+                                .map(|id| (id, BasicNode::default())),
+                        );
+                        vec![single]
+                    }
+                } else {
+                    vec![single]
+                }
+            } else {
+                return Ok(());
+            }
         }
-    } else {
-        return Ok(());
     };
     let proposed = Membership::new(next, nodes)?;
     if &proposed != membership {
@@ -433,6 +709,25 @@ async fn change_membership(
     Ok(())
 }
 
+fn protected_voter_swap(
+    record: &Record,
+    voters: &BTreeSet<u64>,
+    active: &BTreeSet<u64>,
+) -> Option<(u64, u64)> {
+    let retirement = record.retiring.as_ref()?;
+    let retired = retirement.member_id;
+    let replacement = retirement.replacement?;
+    let listing = record.listed.get(&replacement)?;
+    (record.phase == Phase::Active
+        && voters.len() == 3
+        && voters.contains(&retired)
+        && !voters.contains(&replacement)
+        && active.contains(&replacement)
+        && !record.listed.contains_key(&retired)
+        && record.replacement.as_ref() == Some(listing))
+    .then_some((retired, replacement))
+}
+
 pub(super) async fn remove(
     store: &Store,
     peers: &Arc<Peers>,
@@ -440,36 +735,152 @@ pub(super) async fn remove(
     body: RemoveRequest,
 ) -> anyhow::Result<()> {
     let node = store.get();
-    if node.role == MemberRole::Database {
-        return remove_on_database(store, upstream, body, &Network::member(peers)).await;
+    if store.record().protected {
+        return remove_protected(store, peers, upstream, &body).await;
     }
-    let target = body.id.parse::<u64>().ok();
-    let known = store
-        .consensus()
-        .and_then(|c| c.disk.applied().ok())
-        .is_some_and(|a| a.membership.voter_ids().any(|id| Some(id) == target));
-    let possible = target.is_some_and(|id| {
-        copies(&node.members).contains(&id)
-            || (node.members.active.len() < 3
-                && node
-                    .members
-                    .active
-                    .iter()
-                    .any(|m| m.id == body.id && m.role != MemberRole::Database))
-    });
-    if (known || possible)
-        && let Some(database) = database_id(&node.members)
-    {
-        return match Network::member(peers)
-            .send(database, Request::RemoveMember(body))
-            .await?
-        {
-            Reply::Removed(result) => result.map_err(anyhow::Error::msg),
-            _ => anyhow::bail!("无法识别成员移除响应"),
-        };
+    ensure!(
+        node.role == MemberRole::Database && node.operator_token().is_some(),
+        "请在初始机器仍为主库时使用本地移除命令，其他情况请使用平台管理"
+    );
+    remove_on_database(store, upstream, body, &Network::member(peers)).await
+}
+
+async fn remove_protected(
+    store: &Store,
+    peers: &Arc<Peers>,
+    upstream: &Upstream,
+    body: &RemoveRequest,
+) -> anyhow::Result<()> {
+    use super::i18n::text;
+
+    let node = store.get();
+    let own_id = node.id.parse::<u64>()?;
+    let member_id = body.id.parse::<u64>()?;
+    let status = confirmed(peers).await?;
+    let record = &status.record;
+    ensure!(
+        record
+            .active_copy()
+            .is_some_and(|copy| copy.member_id == own_id)
+            && node.operator_token().is_some(),
+        "{}",
+        text("clusterRemoveOnPrimary")
+    );
+    ensure!(own_id != member_id, "{}", text("clusterRemovePrimary"));
+    ensure!(
+        record
+            .retiring
+            .as_ref()
+            .is_none_or(|retiring| retiring.member_id == member_id),
+        "{}",
+        text("clusterRetirementPending")
+    );
+    if record.retiring.is_none() {
+        let replacement =
+            if status.voters.contains(&member_id) || record.listed.contains_key(&member_id) {
+                Some(
+                    record
+                        .replacement
+                        .as_ref()
+                        .filter(|copy| {
+                            copy.member_id != member_id && !status.voters.contains(&copy.member_id)
+                        })
+                        .context(text("clusterReplacementNotReady"))?
+                        .member_id,
+                )
+            } else {
+                None
+            };
+        let _: serde_json::Value = upstream.call("/remove/prepare", body).await?;
+        submit(
+            peers,
+            &status,
+            Command::Retire {
+                epoch: record.epoch,
+                member_id,
+                replacement,
+            },
+        )
+        .await?;
     }
-    let _: serde_json::Value = upstream.call("/remove", &body).await?;
-    Ok(())
+
+    let status = tokio::time::timeout(Duration::from_secs(40), async {
+        loop {
+            let status = confirmed(peers).await?;
+            let record = &status.record;
+            ensure!(
+                record
+                    .active_copy()
+                    .is_some_and(|copy| copy.member_id == own_id),
+                "{}",
+                text("clusterRemoveOnPrimary")
+            );
+            if !record.listed.contains_key(&member_id)
+                && !status.voters.contains(&member_id)
+                && store.route.borrow().retired.as_deref() == Some(body.id.as_str())
+            {
+                return anyhow::Ok(status);
+            }
+            if record.leaving.is_none()
+                && record.listed.len() == 3
+                && let Some(copy) = record.listed.get(&member_id)
+                && let Some(replacement) = record
+                    .retiring
+                    .as_ref()
+                    .and_then(|retiring| retiring.replacement)
+                && record
+                    .replacement
+                    .as_ref()
+                    .is_some_and(|copy| copy.member_id == replacement)
+            {
+                submit(
+                    peers,
+                    &status,
+                    Command::BeginLeaving {
+                        epoch: record.epoch,
+                        copy: copy.clone(),
+                    },
+                )
+                .await?;
+            }
+            tokio::time::sleep(EVERY).await;
+        }
+    })
+    .await;
+    let status = match status {
+        Ok(result) => result?,
+        Err(_) => {
+            if let Ok(status) = confirmed(peers).await
+                && let Some(leaving) = &status.record.leaving
+                && leaving.copy.member_id == member_id
+                && status
+                    .record
+                    .active_copy()
+                    .is_some_and(|copy| copy.member_id == own_id)
+            {
+                submit(
+                    peers,
+                    &status,
+                    Command::CancelLeaving {
+                        epoch: status.record.epoch,
+                        attempt: leaving.attempt,
+                    },
+                )
+                .await?;
+            }
+            anyhow::bail!("{}", text("clusterRetirementPending"));
+        }
+    };
+    let _: serde_json::Value = upstream.call("/remove", body).await?;
+    submit(
+        peers,
+        &status,
+        Command::FinishRetirement {
+            epoch: status.record.epoch,
+            member_id,
+        },
+    )
+    .await
 }
 
 async fn remove_on_database(
@@ -482,6 +893,11 @@ async fn remove_on_database(
     #[cfg(target_os = "linux")]
     let _maintenance = super::upgrade::ordinary(&store.dir)?;
     let node = store.get();
+    ensure!(
+        !node.protection_intent && !store.record().protected,
+        "{}",
+        super::i18n::text("clusterRetirementPending")
+    );
     ensure!(
         node.role == MemberRole::Database,
         "请在数据库主机处理成员移除"

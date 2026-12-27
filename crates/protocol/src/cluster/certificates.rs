@@ -107,6 +107,10 @@ pub fn public_key(key: &str) -> anyhow::Result<String> {
     Ok(hex(KeyPair::from_pem(key)?.public_key_raw()))
 }
 
+pub fn matches_public_key(spki: &[u8], registered: &str) -> bool {
+    unhex(registered).is_ok_and(|point| PublicKey(point).subject_public_key_info() == spki)
+}
+
 pub fn sign(key: &str, message: &[u8]) -> anyhow::Result<String> {
     Ok(hex(&SigningKey::sign(&KeyPair::from_pem(key)?, message)?))
 }
@@ -215,6 +219,18 @@ mod tests {
         ));
         assert!(!verify("zz", b"nonce and request", &signature));
         assert!(!verify(&public, b"nonce and request", "é1"));
+    }
+
+    #[test]
+    fn certificate_public_key_must_match_the_registered_key() {
+        let key = create_key().unwrap();
+        let spki = KeyPair::from_pem(&key).unwrap().subject_public_key_info();
+        assert!(matches_public_key(&spki, &public_key(&key).unwrap()));
+        assert!(!matches_public_key(
+            &spki,
+            &public_key(&create_key().unwrap()).unwrap()
+        ));
+        assert!(!matches_public_key(&spki, "04"));
     }
 
     #[test]

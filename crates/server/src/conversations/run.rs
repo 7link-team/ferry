@@ -206,7 +206,7 @@ async fn platform_call_with_slots(
         "method": arguments["method"].as_str().unwrap_or(if name == "ferry_discover" { "GET" } else { "" }),
         "path": arguments["path"].as_str().map(|path| path.split('?').next().unwrap_or("").to_owned()),
     });
-    let result: Result<Option<Value>> = async {
+    let result: Result<Option<Value>> = crate::members::ownership::with_token_origin(row.api_token_origin != 0, async {
         if request_id.is_empty() || request_id.len() > 128 || !["ferry_discover", "ferry_request", "ferry_ask_user"].contains(&name.as_str()) { return Err(invalid()); }
         let (tx, current, c) = leased(&s, &row, &owner).await?;
         if current.state != "running" { return Err(conflict()); }
@@ -320,7 +320,7 @@ async fn platform_call_with_slots(
         let value = crate::platform_tools::dispatch_as_agent(&s, scope, call, agent.id.into()).await?;
         super::threads::record(&s, &current, &method, &path, &value).await;
         Ok(Some(value))
-    }.await;
+    }).await;
     let value = match result {
         Ok(Some(value)) => value,
         Ok(None) => return (request_id, Value::Null),
@@ -1726,10 +1726,22 @@ fn account_event(
     )
 }
 
-pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>) -> Result<()> {
+pub(super) async fn execute(s: AppState, id: Id, stop: watch::Receiver<bool>) -> Result<()> {
     let Some((row, c, owner)) = claim(&s, id).await? else {
         return Ok(());
     };
+    let api_token = row.api_token_origin != 0;
+    crate::members::ownership::with_token_origin(api_token, execute_claimed(s, row, c, owner, stop))
+        .await
+}
+
+async fn execute_claimed(
+    s: AppState,
+    row: turns::Model,
+    c: conversations::Model,
+    owner: String,
+    mut stop: watch::Receiver<bool>,
+) -> Result<()> {
     let config: Configuration = serde_json::from_str(&c.config).map_err(|_| invalid())?;
     if config.runtime == Runtime::Api {
         return super::api::execute(s, row, c, owner, stop).await;
@@ -1954,11 +1966,17 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
     let mut pending_inputs = std::collections::VecDeque::<(Input, Option<i64>)>::new();
     let mut unhanded_steers = Vec::new();
     let workdir = request.cwd.clone();
+    let machine = crate::members::ownership::is_machine(&s.db, cli_host.into()).await?;
+    let revoked = crate::members::ownership::wait_for_revocation(|| async {
+        actor(&s, &row, &c).await?;
+        crate::members::ownership::require_machine_share(&s.db, cli_host.into(), row.workspace_id)
+            .await
+    });
+    tokio::pin!(revoked);
     let (cancel, cancelled) = watch::channel(false);
     let (events, mut receiver) = mpsc::channel(32);
     let (inputs, commands) = mpsc::channel(16);
-    let running = channel.agent(request, true, events, commands, cancelled);
-    tokio::pin!(running);
+    let mut running = channel.agent(request, true, events, commands, cancelled);
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut outcome = None;
@@ -2045,6 +2063,13 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
                         continue;
                     }
                     Some(event) = receiver.recv() => event,
+                    _ = &mut revoked, if machine && !stopping => {
+                        cancel.send_replace(true);
+                        tool_tasks.abort_all();
+                        outcome = Some(Outcome::Cancelled);
+                        failure = ApiError::forbidden().stored();
+                        break;
+                    }
                     _ = stop.changed(), if !stopping => {
                         text.flush(&s, &row, &owner).await?;
                         cancel.send_replace(true);
@@ -2076,7 +2101,7 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
                                 }
                                 pending_inputs.push_back((input, None));
                             }
-                            for (id, text) in super::steers::take(&s, row.id, &owner).await? {
+                            for (id, text) in super::steers::take(&s, row.id, &owner, machine).await? {
                                 pending_inputs.push_back((Input::Steer { text }, Some(id)));
                             }
                         }
@@ -2137,12 +2162,16 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
         }
         Ok(())
     }.await;
-    let flushed = text.flush(&s, &row, &owner).await;
     if wait_for_runner {
+        let _ = text.flush(&s, &row, &owner).await;
         cancel.send_replace(true);
         let _ = tokio::time::timeout(Duration::from_secs(85), &mut running).await;
         return Err(error(StatusCode::CONFLICT, "conversations.leaseLost"));
     }
+    if machine {
+        drop(running);
+    }
+    let flushed = text.flush(&s, &row, &owner).await;
     result?;
     flushed?;
     // Steers still waiting here never reached the CLI; settle queues them.

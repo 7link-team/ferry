@@ -42,6 +42,9 @@ const DRILL_DB: &str = "ferry-cluster-drill-postgres";
 const UPGRADE_DB: &str = "ferry-cluster-upgrade-postgres";
 const SOCKET: &str = "/run/ferry-db";
 
+#[path = "backup/disaster.rs"]
+pub(super) mod disaster;
+
 #[derive(Clone, Deserialize, Eq, PartialEq)]
 struct Manifest {
     id: String,
@@ -767,7 +770,7 @@ async fn make_backup(
 ) -> anyhow::Result<Manifest> {
     let node = store.get();
     ensure!(
-        node.role == ferry_protocol::cluster::members::MemberRole::Database && !node.removed,
+        store.is_primary(false) && super::failover::route::ready(store).is_ok(),
         "请在数据库主机上运行备份"
     );
     ensure!(!isolating(dir)?, "恢复隔离期间不能备份");
@@ -1235,7 +1238,11 @@ fi
 async fn drill(dir: &Path, store: &Store) -> anyhow::Result<()> {
     let _lock = acquire(dir)?;
     let mut state = State::load(dir)?;
-    if !due(state.last_test_restore, WEEK, now()) || isolating(dir)? {
+    if !store.is_primary(false)
+        || super::failover::route::ready(store).is_err()
+        || !due(state.last_test_restore, WEEK, now())
+        || isolating(dir)?
+    {
         return Ok(());
     }
     let Some(id) = state.last_id.as_deref() else {
@@ -1315,7 +1322,11 @@ pub(super) async fn schedule(dir: PathBuf, store: Arc<Store>) {
             continue;
         }
         let daily = async {
-            if store.get().id.is_empty() || isolating(&dir)? {
+            if store.get().id.is_empty()
+                || !store.is_primary(false)
+                || super::failover::route::ready(&store).is_err()
+                || isolating(&dir)?
+            {
                 return Ok::<_, anyhow::Error>(());
             }
             let state = State::load(&dir)?;

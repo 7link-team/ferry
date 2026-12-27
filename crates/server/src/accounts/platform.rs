@@ -102,20 +102,29 @@ pub async fn status(State(s): State<AppState>) -> Result<impl axum::response::In
         .await?
         .ok_or_else(ApiError::missing)?;
     let mail = super::mail::Configuration::read(&s, row.mail_config.as_deref())?;
-    Ok((
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(json!({
-            "required": row.initialized == 0,
-            "has_users": users::Entity::find().count(&s.db).await? > 0,
-            "registration_enabled": row.initialized != 0 && row.registration_enabled != 0,
-            "email_verification_required": mail.required(),
-            "password_reset": mail.available(),
-        })),
-    ))
+    let mut status = json!({
+        "required": row.initialized == 0,
+        "has_users": users::Entity::find().count(&s.db).await? > 0,
+        "registration_enabled": row.initialized != 0 && row.registration_enabled != 0,
+        "email_verification_required": mail.required(),
+        "password_reset": mail.available(),
+    });
+    if row.initialized == 0
+        && crate::node::is_cluster_machine()
+        && crate::entities::cluster_info::Entity::find_by_id(1)
+            .one(&s.db)
+            .await?
+            .is_some()
+    {
+        status["cluster_setup"] = json!(true);
+    }
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(status)))
 }
 #[derive(Deserialize)]
 pub struct Setup {
     token: String,
+    #[serde(default)]
+    run_applications_here: bool,
     #[serde(flatten)]
     credentials: auth::Credentials,
 }
@@ -196,7 +205,23 @@ pub async fn initialize(
         name,
         is_superadmin: true,
     };
-    audit(&s, &tx, &actor, "initialize", "platform", id, json!({})).await?;
+    if body.run_applications_here {
+        crate::members::opt_in_at_setup(&tx, id).await?;
+    }
+    audit(
+        &s,
+        &tx,
+        &actor,
+        "initialize",
+        "platform",
+        id,
+        if body.run_applications_here {
+            json!({"run_applications_here": true})
+        } else {
+            json!({})
+        },
+    )
+    .await?;
     tx.commit().await?;
     super::logins::succeeded(&s, auth::attempt(id.into(), "setup", &ip, &agent)).await;
     let _ = std::fs::remove_file(s.data_dir.join("setup-token"));
@@ -469,6 +494,7 @@ pub async fn update_user(
     State(s): State<AppState>,
     admin: Admin,
     Path(id): Path<Id>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<UserUpdate>,
 ) -> Result<Json<Value>> {
     if let Some(avatar) = &body.avatar {
@@ -504,20 +530,36 @@ pub async fn update_user(
             crate::i18n::Message::new("contexts.changed"),
         ));
     }
-    if old.active != 0
-        && old.is_superadmin != 0
-        && !(body.active && body.is_superadmin)
-        && users::Entity::find()
-            .filter(users::Column::Active.eq(1))
-            .filter(users::Column::IsSuperadmin.eq(1))
-            .count(&tx)
-            .await?
-            <= 1
-    {
-        return Err(ApiError::localized(
-            axum::http::StatusCode::CONFLICT,
-            crate::i18n::Message::new("platform.adminRequired"),
-        ));
+    let cluster = crate::node::is_cluster_machine();
+    if cluster && old.is_superadmin == 0 && body.is_superadmin {
+        super::reauth::require_header(
+            &s,
+            admin.0.session_id,
+            &headers,
+            super::reauth::Operation::GrantPlatformAdministrator,
+            Some(id),
+        )?;
+    }
+    let administrators = users::Entity::find()
+        .filter(users::Column::Active.eq(1))
+        .filter(users::Column::IsSuperadmin.eq(1));
+    if old.active != 0 && old.is_superadmin != 0 && !(body.active && body.is_superadmin) {
+        let remaining = administrators.filter(users::Column::Id.ne(i64::from(id)));
+        let has_administrator = if cluster {
+            remaining
+                .all(&tx)
+                .await?
+                .iter()
+                .any(|row| auth::has_local_password(&row.password_hash))
+        } else {
+            remaining.count(&tx).await? > 0
+        };
+        if !has_administrator {
+            return Err(ApiError::localized(
+                axum::http::StatusCode::CONFLICT,
+                crate::i18n::Message::new("platform.adminRequired"),
+            ));
+        }
     }
     let name = new_name.unwrap_or(&old.name).to_owned();
     let email = new_email.unwrap_or_else(|| old.email.clone());

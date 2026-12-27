@@ -192,11 +192,40 @@ async fn hand_over(s: AppState, session: String, mut socket: Socket) {
         )
         .await;
     }
-    if let Err(error) = verify_key(&s, &hello.host_id, &hello.key).await {
-        return reject(&mut socket, &error).await;
+    let host = match verify_key(&s, &hello.host_id, &hello.key).await {
+        Ok(host) => host,
+        Err(error) => return reject(&mut socket, &error).await,
+    };
+    let machine = match crate::members::ownership::is_machine(&s.db, host.id).await {
+        Ok(machine) => machine,
+        Err(error) => return reject(&mut socket, &error).await,
+    };
+    if machine {
+        if let Err(error) = crate::hosts::activity_record(
+            &s,
+            &s.db,
+            host.workspace_id.into(),
+            (0.into(), &host.name),
+            "runner-session",
+            "hosts",
+            host.id.into(),
+            json!({}),
+        )
+        .await
+        {
+            return reject(&mut socket, &error).await;
+        }
     }
     if let Some(cluster) = &s.cluster {
         match cluster.claim_session(&session, &hello.host_id).await {
+            Ok(forwarded) if machine => {
+                tokio::select! {
+                    _ = crate::cluster::bridge(socket, forwarded) => {}
+                    _ = crate::members::ownership::wait_for_revocation(
+                        || verify_key(&s, &hello.host_id, &hello.key)
+                    ) => {}
+                }
+            }
             Ok(forwarded) => crate::cluster::bridge(socket, forwarded).await,
             Err(error) => reject(&mut socket, &error).await,
         }

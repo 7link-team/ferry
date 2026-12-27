@@ -1,5 +1,8 @@
 use super::*;
-use crate::{agents::tests::setup, entities::hosts};
+use crate::{
+    agents::tests::setup,
+    entities::{hosts, workspaces},
+};
 use ferry_protocol::cluster::certificates::{
     create_authority, create_key, public_key, secret as random, sign, verify,
 };
@@ -8,6 +11,43 @@ use sea_orm::PaginatorTrait;
 struct Host {
     key: String,
     applicant: Applicant,
+}
+
+fn operator() -> LocalOperator {
+    LocalOperator(machine_actor("test machine (local root)"))
+}
+
+#[test]
+fn current_primary_overrides_the_bootstrap_role_for_database_access() {
+    let folder = tempfile::tempdir().unwrap();
+    let route = DatabaseRoute::new(folder.path());
+    let path = folder.path().join("database-route.json");
+    assert!(database_host(None, 1, "database"));
+    assert!(!database_host(Some(&route), 1, "database"));
+    std::fs::write(
+        &path,
+        br#"{"protected":false,"primary":"1","generation":"before"}"#,
+    )
+    .unwrap();
+    assert!(database_host(Some(&route), 1, "database"));
+    std::fs::write(
+        &path,
+        br#"{"protected":true,"primary":"2","generation":"after"}"#,
+    )
+    .unwrap();
+    assert!(!database_host(Some(&route), 1, "database"));
+    assert!(database_host(Some(&route), 2, "server"));
+}
+
+fn signed(key: &str, id: &str, path: &str, payload: impl serde::Serialize) -> Json<SignedCall> {
+    let mut proof = SignedCall {
+        id: id.into(),
+        sent_at: db::now(),
+        payload: Secret(serde_json::to_string(&payload).unwrap()),
+        signature: String::new(),
+    };
+    proof.signature = sign(key, &proof.message(path)).unwrap();
+    Json(proof)
 }
 
 fn host(address: &str) -> Host {
@@ -57,35 +97,38 @@ async fn first(s: &AppState) -> (Host, Identity) {
         ca_key: Secret(authority.key),
         node: host.applicant.clone(),
     };
-    let answer = register(State(s.clone()), NodeProgram, Json(body.clone())).await;
+    let answer = register(State(s.clone()), operator(), Json(body.clone())).await;
     let identity = answer.unwrap().0;
     // With every start again.
-    let answer = register(State(s.clone()), NodeProgram, Json(body.clone())).await;
+    let answer = register(State(s.clone()), operator(), Json(body.clone())).await;
     assert_eq!(answer.unwrap().0, identity);
     let mut foreign = body;
     foreign.cluster_id = "c-2".into();
-    let answer = register(State(s.clone()), NodeProgram, Json(foreign)).await;
+    let answer = register(State(s.clone()), operator(), Json(foreign)).await;
     assert_eq!(answer.unwrap_err().0, StatusCode::CONFLICT);
     (host, identity)
 }
 
 async fn token(s: &AppState, minutes: u32) -> String {
     let body = NewToken { minutes };
-    let answer = create_token(State(s.clone()), NodeProgram, Json(body)).await;
+    let answer = create_token(State(s.clone()), operator(), Json(body)).await;
     answer.unwrap().0.secret.0
 }
 
-async fn members(s: &AppState, id: &str, version: i64) -> Synced {
+async fn members(s: &AppState, key: &str, id: &str, version: i64) -> Synced {
     let body = Sync {
         id: id.into(),
-        serial: "aa".into(),
         paths: vec![],
         version,
     };
-    sync(State(s.clone()), NodeProgram, Json(body))
-        .await
-        .unwrap()
-        .0
+    sync(
+        State(s.clone()),
+        NodeProgram,
+        signed(key, id, "/sync", body),
+    )
+    .await
+    .unwrap()
+    .0
 }
 
 #[test]
@@ -120,8 +163,7 @@ async fn a_token_takes_in_one_key_and_answers_it_again() {
     let answer = decide(&s, &other.ask(&secret, now), now).await.unwrap();
     assert_eq!(answer, Err(Refused::UsedToken));
 
-    // A day after it has expired the key may still ask, then not any more.
-    let late = now + 3_600_000 + RETRY_MS - 1000;
+    let late = now + JOIN_LIFETIME_MS - 1000;
     let answer = decide(&s, &new.ask(&secret, late), late).await.unwrap();
     assert_eq!(answer.unwrap(), accepted);
     let answer = decide(&s, &new.ask(&secret, late + 2000), late + 2000).await;
@@ -189,20 +231,24 @@ async fn the_certificate_belongs_to_the_key_and_names_the_member() {
         id: identity.id.clone(),
         public_key: host.applicant.public_key.clone(),
     };
-    let renewed = renew(State(s.clone()), NodeProgram, Json(body))
-        .await
-        .unwrap()
-        .0;
+    let renewed = renew(
+        State(s.clone()),
+        NodeProgram,
+        signed(&host.key, &identity.id, "/renew", &body),
+    )
+    .await
+    .unwrap()
+    .0;
     assert_ne!(renewed.serial, identity.issued.serial);
     assert!(renewed.valid_until >= identity.issued.valid_until);
-    let body = Renew {
-        id: identity.id.clone(),
-        public_key: public_key(&create_key().unwrap()).unwrap(),
-    };
     assert!(
-        renew(State(s.clone()), NodeProgram, Json(body))
-            .await
-            .is_err()
+        renew(
+            State(s.clone()),
+            NodeProgram,
+            signed(&create_key().unwrap(), &identity.id, "/renew", &body)
+        )
+        .await
+        .is_err()
     );
     assert!(verify(
         &host.applicant.public_key,
@@ -216,7 +262,7 @@ async fn the_certificate_belongs_to_the_key_and_names_the_member() {
 #[tokio::test]
 async fn a_removed_member_is_told_so_and_everybody_else_hears_of_it() {
     let (_dir, s) = setup().await;
-    let (_, own) = first(&s).await;
+    let (seed, own) = first(&s).await;
     let now = db::now();
     let secret = token(&s, 60).await;
     let new = host("10.0.0.2");
@@ -224,7 +270,7 @@ async fn a_removed_member_is_told_so_and_everybody_else_hears_of_it() {
         .await
         .unwrap()
         .unwrap();
-    let Synced::Members(list) = members(&s, &own.id, 0).await else {
+    let Synced::Members(list) = members(&s, &seed.key, &own.id, 0).await else {
         panic!("a member");
     };
     assert_eq!(list.active.len(), 2);
@@ -233,7 +279,7 @@ async fn a_removed_member_is_told_so_and_everybody_else_hears_of_it() {
     // The list is asked for before, and answered because of the removal.
     let waiting = {
         let (s, id) = (s.clone(), own.id.clone());
-        tokio::spawn(async move { members(&s, &id, list.version).await })
+        tokio::spawn(async move { members(&s, &seed.key, &id, list.version).await })
     };
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!waiting.is_finished());
@@ -243,10 +289,10 @@ async fn a_removed_member_is_told_so_and_everybody_else_hears_of_it() {
             confirm_lost: None,
         })
     };
-    let kept = remove(State(s.clone()), NodeProgram, gone(&own.id)).await;
+    let kept = remove(State(s.clone()), operator(), gone(&own.id)).await;
     assert_eq!(kept.unwrap_err().0, StatusCode::CONFLICT, "it has the data");
     for _ in 0..2 {
-        remove(State(s.clone()), NodeProgram, gone(&joined.id))
+        remove(State(s.clone()), operator(), gone(&joined.id))
             .await
             .unwrap();
     }
@@ -256,7 +302,10 @@ async fn a_removed_member_is_told_so_and_everybody_else_hears_of_it() {
     };
     assert_eq!(list.active.len(), 1);
     assert_eq!(list.denied, [joined.issued.serial]);
-    assert!(matches!(members(&s, &joined.id, 0).await, Synced::Removed));
+    assert!(matches!(
+        members(&s, &new.key, &joined.id, 0).await,
+        Synced::Removed
+    ));
     let answer = decide(&s, &new.ask(&secret, now), now).await.unwrap();
     assert_eq!(
         answer,
@@ -272,7 +321,7 @@ async fn a_removed_member_is_told_so_and_everybody_else_hears_of_it() {
 }
 
 #[tokio::test]
-async fn members_become_hosts_of_the_first_workspace_whenever_it_appears() {
+async fn only_an_explicit_setup_opt_in_shares_the_first_machine() {
     let (_dir, s) = setup().await;
     hosts::Entity::delete_many().exec(&s.db).await.unwrap();
     first(&s).await;
@@ -297,23 +346,70 @@ async fn members_become_hosts_of_the_first_workspace_whenever_it_appears() {
             .unwrap();
         tx.commit().await.unwrap();
     };
-    tokio::join!(workspace("first-one"), join("10.0.0.3"));
+    workspace("first-one").await;
+    join("10.0.0.3").await;
+    assert_eq!(hosts::Entity::find().count(&s.db).await.unwrap(), 0);
+    opt_in_at_setup(&s.db, user).await.unwrap();
     workspace("second-one").await;
     join("10.0.0.4").await;
     let workspace = workspaces::Entity::find()
-        .filter(workspaces::Column::Slug.eq("first-one"))
+        .filter(workspaces::Column::Slug.eq("second-one"))
         .one(&s.db)
         .await
         .unwrap()
         .unwrap();
     let hosts = hosts::Entity::find().all(&s.db).await.unwrap();
-    assert_eq!(hosts.len(), 4);
+    assert_eq!(hosts.len(), 1);
     assert!(hosts.iter().all(|host| host.workspace_id == workspace.id));
     assert!(
         active(&s.db)
             .await
             .unwrap()
             .iter()
-            .all(|node| node.host_id > 0)
+            .all(|node| (node.host_id > 0) == (node.role == "database"))
+    );
+    let host = &hosts[0];
+    crate::node::TEST_CLUSTER_MACHINE
+        .scope((), async {
+            ownership::check_host(&s.db, host.id.into(), workspace.id.into(), false)
+                .await
+                .unwrap();
+            assert!(
+                ownership::check_host(&s.db, host.id.into(), workspace.id.into(), true)
+                    .await
+                    .is_err()
+            );
+            assert!(
+                ownership::check_host(&s.db, host.id.into(), 1.into(), false)
+                    .await
+                    .is_err()
+            );
+            assert!(ownership::protect_host(&s.db, host.id).await.is_err());
+        })
+        .await;
+    let machine = active(&s.db)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|machine| machine.host_id == host.id)
+        .unwrap();
+    let tx = s.db.begin().await.unwrap();
+    ownership::revoke_host(&s, &tx, &machine).await.unwrap();
+    tx.commit().await.unwrap();
+    assert!(
+        hosts::Entity::find_by_id(host.id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        nodes::Entity::find_by_id(machine.id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .host_id,
+        0
     );
 }

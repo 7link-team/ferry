@@ -140,6 +140,11 @@ pub(super) fn node(authority: &Authority, id: &str, role: MemberRole, at: Socket
         host_token: "01".repeat(32),
         certificates,
         database: None,
+        database_volume: None,
+        data_volume: None,
+        protection_intent: false,
+        promotion: None,
+        protected_record: None,
         raft_member: None,
         raft_retiring: None,
         #[cfg(target_os = "linux")]
@@ -405,35 +410,92 @@ async fn the_server_gets_its_secrets_in_files_and_trusts_only_the_gateway() {
     }
 }
 
-/// A client talks to the database only while the gate is open, and an open
-/// connection ends with it.
 #[tokio::test]
-async fn the_gate_ends_database_connections() {
+async fn a_route_change_disconnects_busy_sessions_before_the_new_primary_answers() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        while let Ok((mut stream, _)) = listener.accept().await {
-            tokio::spawn(async move {
-                let (mut read, mut write) = stream.split();
-                let _ = tokio::io::copy(&mut read, &mut write).await;
-            });
-        }
-    });
+
+    async fn database(tag: u8) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let length = stream.read_u32().await.unwrap();
+                    let mut startup = vec![0; length as usize - 4];
+                    stream.read_exact(&mut startup).await.unwrap();
+                    while stream.read_u8().await.is_ok() {
+                        if stream.write_u8(tag).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        (address, task)
+    }
+
+    async fn client(
+        open: &super::database::Gate,
+        store: &Arc<Store>,
+    ) -> (
+        tokio::io::DuplexStream,
+        tokio::task::JoinHandle<anyhow::Result<()>>,
+    ) {
+        let (mut near, far) = tokio::io::duplex(128);
+        let (gate, store) = (open.clone(), store.clone());
+        let task = tokio::spawn(async move { relay(far, gate, &store).await });
+        let settings = b"user\0ferry\0database\0ferry\0\0";
+        near.write_u32((settings.len() + 8) as u32).await.unwrap();
+        near.write_u32(196608).await.unwrap();
+        near.write_all(settings).await.unwrap();
+        (near, task)
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let authority = create_authority("c-1").unwrap();
+    let store = Arc::new(
+        Store::create(
+            dir.path(),
+            node(
+                &authority,
+                "1",
+                MemberRole::Database,
+                "127.0.0.1:7443".parse().unwrap(),
+            ),
+        )
+        .unwrap(),
+    );
+    let (first, first_task) = database(1).await;
+    let (second, second_task) = database(2).await;
     let (gate, open) = tokio::sync::watch::channel(None);
-    let (near, far) = tokio::io::duplex(1024);
-    relay(far, open.clone()).await.unwrap_err();
-    drop(near);
-    gate.send_replace(Some(address));
-    let (mut near, far) = tokio::io::duplex(1024);
-    let relaying = tokio::spawn(relay(far, open));
-    near.write_all(b"query").await.unwrap();
-    let mut answer = [0; 5];
-    near.read_exact(&mut answer).await.unwrap();
-    assert_eq!(&answer, b"query");
-    gate.send_replace(None);
-    relaying.await.unwrap().unwrap();
-    assert_eq!(near.read(&mut answer).await.unwrap(), 0);
+    let (_, far) = tokio::io::duplex(128);
+    assert!(relay(far, open.clone(), &store).await.is_err());
+    gate.send_replace(Some(first));
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let mut busy = Vec::new();
+        for _ in 0..12 {
+            let (mut connection, task) = client(&open, &store).await;
+            connection.write_u8(1).await.unwrap();
+            assert_eq!(connection.read_u8().await.unwrap(), 1);
+            busy.push((connection, task));
+        }
+        gate.send_replace(None);
+        gate.send_replace(Some(second));
+        for (mut connection, task) in busy {
+            task.await.unwrap().unwrap();
+            assert_eq!(connection.read(&mut [0]).await.unwrap(), 0);
+        }
+        let (mut connection, task) = client(&open, &store).await;
+        connection.write_u8(2).await.unwrap();
+        assert_eq!(connection.read_u8().await.unwrap(), 2);
+        gate.send_replace(None);
+        task.await.unwrap().unwrap();
+    })
+    .await
+    .unwrap();
+    first_task.abort();
+    second_task.abort();
 }
 
 #[tokio::test]

@@ -363,14 +363,22 @@ fn parse<T: serde::de::DeserializeOwned>(text: &str) -> Option<T> {
 struct Rule {
     row: rules::Model,
     trigger: Trigger,
+    api_token_origin: bool,
     conditions: Conditions,
     actions: Vec<Action>,
 }
 
 impl Rule {
     fn of(row: rules::Model) -> Option<Rule> {
+        let mut trigger = parse::<Value>(&row.trigger_config)?;
+        let api_token_origin = trigger
+            .as_object_mut()?
+            .remove("api_token")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         Some(Rule {
-            trigger: parse(&row.trigger_config)?,
+            trigger: serde_json::from_value(trigger).ok()?,
+            api_token_origin,
             conditions: parse(&row.conditions)?,
             actions: parse(&row.actions)?,
             row,
@@ -381,12 +389,16 @@ impl Rule {
 // ---------------------------------------------------------------- endpoints
 
 fn json_of(row: &rules::Model, actor: Option<&String>) -> Value {
+    let mut trigger = parse::<Value>(&row.trigger_config).unwrap_or(Value::Null);
+    if let Some(trigger) = trigger.as_object_mut() {
+        trigger.remove("api_token");
+    }
     json!({
         "id": Id::from(row.id),
         "name": row.name,
         "enabled": row.enabled == ENABLED,
         "proposed": row.enabled == PROPOSED,
-        "trigger": parse::<Value>(&row.trigger_config).unwrap_or(Value::Null),
+        "trigger": trigger,
         "conditions": parse::<Value>(&row.conditions).unwrap_or_else(|| json!({})),
         "actions": parse::<Value>(&row.actions).unwrap_or_else(|| json!([])),
         "source_text": row.source_text,
@@ -474,7 +486,7 @@ async fn parts(
     }
     let trigger: Trigger = match (body.trigger, current) {
         (Some(v), _) => serde_json::from_value(v).map_err(|_| rule_invalid())?,
-        (None, Some(row)) => parse(&row.trigger_config).ok_or_else(rule_invalid)?,
+        (None, Some(row)) => Rule::of(row.clone()).ok_or_else(rule_invalid)?.trigger,
         (None, None) => return Err(rule_invalid()),
     };
     let conditions: Conditions = match (body.conditions, current) {
@@ -498,6 +510,10 @@ async fn parts(
     // is checked against them now and again whenever it runs.
     check_actions(conn, scope, &actions).await?;
     let to_text = |v: Value| serde_json::to_string(&v).map_err(|_| rule_invalid());
+    let mut trigger = serde_json::to_value(&trigger).map_err(|_| rule_invalid())?;
+    if crate::members::ownership::via_token() {
+        trigger["api_token"] = json!(true);
+    }
     Ok(Parts {
         name,
         // Rules run without any Agent: one an Agent writes or changes is only
@@ -510,7 +526,7 @@ async fn parts(
                 None => current.map_or(ENABLED, |r| r.enabled),
             }
         },
-        trigger: to_text(serde_json::to_value(&trigger).map_err(|_| rule_invalid())?)?,
+        trigger: to_text(trigger)?,
         conditions: to_text(serde_json::to_value(&conditions).map_err(|_| rule_invalid())?)?,
         actions: to_text(serde_json::to_value(&actions).map_err(|_| rule_invalid())?)?,
         source_text,
@@ -972,11 +988,15 @@ async fn fire(
                 // Its own task: a chain of handlers calling rules calling
                 // handlers would otherwise nest ever deeper on one stack.
                 let (state, owned, item) = (s.clone(), rule.clone(), row.clone());
-                let task = tokio::spawn(CHAIN.scope(next, async move {
-                    let mut done = Vec::new();
-                    let outcome = perform(&state, &owned, &item, run_id, &mut done).await;
-                    (outcome, done)
-                }));
+                let token = crate::members::ownership::via_token() || rule.api_token_origin;
+                let task = tokio::spawn(CHAIN.scope(
+                    next,
+                    crate::members::ownership::with_token_origin(token, async move {
+                        let mut done = Vec::new();
+                        let outcome = perform(&state, &owned, &item, run_id, &mut done).await;
+                        (outcome, done)
+                    }),
+                ));
                 match task.await {
                     Ok((Ok(()), done)) => ("succeeded", String::new(), done),
                     Ok((Err(error), done)) => ("failed", error_text(&error), done),
@@ -1291,7 +1311,11 @@ pub(crate) async fn scan_workspace(s: &AppState, workspace: i64, now: i64) -> Re
                 when: when.into(),
                 key: format!("{when}:{}", row.due_date),
             };
-            fire(s, &rules, workspace, row.id, &event).await?;
+            crate::members::ownership::with_token_origin(
+                row.api_token_origin != 0,
+                fire(s, &rules, workspace, row.id, &event),
+            )
+            .await?;
         }
     }
     Ok(())

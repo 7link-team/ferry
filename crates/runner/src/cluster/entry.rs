@@ -8,7 +8,10 @@ use super::{
     node::Store,
 };
 use anyhow::Context;
-use ferry_protocol::cluster::members::{INTERNAL, internal_secret};
+use ferry_protocol::cluster::{
+    certificates,
+    members::{INTERNAL, SignedCall, internal_secret},
+};
 use futures_util::future::BoxFuture;
 use http_body_util::{BodyExt, Full, combinators::BoxBody};
 use hyper::{
@@ -50,6 +53,7 @@ pub(super) struct Upstream {
     way: Way,
     /// Shown to the server by this program itself, never for a browser.
     secret: String,
+    operator_secret: String,
 }
 
 enum Way {
@@ -59,7 +63,10 @@ enum Way {
         lookup: Lookup,
         known: Mutex<Option<SocketAddr>>,
     },
-    Remote(Arc<Peers>),
+    Routed {
+        local: Arc<Upstream>,
+        peers: Arc<Peers>,
+    },
     Web {
         local: Arc<Upstream>,
         peers: Arc<Peers>,
@@ -86,8 +93,8 @@ impl Upstream {
         Self::by(Way::Local { lookup, known }, store)
     }
 
-    pub(super) fn remote(peers: Arc<Peers>, store: &Store) -> Self {
-        Self::by(Way::Remote(peers), store)
+    pub(super) fn routed(local: Arc<Self>, peers: Arc<Peers>, store: &Store) -> Self {
+        Self::by(Way::Routed { local, peers }, store)
     }
 
     pub(super) fn web(local: Arc<Self>, peers: Arc<Peers>, store: &Store) -> Self {
@@ -101,19 +108,34 @@ impl Upstream {
     }
 
     fn by(way: Way, store: &Store) -> Self {
-        let secret = internal_secret(&store.get().master_key);
-        Self { way, secret }
+        let node = store.get();
+        let secret = internal_secret(&node.master_key);
+        let operator_secret = node.operator_token().unwrap_or_default();
+        Self {
+            way,
+            secret,
+            operator_secret,
+        }
     }
 
     pub(super) async fn connect(&self) -> anyhow::Result<Box<dyn Io>> {
         match &self.way {
-            Way::Remote(peers) => Ok(Box::new(peers.dial(Purpose::Server).await?)),
+            Way::Routed { local, peers } => {
+                let store = peers.store();
+                super::failover::route::ready(store)?;
+                if store.is_primary(false) {
+                    local.connect_local().await
+                } else {
+                    Ok(Box::new(peers.dial(Purpose::Server).await?))
+                }
+            }
             Way::Local { .. } => self.connect_local().await,
             Way::Web { local, peers } => {
                 anyhow::ensure!(
                     !peers.removed() && !peers.store().get().removed,
                     "此主机已被移出集群"
                 );
+                super::failover::route::ready(peers.store())?;
                 match local.connect_ready().await {
                     Ok(stream) => Ok(stream),
                     Err(_) => Ok(Box::new(peers.dial_web().await?)),
@@ -165,13 +187,39 @@ impl Upstream {
         body: &B,
     ) -> anyhow::Result<A> {
         let body = Full::new(Bytes::from(serde_json::to_vec(body)?));
-        let request = Request::post(format!("{INTERNAL}{path}"))
+        let mut request = Request::post(format!("{INTERNAL}{path}"))
             .header(header::HOST, "localhost")
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::AUTHORIZATION, format!("Bearer {}", self.secret))
-            .header("x-ferry-request", "1")
-            .body(body)?;
+            .header("x-ferry-request", "1");
+        if matches!(
+            path,
+            "/register" | "/tokens" | "/remove" | "/remove/prepare"
+        ) && !self.operator_secret.is_empty()
+        {
+            request = request.header("x-ferry-local-operator", self.operator_secret.as_str());
+        }
+        let request = request.body(body)?;
         self.ask(request).await
+    }
+
+    pub(super) async fn call_as<A: DeserializeOwned>(
+        &self,
+        node: &super::node::Node,
+        path: &str,
+        body: &impl Serialize,
+    ) -> anyhow::Result<A> {
+        let mut proof = SignedCall {
+            id: node.id.clone(),
+            sent_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_millis()
+                .try_into()?,
+            payload: ferry_protocol::cluster::Secret(serde_json::to_string(body)?),
+            signature: String::new(),
+        };
+        proof.signature = certificates::sign(&node.certificates.node_key, &proof.message(path))?;
+        self.call(path, &proof).await
     }
 
     async fn ask<A: DeserializeOwned>(&self, request: Request<Full<Bytes>>) -> anyhow::Result<A> {

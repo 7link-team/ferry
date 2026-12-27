@@ -81,6 +81,13 @@ enum Command {
         #[arg(long)]
         s3_credentials: Option<PathBuf>,
     },
+    Protect,
+    Failover {
+        machine: Option<u64>,
+    },
+    Recover {
+        copy: Option<String>,
+    },
     Pause,
     Continue,
     Leave {
@@ -111,10 +118,10 @@ enum Command {
         #[arg(long)]
         first: String,
     },
-    /// Create a token with which one more host can join.
+    /// Create a one-hour token with which one more host can join.
     Token {
-        /// How long it can be used.
-        #[arg(long, default_value_t = 24 * 60, value_parser = clap::value_parser!(u32).range(1..=7 * 24 * 60))]
+        /// Token lifetime in minutes. Only 60 is accepted.
+        #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(60..=60))]
         minutes: u32,
     },
     /// Take a member out of the cluster: its connections end at once and its
@@ -184,6 +191,10 @@ enum Action {
     Rollback,
     /// Look at the image again.
     Redeploy,
+    Protect,
+    Failover {
+        machine: Option<u64>,
+    },
     Token {
         minutes: u32,
     },
@@ -308,6 +319,17 @@ pub(crate) fn dispatch(container: bool) -> anyhow::Result<()> {
             }
         }
         Command::Token { minutes } => return token(&directory(&state_dir), minutes),
+        Command::Recover { copy } => {
+            #[cfg(target_os = "linux")]
+            return installation::recover(&state_dir, copy.as_deref());
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = copy;
+                bail!("集群主机需要 Linux");
+            }
+        }
+        Command::Protect => Action::Protect,
+        Command::Failover { machine } => Action::Failover { machine },
         Command::Remove { node, confirm_lost } => Action::Remove {
             id: node,
             confirm_lost,
@@ -375,6 +397,9 @@ pub(crate) fn dispatch(container: bool) -> anyhow::Result<()> {
     }
     #[cfg(not(target_os = "linux"))]
     let _ = status_json;
+    if matches!(action, Action::Failover { .. }) {
+        eprintln!("{}", super::i18n::text("runner.switchLoss"));
+    }
     let mut answer = match runtime()?.block_on(ask(&dir, &action)) {
         Ok(answer) => answer,
         // Reading is still possible, and is when it is needed most.
@@ -404,7 +429,7 @@ pub(crate) fn dispatch(container: bool) -> anyhow::Result<()> {
         && Store::load(&dir)
             .ok()
             .flatten()
-            .is_some_and(|store| store.get().role == MemberRole::Database)
+            .is_some_and(|store| store.is_primary(false))
     {
         let status = super::backup::status(&dir)?;
         if status["outside_machine"] != true {
@@ -715,6 +740,13 @@ async fn manage(cluster: &super::Cluster, action: Action) -> anyhow::Result<Opti
         Action::Remove { id, confirm_lost } => running.remove(&id, confirm_lost).await?,
         Action::Renew { recovery } => running.renew(recovery.as_ref()).await?,
         Action::Redeploy => running.redeploy(),
+        Action::Protect => {
+            #[cfg(target_os = "linux")]
+            running.protect().await?;
+            #[cfg(not(target_os = "linux"))]
+            bail!("集群主机需要 Linux");
+        }
+        Action::Failover { machine } => running.failover(machine).await?,
         Action::Probe | Action::Status | Action::Resume | Action::Rollback => {}
     }
     Ok(None)

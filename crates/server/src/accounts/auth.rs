@@ -373,6 +373,14 @@ pub(crate) fn verify(password: &str, stored: &str) -> bool {
         .unwrap_or(false)
 }
 
+pub(crate) fn has_local_password(stored: &str) -> bool {
+    PasswordHash::new(stored).is_ok_and(|hash| {
+        matches!(hash.algorithm.as_str(), "argon2id" | "argon2i" | "argon2d")
+            && hash.salt.is_some()
+            && hash.hash.is_some()
+    })
+}
+
 /// The stored form of a login email: trimmed and lower-cased.
 pub(crate) fn email(raw: &str) -> Result<String> {
     let email = raw.trim().to_lowercase();
@@ -969,11 +977,15 @@ pub async fn me(
     } else {
         Value::Null
     };
-    Ok(Json(json!({
+    let mut identity = json!({
         "user": {"avatar": super::preferences::avatars(&s.db, vec![i64::from(account.user.id)]).await?.remove(&i64::from(account.user.id)), "id": account.user.id, "email": account.user.email, "name": account.user.name, "is_superadmin": account.user.is_superadmin},
         "workspaces": workspaces,
         "session": session,
-    })))
+    });
+    if account.user.is_superadmin && crate::node::is_cluster_machine() {
+        identity["cluster_machine_alerts"] = json!(true);
+    }
+    Ok(Json(identity))
 }
 
 /// The signed-in user's own account, as a single-record form (`/api/profile/1`,

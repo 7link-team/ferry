@@ -882,6 +882,13 @@ impl ArtifactStore {
             )
         {
             tracing::warn!(%error, "cluster file operation failed");
+            if let Some(unknown) = error
+                .chain()
+                .find_map(|cause| cause.downcast_ref::<sea_orm::DbErr>())
+                .and_then(crate::error::database_outcome_unknown)
+            {
+                return unknown;
+            }
             return storage_unavailable();
         }
         crate::error::ApiError::missing()

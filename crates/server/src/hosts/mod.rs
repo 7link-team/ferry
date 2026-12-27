@@ -786,6 +786,10 @@ pub async fn update_host(
         .one(&tx)
         .await?
         .ok_or_else(ApiError::missing)?;
+    crate::members::ownership::usable(&tx, &existing, scope.workspace_id).await?;
+    if name != existing.name {
+        crate::members::ownership::protect_host(&tx, existing.id).await?;
+    }
     Box::pin(crate::conversations::admission::host_update(&tx, &existing)).await?;
     let jump = validate_jump(
         &tx,
@@ -908,7 +912,7 @@ pub async fn update_host(
 /// Both the single and the batch delete route through here: putting the guard
 /// only on the one the report mentions leaves the sibling path still able to
 /// orphan a pipeline's target.
-async fn host_is_free(
+pub(crate) async fn host_is_free(
     conn: &impl sea_orm::ConnectionTrait,
     workspace_id: &Id,
     id: &Id,
@@ -1026,6 +1030,7 @@ pub async fn delete_host(
     let id = id.parse::<Id>().map_err(|_| ApiError::missing())?;
     scope.require("hosts.delete")?;
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
+    crate::members::ownership::protect_host(&tx, id.into()).await?;
     host_is_free(&tx, &scope.workspace_id, &id).await?;
     let affected = hosts::Entity::delete_many()
         .filter(hosts::Column::WorkspaceId.eq(scope.workspace_id))
@@ -1074,6 +1079,7 @@ pub async fn bulk_delete_hosts(
         // Inside the transaction, so a pipeline created concurrently either
         // blocks this delete or is not yet visible to it — and a refusal rolls
         // back every delete in the batch rather than leaving it half applied.
+        crate::members::ownership::protect_host(&transaction, (*id).into()).await?;
         host_is_free(&transaction, &scope.workspace_id, id).await?;
         let affected = hosts::Entity::delete_many()
             .filter(hosts::Column::WorkspaceId.eq(scope.workspace_id))
@@ -1517,7 +1523,7 @@ pub(crate) async fn activity_record(
 }
 
 pub(crate) fn activity_actor_name(actor_id: i64, name: &str) -> String {
-    if actor_id == 0 {
+    if actor_id == 0 && !name.ends_with(" (local root)") {
         crate::i18n::render(
             crate::i18n::current_locale(),
             &crate::i18n::Message::new("activity.systemActor"),

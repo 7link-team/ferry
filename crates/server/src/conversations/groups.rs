@@ -1227,6 +1227,7 @@ pub(super) async fn queue_turn(
             native_session_id: String::new(),
             candidate_session: String::new(),
             error: String::new(),
+            api_token_origin: i64::from(crate::members::ownership::via_token()),
             usage: "null".into(),
             decisions: "{}".into(),
             created_at: now,

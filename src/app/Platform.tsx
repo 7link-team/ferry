@@ -19,6 +19,7 @@ import { ResourceTable } from "./resources/ResourceTable";
 import { PlatformServerNodes } from "./PlatformServerNodes";
 import { MobileNavigation } from "./MobileNavigation";
 import { PlatformActivity } from "./PlatformActivity";
+import { MachineJoinAlerts } from "./pages/NotificationCenter";
 import { PlatformMonitor, monitorSections } from "./PlatformMonitor";
 import { PlatformScheduler } from "./PlatformScheduler";
 import { PlatformLogins } from "./LoginHistory";
@@ -40,7 +41,7 @@ export const myRole = (relation: string | undefined, role: string | undefined) =
   relation === "owner" ? commonText("resource-domain:platform.ownerSelf") : relation === "member" ? commonText("resource-domain:platform.joined", { role }) : commonText("resource-domain:platform.notMember");
 /** One list for the side menu and the phone menu, so that neither misses an entry. */
 const monitorMenu = ["server-nodes", "scheduler", ...monitorSections, "geoip", "logins", "activity"];
-const labels: Record<string, string> = { workspaces: "resource-domain:platform.workspaces", users: "resource-domain:platform.users", "marketplace-sources": "resource-domain:platform.marketplaceSources", monitor: "resource-domain:monitor.title", settings: "resource-domain:platform.settings" };
+const labels: Record<string, string> = { workspaces: "resource-domain:platform.workspaces", users: "resource-domain:platform.users", "marketplace-sources": "resource-domain:platform.marketplaceSources", monitor: "resource-domain:monitor.title", settings: "resource-domain:platform.settings", "notification-inbox": "notifications:notification.inbox" };
 const permissions = new Set(["users.update", "workspaces.create", "workspaces.update", "settings.update", "marketplace-sources.create", "marketplace-sources.update", "marketplace-sources.delete", "marketplace-sources.sync"]);
 const edit = { kind: "edit", label: "编辑", labelKey: "common-domain:common.edit", to: (r: Row) => ({ id: r.id, mode: "edit" as const }) } as const;
 const view = { kind: "view", label: "查看", labelKey: "common-domain:common.view", to: (r: Row) => ({ id: r.id, mode: "view" as const }) } as const;
@@ -230,7 +231,7 @@ export function Platform({ identity, reload, headerActions }: { identity: Identi
   const legacySiteSection = route.item === "settings" ? new URLSearchParams(location.search).get("section") : null;
   const legacyServerNodes = route.item === "settings" && new URLSearchParams(location.search).get("section") === "server-nodes";
   const serverNodes = route.item === "monitor" && (!route.id || route.id === "server-nodes");
-  const item = route.workspace === "_platform" ? route.item : "workspaces";
+  const item = route.workspace === "_platform" && (route.item !== "notification-inbox" || identity.cluster_machine_alerts) ? route.item : "workspaces";
   useEffect(() => {
     if (legacySiteSection === "页脚设置" || legacySiteSection === "页面脚本") {
       navigate(route, {...Object.fromEntries(new URLSearchParams(location.search)), section:"site", form_tab:legacySiteSection === "页脚设置" ? "footer" : "scripts"}, {replace:true});
@@ -244,7 +245,7 @@ export function Platform({ identity, reload, headerActions }: { identity: Identi
   if (!identity.user.is_superadmin) return <div className="p-6 space-y-4"><div className="flex justify-end">{headerActions}</div><p>{commonText("resource-domain:platform.forbidden")}</p><Button onClick={() => navigate({ workspace: identity.workspaces[0]?.id ?? "", mode: "list" }, {})}>{commonText("common-domain:shell.backWorkspace")}</Button></div>;
   if (item === "server-nodes" || legacyServerNodes) return null;
   const form = item === "users" ? platformUserForm(route.mode === "edit") : forms[item]!;
-  const mobileItems = Object.entries(labels).map(([key, label]) => {
+  const mobileItems = Object.entries(labels).filter(([key]) => key !== "notification-inbox" || identity.cluster_machine_alerts).map(([key, label]) => {
     const target = {workspace:"_platform",item:key,mode:key==="settings"?"edit" as const:key==="monitor"?"view" as const:"list" as const,...(key==="settings"?{id:"1"}:key==="monitor"?{id:"server-nodes"}:{})};
     return {key,label:commonText(label),href:href(target,{}),onClick:(event:React.MouseEvent<HTMLAnchorElement>)=>{if(event.button||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();navigate(target,{});}};
   });
@@ -265,7 +266,7 @@ export function Platform({ identity, reload, headerActions }: { identity: Identi
         {monitorMenu.map(section => <a key={section} className={`rounded px-3 py-2 text-sm ${(route.id ?? "server-nodes") === section ? "bg-accent font-medium" : "text-muted-foreground hover:bg-accent/50"}`} aria-current={(route.id ?? "server-nodes") === section ? "page" : undefined} href={href({workspace:"_platform",item:"monitor",id:section,mode:"view"},{})} onClick={event=>{if(event.button||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();navigate({workspace:"_platform",item:"monitor",id:section,mode:"view"},{});}}>{commonText(section === "server-nodes" ? "resource-domain:platform.serverNodes" : `resource-domain:monitor.${section}`)}</a>)}
       </nav>}
     <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto p-5">
-      {item === "monitor" ? serverNodes ? <PlatformServerNodes /> : route.id === "activity" ? <PlatformActivity /> : route.id === "logins" ? <PlatformLogins /> : route.id === "geoip" ? <PlatformGeoip /> : route.id === "scheduler" ? <PlatformScheduler /> : <PlatformMonitor key={route.id ?? "database"} section={route.id ?? "database"} /> : route.mode === "list" && item !== "settings" ? <ResourceTable key={item} config={lists[item]!} workspace="_platform" permissions={permissions} />
+      {item === "notification-inbox" ? <div className="min-h-0 flex-1 overflow-auto"><MachineJoinAlerts standalone /></div> : item === "monitor" ? serverNodes ? <PlatformServerNodes /> : route.id === "activity" ? <PlatformActivity /> : route.id === "logins" ? <PlatformLogins /> : route.id === "geoip" ? <PlatformGeoip /> : route.id === "scheduler" ? <PlatformScheduler /> : <PlatformMonitor key={route.id ?? "database"} section={route.id ?? "database"} /> : route.mode === "list" && item !== "settings" ? <ResourceTable key={item} config={lists[item]!} workspace="_platform" permissions={permissions} />
         : <div className="min-h-0 min-w-0 space-y-8 overflow-auto"><ResourceForm key={`${item}/${route.id}/${route.mode}/${settingsRevision}`} config={form} workspace="_platform" permissions={permissions} editInPlace={item === "settings"}
           onSaved={() => { if (item === "settings") {setSettingsRevision(value => value + 1); toast.success(commonText("resource-domain:platform.saved")); window.dispatchEvent(new Event(FOOTER_UPDATED));} reload(); }} /></div>}
     </main>

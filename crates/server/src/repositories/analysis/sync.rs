@@ -241,6 +241,8 @@ pub(super) async fn run_claim(s: &AppState, claim: Claim) -> Result<()> {
             result => result,
         }
     };
+    let process =
+        crate::members::ownership::with_token_origin(claim.job.api_token_origin != 0, process);
     let result = with_heartbeat(s, &claim, process, std::time::Duration::from_secs(20)).await;
     finish(s, &claim, result).await
 }

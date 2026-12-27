@@ -95,6 +95,8 @@ pub(crate) struct World {
     pub(crate) replica_free: Option<u64>,
     #[cfg(target_os = "linux")]
     pub(crate) replica_system: Option<String>,
+    #[cfg(target_os = "linux")]
+    pub(crate) promoted: bool,
     /// Distinct journals seen on disk, as phase and volume states.
     pub(crate) journals: Vec<(String, Vec<(String, Volume)>)>,
     calls: usize,
@@ -124,7 +126,7 @@ impl Fake {
 
     /// Every use of the host goes through here. A stop is a call that never
     /// returns; the test then drops the executor.
-    async fn call<T>(
+    pub(super) async fn call<T>(
         &self,
         use_it: impl FnOnce(&mut World) -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {

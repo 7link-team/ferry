@@ -40,6 +40,23 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
+pub(crate) fn names_host(definition: &str, host: i64, group: i64) -> bool {
+    let Ok(graph) = serde_json::from_str::<Value>(definition) else {
+        return false;
+    };
+    graph["nodes"].as_array().into_iter().flatten().any(|node| {
+        let node = self::host::effective(&graph, node);
+        let target = self::host::target(&node);
+        target == Some((host, false))
+            || (group > 0 && target == Some((group, true)))
+            || node
+                .pointer("/params/host_id")
+                .and_then(Value::as_str)
+                .and_then(|id| id.parse::<i64>().ok())
+                == Some(host)
+    })
+}
+
 const SPEC: Spec = Spec {
     search: &["name", "description"],
     filters: &["group_id", "lifecycle"],

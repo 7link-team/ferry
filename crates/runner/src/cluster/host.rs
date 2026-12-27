@@ -352,11 +352,8 @@ impl Host for Docker {
 
     #[cfg(target_os = "linux")]
     async fn primary_sql(&self, sql: &str) -> Answer<String> {
-        // The existing primary has POSTGRES_PASSWORD. Its value never appears in an exec argument.
-        let shell = r#"export PGPASSWORD="$POSTGRES_PASSWORD"
-exec psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d postgres"#;
         let name = container::name(super::database::ROLE);
-        private_exec(&name, shell, sql).await
+        postgres_sql(&name, sql).await
     }
 
     #[cfg(target_os = "linux")]
@@ -441,6 +438,25 @@ fi"#;
         };
         check.await.map_err(|error| format!("{error:#}"))
     }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) async fn postgres_sql(name: &str, sql: &str) -> Answer<String> {
+    database_sql(name, "postgres", sql).await
+}
+
+#[cfg(target_os = "linux")]
+pub(super) async fn database_sql(name: &str, database: &str, sql: &str) -> Answer<String> {
+    ensure!(
+        matches!(database, "postgres" | "ferry"),
+        "Unsupported database"
+    );
+    let shell = format!(
+        r#"export PGPASSWORD="${{POSTGRES_PASSWORD:-}}"
+export PGOPTIONS="-c synchronous_commit=local"
+exec psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d {database}"#
+    );
+    private_exec(name, &shell, sql).await
 }
 
 #[cfg(target_os = "linux")]

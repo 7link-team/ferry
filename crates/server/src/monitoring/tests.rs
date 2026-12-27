@@ -663,6 +663,7 @@ async fn blueprint_fixture(base: i64) -> (tempfile::TempDir, AppState) {
                 expected_hash: String::new(),
                 state: "succeeded".into(),
                 output: String::new(),
+                api_token_origin: 0,
                 triggered_by: 1,
                 started_at: 0,
                 finished_at: 0,

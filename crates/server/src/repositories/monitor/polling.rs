@@ -736,6 +736,7 @@ mod tests {
                     workspace_id: 1,
                     generation: 1,
                     completed_generation: 1,
+                    api_token_origin: 0,
                     state: "complete".into(),
                     cursor: String::new(),
                     retry_at: 0,

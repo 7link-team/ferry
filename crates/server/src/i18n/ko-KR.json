@@ -1,4 +1,5 @@
 {
+  "error.databaseOutcomeUnknown": "확인 전에 데이터베이스 연결이 끊겼습니다. 다시 시도하기 전에 변경 사항이 저장되었는지 확인하세요.",
   "restore.cronJobs": "Cron 일정",
   "restore.schedulerTasks": "스케줄러 작업",
   "restore.marketplace": "마켓플레이스 소스",

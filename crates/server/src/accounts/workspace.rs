@@ -1358,7 +1358,7 @@ pub(crate) async fn create_in(
     })
     .exec(conn)
     .await?;
-    crate::node::adopt(s, conn, id, crate::node::host()).await?;
+    crate::members::share_from_setup(s, conn, id, user_id).await?;
     crate::maintenance::seed(s, conn, id).await?;
     crate::templates::seed_examples(s, conn, id).await?;
     Ok(json!({"id": id, "slug": slug, "name": name, "join_code": code, "timezone":timezone}))

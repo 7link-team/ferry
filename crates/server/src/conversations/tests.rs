@@ -173,7 +173,7 @@ async fn p1_commit_steers() {
         )
         .await
         .unwrap();
-        let taken = steers::take(&s, row.id, &owner).await.unwrap();
+        let taken = steers::take(&s, row.id, &owner, false).await.unwrap();
         assert_wakes(&mut wakes, 0);
         if state == "delivered" {
             steers::delivered(&s, taken[0].0).await.unwrap();

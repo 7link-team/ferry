@@ -195,6 +195,13 @@ async fn seen_recently(s: &AppState, host: &Host) -> Result<bool> {
 /// not connected, so the operator gets a readable HTTP error instead of a
 /// socket that opens and immediately closes.
 pub async fn open(s: &AppState, host: &Host) -> Result<Box<dyn HostChannel>> {
+    crate::members::ownership::check_host(
+        &s.db,
+        host.id,
+        host.workspace_id,
+        crate::members::ownership::via_token(),
+    )
+    .await?;
     while !connected(s, host).await? {
         if !starting(SERVING.get().copied()) || !seen_recently(s, host).await? {
             return Err(offline(&host.name));
@@ -233,10 +240,11 @@ impl RunnerChannel {
                     .fence_condition(&self.host_id, fence),
             );
         }
-        if registration.is_empty() || !self._lease.valid() || query.one(&self.db).await?.is_none() {
+        if registration.is_empty() || !self._lease.valid() {
             return Err(unsupported());
         }
-        Ok(())
+        let host = query.one(&self.db).await?.ok_or_else(unsupported)?;
+        crate::members::ownership::usable(&self.db, &host, self.workspace.into()).await
     }
 
     async fn check_owner(
@@ -316,6 +324,16 @@ impl RunnerChannel {
                     crate::cluster::diagnostic(cluster.transport_name(), "open", "owner_missing");
                     offline(&self.name)
                 })?;
+            if crate::members::ownership::is_machine(
+                &self.db,
+                self.host_id.parse().map_err(|_| unsupported())?,
+            )
+            .await?
+            {
+                let info = owner.info.as_ref().ok_or_else(unsupported)?;
+                self.check_host(&info.worktree.registration, Some(&owner.fence))
+                    .await?;
+            }
             if installation.is_some() || kind == wire::SessionKind::AgentWorktree {
                 self.check_owner(&owner, installation).await?;
             }

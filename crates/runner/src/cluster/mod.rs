@@ -177,6 +177,14 @@ impl Cluster {
         self.node.is_some()
     }
 
+    pub(crate) fn shared_host(&self) -> Option<String> {
+        self.share_grant().map(|(host, _)| host)
+    }
+
+    pub(crate) fn share_grant(&self) -> Option<(String, tokio::time::Instant)> {
+        self.node.as_ref().and_then(|node| node.share_grant())
+    }
+
     /// The plan the host has last taken on.
     fn current(&self) -> Option<Arc<Plan>> {
         self.shared.view.borrow().plan.clone()

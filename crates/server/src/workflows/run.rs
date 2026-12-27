@@ -462,8 +462,12 @@ async fn create_as(
     prepared.attach(&store, &tx, "execution", execution).await?;
     let number = executions::next_workflow_number(&tx, scope.workspace_id).await?;
     let now = db::now();
+    let mut context = json!({"version":1,"start_asset":asset.id,"origin_agent_id":crate::platform_tools::current_agent()});
+    if crate::members::ownership::via_token() {
+        context["api_token"] = json!(true);
+    }
     let context = s.vault.seal(
-        &json!({"version":1,"start_asset":asset.id,"origin_agent_id":crate::platform_tools::current_agent()}).to_string(),
+        &context.to_string(),
         &context_aad(workflow.workspace_id, execution),
     )?;
     let run = runs::Model {
@@ -639,6 +643,34 @@ async fn request_cancel_in(
     Ok(Some(
         crate::holes::revoke_source(tx, "workflow", run.id, None).await?,
     ))
+}
+
+pub(crate) async fn cancel_queued_for_machine(
+    tx: &sea_orm::DatabaseTransaction,
+    workspace: i64,
+    host: i64,
+) -> Result<Vec<i64>> {
+    let pending = runs::Entity::find()
+        .filter(runs::Column::WorkspaceId.eq(workspace))
+        .filter(runs::Column::State.is_in(["queued", "waiting"]))
+        .lock_exclusive()
+        .all(tx)
+        .await?;
+    let mut previews = Vec::new();
+    for execution in pending {
+        let revision = definition_revisions::Entity::find_by_id(execution.revision_id)
+            .filter(definition_revisions::Column::WorkspaceId.eq(workspace))
+            .one(tx)
+            .await?;
+        if revision.is_some_and(|revision| super::names_host(&revision.definition, host, 0)) {
+            previews.extend(
+                request_cancel_in(tx, &execution, 0)
+                    .await?
+                    .unwrap_or_default(),
+            );
+        }
+    }
+    Ok(previews)
 }
 
 pub async fn list(
@@ -1236,6 +1268,10 @@ fn dispatch<'a>(
             &context_aad(run.workspace_id, run.id),
         )?)
         .map_err(|_| ApiError::missing())?;
+        let dispatch = crate::members::ownership::with_token_origin(
+            context["api_token"].as_bool().unwrap_or(false),
+            dispatch_inner(s, backend, lease, stop),
+        );
         if let Some(id) = context
             .get("origin_agent_id")
             .filter(|value| !value.is_null())
@@ -1244,27 +1280,22 @@ fn dispatch<'a>(
                 serde_json::from_value(id.clone()).map_err(|_| ApiError::forbidden())?;
             let scope =
                 Scope::for_actor(s, run.workspace_id.into(), run.triggered_by.into()).await?;
-            crate::platform_tools::delegated_future(
-                s,
-                scope,
-                agent_id,
-                dispatch_inner(s, backend, lease, stop),
-            )
-            .await
-            // A run started by an Agent is bounded by the Agent role; say so rather
-            // than reporting the user's own permission as revoked.
-            .map_err(|error| {
-                if matches!(error.0, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
-                    ApiError::localized(
-                        StatusCode::FORBIDDEN,
-                        Message::new("workflow.agentPermission"),
-                    )
-                } else {
-                    error
-                }
-            })
+            crate::platform_tools::delegated_future(s, scope, agent_id, dispatch)
+                .await
+                // A run started by an Agent is bounded by the Agent role; say so rather
+                // than reporting the user's own permission as revoked.
+                .map_err(|error| {
+                    if matches!(error.0, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+                        ApiError::localized(
+                            StatusCode::FORBIDDEN,
+                            Message::new("workflow.agentPermission"),
+                        )
+                    } else {
+                        error
+                    }
+                })
         } else {
-            dispatch_inner(s, backend, lease, stop).await
+            dispatch.await
         }
     })
 }

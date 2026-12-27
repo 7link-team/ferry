@@ -37,7 +37,6 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 const RECORD: &str = "upgrade.json";
 const HOST_RECORD: &str = "upgrade-host.json";
 const MARKER: &str = "maintenance";
-const VOLUMES: &str = "upgrade-volumes.json";
 const DATABASE_HOLD: &str = "upgrade-database.hold";
 const REBUILD: &str = "upgrade-replicas.json";
 const QUICK: Duration = Duration::from_secs(30);
@@ -156,10 +155,11 @@ pub(super) struct Volumes {
 }
 
 pub(super) fn volumes(dir: &Path) -> anyhow::Result<Volumes> {
-    Ok(read(&dir.join(VOLUMES))?.unwrap_or_else(|| Volumes {
-        database: database::VOLUME.into(),
-        files: node::DATA_VOLUME.into(),
-    }))
+    let node = Store::load(dir)?.context(message("upgradeIdentity"))?.get();
+    Ok(Volumes {
+        database: node.database_volume().into(),
+        files: node.data_volume().into(),
+    })
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -1618,7 +1618,10 @@ async fn restore_database(
         }
         host.remove(id).await?;
     }
-    save(dir, VOLUMES, &restored)?;
+    peers.store().update(|node| {
+        node.database_volume = Some(restored.database.clone());
+        node.data_volume = Some(restored.files.clone());
+    })?;
     erase(dir, DATABASE_HOLD)?;
     Ok(())
 }

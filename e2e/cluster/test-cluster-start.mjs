@@ -85,6 +85,10 @@ class Browser {
           done({ status: response.statusCode, text, json });
         });
       });
+      request.on('upgrade', (response, socket) => {
+        socket.destroy();
+        done({ status: response.statusCode, text: '' });
+      });
       request.on('error', fail);
       request.on('timeout', () => request.destroy(new Error('no answer')));
       request.end(data);
@@ -107,13 +111,21 @@ const command = async (browser, workspace, node, hostname = must('hostname')) =>
   const result = await browser.ok('POST', `/api/workspaces/${workspace}/nodes/${node}/commands`, { command: 'echo "ran on $(hostname)"', timeout_seconds: 30 });
   assert(JSON.stringify(result).includes(`ran on ${hostname}`));
 };
+const machineAction = async (browser, machine, action, operation, body) => {
+  const { proof } = await browser.ok('POST', '/api/platform/reauth', {
+    operation, target_id: machine.id, password: person.password,
+  });
+  return browser.ok('POST', `/api/platform/machines/${machine.id}/${action}`, body, { 'x-ferry-reauth': proof });
+};
 
 /** From the printed link to a first command on this machine. */
 const setUp = async (port, ca, link, hostname = must('hostname')) => {
   assert(link.startsWith(`https://${address}:${port}/#setup=`), link);
   const browser = new Browser(port, ca);
   assert.match(await browser.ok('GET', '/'), /<div id="root">/);
-  assert.equal((await browser.ok('GET', '/api/setup')).required, true);
+  const setup = await browser.ok('GET', '/api/setup');
+  assert.equal(setup.required, true);
+  assert.equal(setup.cluster_setup, true);
   assert.equal((await browser.send('POST', '/api/setup', { ...person, token: 'f'.repeat(64) })).status, 403);
   await browser.ok('POST', '/api/setup', { ...person, token: link.split('#setup=')[1] }, { 'x-forwarded-for': '198.51.100.7' });
   assert.equal(browser.secure, true, 'the session cookie is only sent over HTTPS');
@@ -121,14 +133,45 @@ const setUp = async (port, ca, link, hostname = must('hostname')) => {
   const logins = JSON.stringify(await browser.ok('GET', '/api/profile/logins'));
   assert(logins.includes(address) && !logins.includes('198.51.100.7'), `the client's own address is recorded: ${logins}`);
   const workspace = (await browser.ok('POST', '/api/workspaces', { name: 'First', slug: `first-${suffix}` })).id;
+  const root = `/api/workspaces/${workspace}`;
+  const { items: [machine] } = await browser.ok('GET', '/api/platform/machines');
+  assert.equal(machine.share, null);
+  assert.deepEqual((await browser.ok('GET', `${root}/nodes`)).items, []);
+  assert.equal((await browser.send('GET', `${root}/nodes/${machine.id}/terminal-sessions`, undefined, {
+    connection: 'Upgrade', upgrade: 'websocket',
+    'sec-websocket-version': '13', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
+  })).status, 404);
+  assert.equal((await browser.send('POST', `${root}/nodes/${machine.id}/commands`,
+    { command: 'hostname', timeout_seconds: 10 })).status, 404);
+  const { token } = await browser.ok('POST', '/api/profile/tokens', { name: 'Ownership check', workspace_id: workspace });
+  const apiToken = { cookie: '', authorization: `Bearer ${token}` };
+  assert.equal((await browser.send('POST', `${root}/nodes/${machine.id}/commands`,
+    { command: 'hostname', timeout_seconds: 10 }, apiToken)).status, 404);
+  const pipelineBody = host => ({
+    name: 'Ownership probe', definition_format: 'github-actions',
+    definition: JSON.stringify({ on: { workflow_dispatch: {} }, jobs: { probe: {
+      'runs-on': 'self-hosted', steps: [{ run: 'hostname', shell: 'bash' }],
+    } } }),
+    executor_bindings: [{ job_id: 'probe', target_kind: 'host', target_ref: host, image: 'host' }],
+  });
+  const pipeline = await browser.send('POST', `${root}/pipelines`, pipelineBody(machine.id));
+  assert(pipeline.status >= 400, 'an unshared machine cannot be a pipeline target');
+  const shared = await machineAction(browser, machine, 'share', 'share_machine', {
+    workspace_id: workspace, confirm_name: machine.name,
+  });
   const node = await until(async () => {
     const { items } = await browser.ok('GET', `/api/workspaces/${workspace}/nodes`);
     assert.equal(items.length, 1);
     return items[0].state === 'online' && items[0];
   }, 'this machine appears as a host', 90);
   assert.equal(node.name, hostname);
+  assert.equal(node.id, shared.host_id);
+  assert.equal((await browser.send('POST', `${root}/nodes/${node.id}/commands`,
+    { command: 'hostname', timeout_seconds: 10 }, apiToken)).status, 403);
+  const sharedPipeline = await browser.ok('POST', `${root}/pipelines`, pipelineBody(node.id));
+  assert.equal((await browser.send('POST', `${root}/pipelines/${sharedPipeline.id}/runs`, {}, apiToken)).status, 403);
   await command(browser, workspace, node.id, hostname);
-  return { browser, workspace, node: node.id };
+  return { browser, workspace, node: node.id, machine };
 };
 const build = async (name, files, text) => {
   const directory = join(work, name);
@@ -209,7 +252,8 @@ COPY --chmod=0755 docker-shim /usr/local/bin/docker
     const response=await new Browser(port,caCertificate).send('GET','/api/ready');
     return response.status===200;
   },'registered member deploys the Direct plan',180);
-  const { browser: signedIn, workspace, node: own } = await setUp(port, caCertificate, link);
+  const { browser: signedIn, workspace, node: own, machine } = await setUp(port, caCertificate, link);
+  let replacementHost = own;
   const monitor=await signedIn.ok('GET','/api/platform/monitor/nats');
   assert.equal(monitor.transport,'direct');
   assert.deepEqual(monitor.peers,{});
@@ -226,7 +270,9 @@ COPY --chmod=0755 docker-shim /usr/local/bin/docker
     await page.goto(url+'/api/status');
     await page.evaluate(path=>{
       window.terminalOutput='';
+      window.terminalClosed=false;
       const socket=new WebSocket(path);
+      socket.onclose=()=>{window.terminalClosed=true;};
       socket.binaryType='arraybuffer';
       socket.onopen=()=>socket.send(new TextEncoder().encode('printf "SINGLE_%s\\n" $((2+3))\r'));
       socket.onmessage=event=>{
@@ -236,6 +282,14 @@ COPY --chmod=0755 docker-shim /usr/local/bin/docker
       };
     },`wss://${address}:${port}/api/workspaces/${workspace}/nodes/${own}/terminal-sessions`);
     await page.waitForFunction(()=>window.terminalOutput.includes('SINGLE_5'),{},{timeout:30000});
+    await machineAction(signedIn, machine, 'unshare', 'unshare_machine', { confirm: true });
+    await page.waitForFunction(()=>window.terminalClosed,{},{timeout:5000});
+    const share = await machineAction(signedIn, machine, 'share', 'share_machine', {
+      workspace_id: workspace, confirm_name: machine.name,
+    });
+    await until(async () => (await signedIn.ok('GET', `/api/workspaces/${workspace}/nodes`)).items
+      .some(node => node.id === share.host_id && node.state === 'online'), 'the explicitly reshared host is online', 90);
+    replacementHost = share.host_id;
   }finally{await chromium.close();}
   console.log('PASS single-member Direct monitor and interactive terminal over HTTPS');
   console.log('PASS the setup link creates the administrator, and this machine runs a command');
@@ -268,7 +322,7 @@ COPY --chmod=0755 docker-shim /usr/local/bin/docker
   const browser = await until(() => login(port, caCertificate), 'everything returns', 240);
   assert.equal((await browser.ok('GET', '/api/me')).workspaces[0].id, workspace);
   await until(async () => (await browser.ok('GET', `/api/workspaces/${workspace}/nodes`)).items[0].state === 'online', 'the host is back', 90);
-  await command(browser, workspace, own);
+  await command(browser, workspace, replacementHost);
   assert.deepEqual(['ferry', 'database'].map(name => container(name).Id), before, 'the same containers with the same data');
   console.log('PASS Docker and the service restart, and everything returns');
 

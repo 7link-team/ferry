@@ -137,6 +137,7 @@ export interface Workspace {
 export interface Identity {
   user: { id: string; email: string; name: string; is_superadmin: boolean; avatar?: AvatarValue | null | undefined };
   workspaces: Workspace[];
+  cluster_machine_alerts?: boolean;
 }
 
 export interface Status {

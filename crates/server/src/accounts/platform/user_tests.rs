@@ -85,6 +85,7 @@ async fn save(s: &AppState, id: i64, body: Value) -> Result<Json<Value>> {
         State(s.clone()),
         admin(1),
         Path(id.into()),
+        Default::default(),
         Json(serde_json::from_value(body).unwrap()),
     )
     .await
@@ -342,6 +343,7 @@ async fn someone_who_is_no_longer_an_administrator_changes_nothing() {
         State(s.clone()),
         admin(2),
         Path(1.into()),
+        Default::default(),
         Json(serde_json::from_value(body).unwrap()),
     )
     .await
@@ -356,4 +358,30 @@ async fn someone_who_is_no_longer_an_administrator_changes_nothing() {
     );
     assert_eq!(stored(&s, 1).await.name, "Owner 1");
     assert_eq!(sessions_of(&s, 1).await, [10, 11]);
+}
+
+#[tokio::test]
+async fn final_local_admin_cannot_be_disabled_or_demoted() {
+    let (_dir, s) = fixture().await;
+    users::Entity::update_many()
+        .col_expr(users::Column::IsSuperadmin, Expr::value(1_i64))
+        .col_expr(users::Column::PasswordHash, Expr::value(""))
+        .filter(users::Column::Id.eq(2))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let original = stored(&s, 1).await;
+    for (active, is_superadmin) in [(false, true), (true, false)] {
+        let error = crate::node::TEST_CLUSTER_MACHINE.scope((), save(
+            &s,
+            1,
+            json!({
+                "version": original.version, "active": active, "is_superadmin": is_superadmin,
+            }),
+        ))
+        .await
+        .unwrap_err();
+        assert_eq!(error.0, StatusCode::CONFLICT);
+        assert_eq!(stored(&s, 1).await, original);
+    }
 }

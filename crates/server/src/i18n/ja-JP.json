@@ -1,4 +1,5 @@
 {
+  "error.databaseOutcomeUnknown": "確認前にデータベース接続が切断されました。再試行する前に、変更が保存されたか確認してください。",
   "restore.cronJobs": "Cron のスケジュール",
   "restore.schedulerTasks": "スケジューラのタスク",
   "restore.marketplace": "マーケットプレイスの配信元",
