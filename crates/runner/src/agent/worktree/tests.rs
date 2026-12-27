@@ -2919,3 +2919,231 @@ fn refusal_preserves_everything_and_recheck_requires_both_pointers_gone() {
     assert_eq!(r.branch_kept, Some(true));
     assert_eq!(r.head_oid, Some(f.tree.repo.oid));
 }
+
+#[test]
+fn result_diff_merges_all_layers_and_keeps_the_real_store_and_index_unchanged() {
+    let mut f = Fixture::new();
+    f.create();
+    let target = &f.tree.target;
+    fs::write(target.join("committed"), "committed change\n").unwrap();
+    raw(target, &["add", "committed"]);
+    raw(target, &["commit", "-qm", "committed"]);
+
+    fs::write(target.join("sub/file"), "staged version\n").unwrap();
+    fs::write(target.join("staged"), "staged addition\n").unwrap();
+    raw(target, &["add", "sub/file", "staged"]);
+    fs::write(target.join("sub/file"), "working version\n").unwrap();
+    fs::write(target.join("café with spaces"), "untracked addition\n").unwrap();
+    fs::write(target.join("hidden"), "ignored\n").unwrap();
+    let index = f.tree.admin().unwrap().join("index");
+    let index_before = fs::read(&index).unwrap();
+    let objects = || raw(target, &["count-objects", "-v"]);
+    let objects_before = objects();
+    let scratch = || fs::read_dir(&f.state).unwrap().count();
+    let scratch_before = scratch();
+
+    let result = diff::result_preview(&f.tree, || {})
+        .unwrap()
+        .result_diff
+        .unwrap();
+    assert_eq!(result.base_oid, f.tree.repo.oid);
+    assert!(!result.truncated);
+    assert_eq!(result.files.len(), 4);
+    for (path, status, content) in [
+        ("committed", w::FileStatus::Added, "+committed change"),
+        ("staged", w::FileStatus::Added, "+staged addition"),
+        ("sub/file", w::FileStatus::Modified, "+working version"),
+        (
+            "café with spaces",
+            w::FileStatus::Added,
+            "+untracked addition",
+        ),
+    ] {
+        let file = result.files.iter().find(|file| file.path == path).unwrap();
+        assert_eq!(file.status, status);
+        let patch = file.patch.as_deref().unwrap();
+        assert!(patch.contains(content), "{patch}");
+        assert!(!patch.contains("staged version"));
+    }
+    assert_eq!(objects(), objects_before);
+    assert_eq!(fs::read(&index).unwrap(), index_before);
+    assert_eq!(scratch(), scratch_before);
+
+    raw(target, &["add", "-A"]);
+    raw(target, &["commit", "-qm", "working version"]);
+    assert_eq!(
+        raw(target, &["rev-parse", "HEAD^{tree}"]),
+        result.result_oid
+    );
+    let after = diff::result_preview(&f.tree, || {})
+        .unwrap()
+        .result_diff
+        .unwrap();
+    assert_eq!(after.result_oid, result.result_oid);
+    assert_eq!(json!(after), json!(result));
+}
+
+#[test]
+fn result_diff_preserves_the_real_split_index() {
+    let mut f = Fixture::new();
+    f.create();
+    let target = &f.tree.target;
+    fs::write(target.join("sub/file"), "staged\n").unwrap();
+    raw(target, &["add", "sub/file"]);
+    raw(target, &["update-index", "--split-index"]);
+    fs::write(target.join("sub/file"), "working\n").unwrap();
+
+    let admin = f.tree.admin().unwrap();
+    let shared = fs::read_dir(admin)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("sharedindex.")
+        })
+        .unwrap();
+    fs::File::open(&shared)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(10))
+        .unwrap();
+    let before = fs::metadata(&shared).unwrap().modified().unwrap();
+    let shared_bytes = fs::read(&shared).unwrap();
+    let index_bytes = fs::read(admin.join("index")).unwrap();
+
+    let result = diff::result_preview(&f.tree, || {})
+        .unwrap()
+        .result_diff
+        .unwrap();
+    assert_eq!(result.files.len(), 1);
+    assert!(
+        result.files[0]
+            .patch
+            .as_deref()
+            .unwrap()
+            .contains("+working")
+    );
+    assert_eq!(fs::metadata(&shared).unwrap().modified().unwrap(), before);
+    assert_eq!(fs::read(&shared).unwrap(), shared_bytes);
+    assert_eq!(fs::read(admin.join("index")).unwrap(), index_bytes);
+}
+
+#[test]
+fn result_diff_rejects_a_change_while_reading_and_cleans_the_object_store() {
+    let mut f = Fixture::new();
+    f.create();
+    let target = &f.tree.target;
+    let index = f.tree.admin().unwrap().join("index");
+    let index_before = fs::read(&index).unwrap();
+    let objects = || raw(target, &["count-objects", "-v"]);
+    let objects_before = objects();
+    let scratch_before = fs::read_dir(&f.state).unwrap().count();
+    fs::write(target.join("untracked"), "first\n").unwrap();
+    let err = diff::result_preview(&f.tree, || {
+        fs::write(target.join("untracked"), "later\n").unwrap();
+    })
+    .unwrap_err();
+    assert_eq!(session::error(&err), w::STALE_PREVIEW);
+    assert_eq!(objects(), objects_before);
+    assert_eq!(fs::read(&index).unwrap(), index_before);
+    assert_eq!(fs::read_dir(&f.state).unwrap().count(), scratch_before);
+
+    let err = diff::result_preview(&f.tree, || {
+        raw(target, &["add", "untracked"]);
+    })
+    .unwrap_err();
+    assert_eq!(session::error(&err), w::STALE_PREVIEW);
+}
+
+#[test]
+fn result_diff_lists_binary_large_and_non_utf8_files_and_caps_the_file_count() {
+    let mut f = Fixture::new();
+    f.create();
+    let target = &f.tree.target;
+    fs::write(target.join("a-binary"), b"nul\0byte").unwrap();
+    fs::write(target.join("a-oversized"), vec![b'x'; 256 * 1024 + 1]).unwrap();
+    fs::write(target.join("a-invalid"), [0xff]).unwrap();
+    for i in 0..200 {
+        fs::write(target.join(format!("z-{i:03}")), "").unwrap();
+    }
+    let result = diff::result_preview(&f.tree, || {})
+        .unwrap()
+        .result_diff
+        .unwrap();
+    assert!(result.truncated);
+    assert_eq!(result.files.len(), 200);
+    for (path, binary, reason) in [
+        ("a-binary", true, w::ResultOmission::Binary),
+        ("a-oversized", false, w::ResultOmission::FileLimit),
+        ("a-invalid", true, w::ResultOmission::NonUtf8),
+    ] {
+        let file = result.files.iter().find(|file| file.path == path).unwrap();
+        assert_eq!(file.binary, binary);
+        assert_eq!(file.omitted, Some(reason));
+        assert!(file.patch.is_none());
+    }
+}
+
+#[test]
+fn result_diff_bounds_the_response_and_keeps_later_paths() {
+    let mut f = Fixture::new();
+    f.create();
+    for i in 0..8 {
+        fs::write(
+            f.tree.target.join(format!("large-{i}")),
+            "\\\"".repeat(100 * 1024),
+        )
+        .unwrap();
+    }
+    fs::write(f.tree.target.join("small"), "small\n").unwrap();
+    let result = diff::result_preview(&f.tree, || {})
+        .unwrap()
+        .result_diff
+        .unwrap();
+    assert_eq!(result.files.len(), 9);
+    assert!(result.truncated);
+    assert!(
+        result
+            .files
+            .iter()
+            .any(|f| f.omitted == Some(w::ResultOmission::ResponseLimit))
+    );
+    assert!(
+        result
+            .files
+            .last()
+            .unwrap()
+            .patch
+            .as_ref()
+            .unwrap()
+            .contains("+small")
+    );
+    assert!(serde_json::to_vec(&result).unwrap().len() <= 1024 * 1024);
+}
+
+#[test]
+fn result_diff_reports_a_deletion_separately_from_new_descendants() {
+    let mut f = Fixture::new();
+    f.create();
+    let file = f.tree.target.join("sub/file");
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    fs::write(file.join("new"), "new child\n").unwrap();
+    let result = diff::result_preview(&f.tree, || {})
+        .unwrap()
+        .result_diff
+        .unwrap();
+    assert_eq!(result.files.len(), 2);
+    let deleted = &result.files[0];
+    assert_eq!(deleted.path, "sub/file");
+    assert_eq!(deleted.status, w::FileStatus::Deleted);
+    let patch = deleted.patch.as_deref().unwrap();
+    assert!(patch.contains("-base"));
+    assert!(!patch.contains("new child"));
+    let added = &result.files[1];
+    assert_eq!(added.path, "sub/file/new");
+    assert_eq!(added.status, w::FileStatus::Added);
+    assert!(added.patch.as_deref().unwrap().contains("+new child"));
+}

@@ -2618,3 +2618,91 @@ async fn p1_commit_worktrees_r7_delayed_cancel_cannot_unfreeze_readded_member_at
         json!({"removing":false,"version":new.version+1})
     );
 }
+
+#[tokio::test]
+async fn result_diff_denies_a_conversation_member_who_is_not_the_sponsor() {
+    let (_dir, s, room, _, other) = crate::conversations::tests::sponsored_room().await;
+    let t = protected(&s, room).await;
+    let error = result_diff(&s, &other, room, t.id.into())
+        .await
+        .unwrap_err();
+    assert_eq!(error.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn result_diff_denies_the_sponsor_without_hosts_files() {
+    use crate::entities::workspace_roles;
+    let (_dir, s, room) = crate::conversations::tests::seeded().await;
+    let t = protected(&s, room).await;
+    let scope = crate::agents::tests::admin(1);
+    let mut permissions = scope.permissions.clone();
+    assert!(permissions.remove("hosts.files"));
+    workspace_roles::Entity::update_many()
+        .col_expr(
+            workspace_roles::Column::Permissions,
+            sea_orm::sea_query::Expr::value(json!(permissions).to_string()),
+        )
+        .filter(workspace_roles::Column::Id.eq(1))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let error = result_diff(&s, &scope, room, t.id.into())
+        .await
+        .unwrap_err();
+    assert_eq!(error.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn result_diff_redacts_paths_and_patch_text_without_changing_line_count() {
+    let (_dir, s, room) = crate::conversations::tests::seeded().await;
+    let t = protected(&s, room).await;
+    let canonical = format!("/state/worktrees/1/{}/sub", t.id);
+    let patch = format!(
+        "@@ -1 +1,3 @@\n-old\n+{canonical}/file\n+/source/sub\n+{} {}\n",
+        "c".repeat(64),
+        t.installation_id
+    );
+    let path = format!("sub/{}.txt", t.installation_id);
+    let base = "b".repeat(40);
+    let tx = crate::variables::transaction(&s, 1.into()).await.unwrap();
+    let answer = worktree::Response {
+        status: "ok".into(),
+        head_oid: Some(base.clone()),
+        result_diff: Some(worktree::ResultDiff {
+            base_oid: base,
+            result_oid: "e".repeat(40),
+            files: vec![worktree::ResultFile {
+                path,
+                status: worktree::FileStatus::Modified,
+                binary: false,
+                patch: Some(patch.clone()),
+                omitted: None,
+            }],
+            truncated: false,
+        }),
+        ..Default::default()
+    };
+    let result = apply_result_diff(tx, t.clone(), answer).await.unwrap();
+    let file = &result.files[0];
+    assert_eq!(file.path, "sub/….txt");
+    let redacted = file.patch.as_deref().unwrap();
+    assert_eq!(redacted, public_text(&t, None, &patch).unwrap());
+    assert_eq!(redacted, "@@ -1 +1,3 @@\n-old\n+…/file\n+…/sub\n+… …\n");
+    assert_eq!(redacted.lines().count(), patch.lines().count());
+}
+
+#[tokio::test]
+async fn result_diff_rejects_an_unknown_view() {
+    let (_dir, s, room) = crate::conversations::tests::seeded().await;
+    let error = diff(
+        State(s),
+        crate::agents::tests::admin(1),
+        Path(("1".into(), room, 1.into())),
+        Query(DiffQuery {
+            view: Some("unknown".into()),
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.0, StatusCode::BAD_REQUEST);
+}

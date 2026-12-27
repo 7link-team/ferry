@@ -224,7 +224,10 @@ async fn execute(
         "unsafe"
     );
     if let Request::Diff {
-        binding, evidence, ..
+        binding,
+        evidence,
+        result_view,
+        ..
     } = &q
     {
         let _lock = identity::lock(state, &owner.key())?;
@@ -233,7 +236,10 @@ async fn execute(
         let mut r = book.record(&owner)?;
         r.check_binding(binding)?;
         r.verify_environment()?;
-        let p = if *evidence {
+        let p = if *result_view {
+            ensure!(!evidence, "mismatch");
+            diff::result_preview(&r, || {})?
+        } else if *evidence {
             diff::evidence_preview(&r)?
         } else {
             diff::preview(&r)?

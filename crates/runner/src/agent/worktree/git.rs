@@ -187,7 +187,14 @@ fn run_at_limited(
     guard: Option<&Writer>,
     limit: Option<usize>,
 ) -> Result<(Vec<u8>, bool)> {
-    let mut child = spawn_at(cwd, common, args, input.is_some(), index, guard)?;
+    let child = spawn_at(cwd, common, args, input.is_some(), index, guard)?;
+    collect(child, input, limit)
+}
+fn collect(
+    mut child: Child,
+    input: Option<&[u8]>,
+    limit: Option<usize>,
+) -> Result<(Vec<u8>, bool)> {
     if let Some(limit) = limit {
         let mut bytes = Vec::new();
         let result = child
@@ -224,6 +231,24 @@ fn spawn_at(
     index: Option<&Path>,
     guard: Option<&Writer>,
 ) -> Result<Child> {
+    let mut command = command_at(cwd, common, args, input, index)?;
+    if matches!(
+        args.first().copied(),
+        Some("update-ref" | "checkout-index" | "read-tree" | "write-tree")
+    ) || args.starts_with(&["worktree", "add"])
+        || args.contains(&"-w")
+    {
+        inherit(&mut command, guard.context("unsafe")?)?;
+    }
+    Ok(command.spawn()?)
+}
+fn command_at(
+    cwd: &Path,
+    common: &Path,
+    args: &[&str],
+    input: bool,
+    index: Option<&Path>,
+) -> Result<Command> {
     safe_config(common)?;
     identity::id(cwd)?;
     let exe = Path::new("/usr/bin/git");
@@ -276,15 +301,121 @@ fn spawn_at(
     if let Some(path) = index {
         command.env("GIT_INDEX_FILE", path);
     }
-    if matches!(
-        args.first().copied(),
-        Some("update-ref" | "checkout-index" | "read-tree" | "write-tree")
-    ) || args.starts_with(&["worktree", "add"])
-        || args.contains(&"-w")
-    {
-        inherit(&mut command, guard.context("unsafe")?)?;
+    Ok(command)
+}
+
+/// Git writes here belong to a single result read. The alternate is read-only
+/// and all generated indexes and objects are removed with the temporary directory.
+pub(super) struct ResultGit<'a> {
+    record: &'a Record,
+    directory: tempfile::TempDir,
+}
+impl<'a> ResultGit<'a> {
+    pub(super) fn new(record: &'a Record, head: &str) -> Result<Self> {
+        let directory = tempfile::tempdir_in(record.state()?)?;
+        fs::write(directory.path().join("HEAD"), format!("{head}\n"))?;
+        let info = directory.path().join("objects/info");
+        fs::create_dir_all(&info)?;
+        let real = record.repo.common.join("objects");
+        identity::beneath(&record.repo.common, &real)?;
+        let real = real.to_str().context("unsafe")?;
+        ensure!(!real.contains(['\n', '\r']), "unsafe");
+        fs::write(info.join("alternates"), format!("{real}\n"))?;
+        Ok(Self { record, directory })
     }
-    Ok(command.spawn()?)
+
+    pub(super) fn path(&self) -> &Path {
+        self.directory.path()
+    }
+
+    pub(super) fn copy_index(&self, bytes: &[u8]) -> Result<PathBuf> {
+        let admin = self.record.admin()?;
+        // Even a read of a split index refreshes its shared base's timestamp.
+        // Give Git private copies in its temporary worktree administration dir.
+        for entry in fs::read_dir(admin)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name
+                .to_str()
+                .and_then(|name| name.strip_prefix("sharedindex."))
+                .is_some_and(|oid| hex(oid, self.record.repo.oid.len()))
+            {
+                let mut source = identity::beneath(admin, &entry.path())?;
+                ensure!(source.metadata()?.is_file(), "unsafe");
+                let mut copy = fs::File::create(self.path().join(name))?;
+                std::io::copy(&mut source, &mut copy)?;
+            }
+        }
+        let index = self.path().join("source-index");
+        fs::write(&index, bytes)?;
+        Ok(index)
+    }
+
+    pub(super) fn read(
+        &self,
+        index: &Path,
+        args: &[&str],
+        limit: Option<usize>,
+    ) -> Result<(Vec<u8>, bool)> {
+        collect(self.command(index, args, false)?.spawn()?, None, limit)
+    }
+
+    pub(super) fn update_index(&self, index: &Path, entries: &[u8]) -> Result<()> {
+        let args = ["update-index", "-z", "--index-info"];
+        collect(
+            self.command(index, &args, true)?.spawn()?,
+            Some(entries),
+            None,
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn hash_file(&self, index: &Path, file: &fs::File) -> Result<String> {
+        // Give Git a regular file so it can hash large blobs without buffering a
+        // pipe. This procfs path opens the verified inode inherited as stdin.
+        let args = ["hash-object", "-w", "--no-filters", "--", "/proc/self/fd/0"];
+        let child = self
+            .command(index, &args, false)?
+            .stdin(Stdio::from(file.try_clone()?))
+            .spawn()?;
+        text(collect(child, None, None)?.0)
+    }
+
+    fn command(&self, index: &Path, args: &[&str], input: bool) -> Result<Command> {
+        ensure!(index.parent() == Some(self.path()), "unsafe");
+        // Only the temporary index and object store are writable via these commands.
+        ensure!(
+            matches!(
+                args,
+                ["hash-object", "-w", "--no-filters", "--", "/proc/self/fd/0"]
+                    | ["update-index", "-z", "--index-info"]
+                    | ["write-tree"]
+                    | ["ls-files", ..]
+                    | ["diff", ..]
+                    | ["cat-file", ..]
+                    | ["ls-tree", ..]
+                    | ["config", "--bool", "--default=true", "core.filemode"]
+            ),
+            "unsafe"
+        );
+        let mut command = command_at(
+            &self.record.target,
+            &self.record.repo.common,
+            args,
+            input,
+            Some(index),
+        )?;
+        command
+            .env("GIT_DIR", self.path())
+            .env("GIT_COMMON_DIR", &self.record.repo.common)
+            .env("GIT_WORK_TREE", &self.record.target)
+            .env("GIT_OBJECT_DIRECTORY", self.path().join("objects"))
+            .env_remove("GIT_LITERAL_PATHSPECS")
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "core.quotePath")
+            .env("GIT_CONFIG_VALUE_0", "false");
+        Ok(command)
+    }
 }
 pub(super) fn bytes(r: &Record, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
     run_at(&r.target, &r.repo.common, args, input, None, None)
@@ -654,9 +785,13 @@ pub(super) fn manifest(r: &Record, oid: &str) -> Result<Vec<(String, String, Str
         None,
         None,
     )?;
+    parse_manifest(&out)
+}
+
+pub(super) fn parse_manifest(out: &[u8]) -> Result<Vec<(String, String, String)>> {
     let mut names = BTreeMap::new();
     let mut files = Vec::new();
-    for item in std::str::from_utf8(&out)?.split_terminator('\0') {
+    for item in std::str::from_utf8(out)?.split_terminator('\0') {
         let (header, name) = item.split_once('\t').context("unsafe")?;
         identity::valid_name(name)?;
         for (at, _) in name.match_indices('/') {

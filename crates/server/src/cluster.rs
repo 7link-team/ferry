@@ -121,6 +121,8 @@ pub struct WorktreeInfo {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_agent_worktree_evidence: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_agent_worktree_result_diff: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_agent_worktree_search: bool,
     #[serde(default)]
     pub supports_agent: bool,
