@@ -15,6 +15,8 @@ mod link;
 pub(crate) mod local;
 mod members;
 mod node;
+#[cfg(target_os = "linux")]
+mod replica;
 
 use ferry_protocol::cluster::{Phase, Plan, Refusal, Status};
 use std::{

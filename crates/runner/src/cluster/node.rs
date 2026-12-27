@@ -210,6 +210,9 @@ pub(super) struct Node {
     pub(super) certificates: Certificates,
     /// Of the volume, once its creation has begun.
     pub(super) database: Option<Volume>,
+    #[cfg(target_os = "linux")]
+    #[serde(default)]
+    pub(super) replicas: super::replica::Copies,
     /// The last list the server gave: enough to find the others after a
     /// restart, whoever of them is still there.
     #[serde(default)]
@@ -423,6 +426,8 @@ pub(super) async fn prepare(
         setup_token: secret()?,
         host_token: secret()?,
         database: None,
+        #[cfg(target_os = "linux")]
+        replicas: Default::default(),
         members: Members::default(),
         removed: false,
     };
@@ -610,6 +615,10 @@ pub(super) struct NodeStatus {
     pub(super) setup_required: Option<bool>,
     pub(super) activation: Health,
     pub(super) files: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) replicas: Vec<ferry_protocol::cluster::replica::Status>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) replica_notice: Option<String>,
 }
 
 #[derive(Clone)]
@@ -630,6 +639,8 @@ pub(super) struct Running {
     server: watch::Sender<Health>,
     membership: watch::Receiver<Health>,
     activation: watch::Receiver<ActivationStatus>,
+    #[cfg(target_os = "linux")]
+    replicas: watch::Receiver<Vec<ferry_protocol::cluster::replica::Status>>,
     redeploy: Arc<tokio::sync::Notify>,
 }
 
@@ -638,6 +649,10 @@ impl Running {
         let node = self.store.get();
         let setup_required = self.setup_required().await.ok();
         let activation = self.activation.borrow().clone();
+        #[cfg(target_os = "linux")]
+        let replicas = self.replicas.borrow().clone();
+        #[cfg(not(target_os = "linux"))]
+        let replicas: Vec<_> = vec![];
         let mut members = node.members.active;
         // Of its own ways this host knows more than the server has heard.
         if let Some(own) = members.iter_mut().find(|member| member.id == node.id) {
@@ -657,6 +672,8 @@ impl Running {
             setup_required,
             activation: activation.health,
             files: activation.files,
+            replica_notice: (!replicas.is_empty()).then(|| "备用副本目前不能接管数据库".into()),
+            replicas,
         })
     }
 
@@ -709,6 +726,8 @@ pub(super) fn start(
     let own = node.role == MemberRole::Database;
     let peers = Peers::new(store.clone());
     let (gate, open) = watch::channel(None);
+    #[cfg(target_os = "linux")]
+    let (replicas, replicas_seen) = watch::channel(vec![]);
     let (database_health, database_seen) = waiting("数据库正在启动");
     let looking = docker.clone();
     let lookup = move || -> futures_util::future::BoxFuture<'static, _> {
@@ -733,6 +752,31 @@ pub(super) fn start(
     }
     #[cfg(not(unix))]
     drop(source);
+    #[cfg(target_os = "linux")]
+    let primary = if own {
+        Some(super::replica::Primary::start(
+            docker.clone(),
+            store.clone(),
+            open.clone(),
+            replicas,
+        ))
+    } else {
+        let replica_dir = dir.join("replica");
+        let replica_socket = dir.join("rs");
+        let result = Docker::new(&replica_dir, &replica_socket).and_then(|docker| {
+            super::replica::follow(
+                docker,
+                store.clone(),
+                peers.clone(),
+                &replica_socket,
+                replicas,
+            )
+        });
+        if let Err(error) = result {
+            tracing::warn!(%error, "无法启动备用副本管理");
+        }
+        None
+    };
     let looking = if own {
         // Its files are kept apart from those the plan executor tidies up.
         let docker = Docker::new(&dir.join("database"), sockets)?;
@@ -761,6 +805,8 @@ pub(super) fn start(
         local_server,
         database: open,
         links,
+        #[cfg(target_os = "linux")]
+        replicas: primary,
     });
     let port = node.arguments.cluster_port;
     tokio::spawn(listen(node.binds, port, channel_health, move |listener| {
@@ -791,6 +837,8 @@ pub(super) fn start(
         server: server_health,
         membership: membership_seen,
         activation: activation_seen,
+        #[cfg(target_os = "linux")]
+        replicas: replicas_seen,
         redeploy: Arc::new(tokio::sync::Notify::new()),
     };
     tokio::spawn(deploy(running.clone(), docker, cluster, activation));

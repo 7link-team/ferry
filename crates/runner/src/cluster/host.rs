@@ -57,6 +57,17 @@ pub(super) trait Host: Send + Sync + 'static {
     /// Whether PostgreSQL there answers a client of this user and database.
     fn accepts(&self, database: SocketAddr) -> impl Future<Output = bool> + Send;
     fn ready(&self, role: &Role) -> impl Future<Output = Result<(), String>> + Send;
+    #[cfg(target_os = "linux")]
+    /// Where that container has its database, or where a new one would.
+    fn disk_free(&self, container: Option<&str>) -> impl Future<Output = Answer<u64>> + Send;
+    #[cfg(target_os = "linux")]
+    fn primary_sql(&self, sql: &str) -> impl Future<Output = Answer<String>> + Send;
+    #[cfg(target_os = "linux")]
+    fn replica_hba(&self, roles: &[String]) -> impl Future<Output = Answer<()>> + Send;
+    #[cfg(target_os = "linux")]
+    fn backup(&self, name: &str) -> impl Future<Output = Answer<()>> + Send;
+    #[cfg(target_os = "linux")]
+    fn replica_system(&self, name: &str) -> impl Future<Output = Answer<String>> + Send;
 }
 
 #[derive(Clone)]
@@ -234,7 +245,9 @@ impl Host for Docker {
     }
 
     async fn create(&self, spec: &Spec<'_>) -> Answer<()> {
-        self.network(spec.network()).await?;
+        if !spec.isolated {
+            self.network(spec.network()).await?;
+        }
         let args: Vec<OsString> = spec.create_args(&self.files_of(spec), &self.sockets);
         docker(&args, PULL).await.map(drop)
     }
@@ -311,6 +324,95 @@ impl Host for Docker {
             .is_ok_and(|answer| answer.is_ok())
     }
 
+    #[cfg(target_os = "linux")]
+    async fn disk_free(&self, container: Option<&str>) -> Answer<u64> {
+        // Asked from inside a container: this program may itself run in one
+        // that does not see Docker's directories. A new container and a new
+        // volume are both kept under Docker's root.
+        let df = ["df", "-B1", "--output=avail"];
+        let mut args = match container {
+            Some(name) => vec!["exec", name],
+            None => vec!["run", "--rm", "--network", "none", "--entrypoint", "df"],
+        };
+        match container {
+            Some(_) => args.extend(df.into_iter().chain(["/var/lib/postgresql/data"])),
+            None => args.extend([super::database::IMAGE, df[1], df[2], "/"]),
+        }
+        let output = docker(&args, QUICK).await?;
+        let free = output.lines().last().unwrap_or_default().trim().parse();
+        free.context("无法检查数据库磁盘空间")
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn primary_sql(&self, sql: &str) -> Answer<String> {
+        // The existing primary has POSTGRES_PASSWORD. Its value never appears in an exec argument.
+        let shell = r#"export PGPASSWORD="$POSTGRES_PASSWORD"
+exec psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d postgres"#;
+        let name = container::name(super::database::ROLE);
+        private_exec(&name, shell, sql).await
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn replica_hba(&self, roles: &[String]) -> Answer<()> {
+        let mut rules = String::new();
+        for role in roles {
+            use std::fmt::Write as _;
+            writeln!(rules, "host replication {role} all scram-sha-256")?;
+            writeln!(rules, "host all {role} all reject")?;
+            writeln!(rules, "local all,replication {role} reject")?;
+        }
+        let shell = r#"umask 077
+cd "$PGDATA"
+{
+    printf '# ferry replica begin\n'
+    cat
+    printf '# ferry replica end\n'
+    awk '/^# ferry replica begin$/{skip=1;next} /^# ferry replica end$/{skip=0;next} !skip' pg_hba.conf
+} > pg_hba.conf.ferry
+if cmp -s pg_hba.conf.ferry pg_hba.conf; then
+    rm pg_hba.conf.ferry
+else
+    sync pg_hba.conf.ferry
+    mv pg_hba.conf.ferry pg_hba.conf
+    sync .
+fi"#;
+        private_exec(&container::name(super::database::ROLE), shell, &rules).await?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn backup(&self, name: &str) -> Answer<()> {
+        self.run(&["start", name], QUICK).await?;
+        let exit = docker(&["wait", name], Duration::from_secs(6 * 3600)).await?;
+        ensure!(
+            exit.trim() == "0",
+            "基础备份或备份校验失败（退出码 {}）",
+            exit.trim()
+        );
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn replica_system(&self, name: &str) -> Answer<String> {
+        let data = docker(
+            &[
+                "exec",
+                "--user",
+                "postgres",
+                name,
+                "sh",
+                "-ceu",
+                r#"LC_ALL=C pg_controldata "$PGDATA""#,
+            ],
+            PROBE,
+        )
+        .await?;
+        data.lines()
+            .find_map(|line| line.strip_prefix("Database system identifier:"))
+            .map(|id| id.trim().to_owned())
+            .context("无法识别备用副本的数据库系统标识")
+    }
+
     async fn ready(&self, role: &Role) -> Result<(), String> {
         let check = async {
             // Another process may be the one that answers.
@@ -332,6 +434,33 @@ impl Host for Docker {
         };
         check.await.map_err(|error| format!("{error:#}"))
     }
+}
+
+#[cfg(target_os = "linux")]
+async fn private_exec(name: &str, shell: &str, input: &str) -> Answer<String> {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+    let call = async {
+        let mut command = tokio::process::Command::new("docker");
+        let mut child = command
+            .args([
+                "exec", "-i", "--user", "postgres", name, "sh", "-ceu", shell,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        let mut stdin = child.stdin.take().context("无法连接数据库管理进程的输入")?;
+        stdin.write_all(input.as_bytes()).await?;
+        drop(stdin);
+        let output = child.wait_with_output().await?;
+        ensure!(output.status.success(), "数据库管理操作失败");
+        Ok(String::from_utf8(output.stdout)?)
+    };
+    tokio::time::timeout(QUICK, call)
+        .await
+        .context("数据库管理操作超时")?
 }
 
 fn own_address(container: &Value) -> anyhow::Result<IpAddr> {

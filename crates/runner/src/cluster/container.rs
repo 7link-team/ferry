@@ -35,6 +35,7 @@ pub(super) struct Spec<'a> {
     /// The database: in its own network, and never started by Docker itself,
     /// which could not know whether it still may run.
     pub(super) database: bool,
+    pub(super) isolated: bool,
 }
 
 /// A file on the host for one container.
@@ -47,7 +48,9 @@ pub(super) struct HostFile {
 
 impl Spec<'_> {
     pub(super) fn network(&self) -> &'static str {
-        if self.database {
+        if self.isolated {
+            "none"
+        } else if self.database {
             DATABASE_NETWORK
         } else {
             NETWORK
@@ -88,7 +91,7 @@ impl Spec<'_> {
         let mut args: Vec<OsString> = vec!["create".into()];
         let mut option = |name: &str, value: OsString| args.extend([name.into(), value]);
         option("--name", name(&role.name).into());
-        let restart = if self.database {
+        let restart = if self.database || self.isolated {
             "no"
         } else {
             "unless-stopped"
@@ -154,6 +157,7 @@ mod tests {
             cluster_id: &plan.cluster_id,
             generation: 3,
             database: false,
+            isolated: false,
         };
         let args = spec.create_args(Path::new("files"), Path::new("sockets"));
         let has = |option: &str, value: &str| {

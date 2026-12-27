@@ -79,7 +79,7 @@ pub(super) fn address(text: &str) -> Result<SocketAddr, String> {
         .map_err(|_| format!("不是 IP 地址，或 IP 加端口：{text}"))
 }
 
-async fn write<T: Serialize>(
+pub(super) async fn write<T: Serialize>(
     stream: &mut (impl AsyncWrite + Unpin),
     value: &T,
 ) -> anyhow::Result<()> {
@@ -90,7 +90,9 @@ async fn write<T: Serialize>(
     Ok(())
 }
 
-async fn read<T: DeserializeOwned>(stream: &mut (impl AsyncRead + Unpin)) -> anyhow::Result<T> {
+pub(super) async fn read<T: DeserializeOwned>(
+    stream: &mut (impl AsyncRead + Unpin),
+) -> anyhow::Result<T> {
     let length = stream.read_u32().await?;
     ensure!(length <= FRAME, "消息过长");
     let mut bytes = vec![0; length as usize];
@@ -291,6 +293,8 @@ fn settle(
         host_token: pending.host_token.clone(),
         certificates,
         database: None,
+        #[cfg(target_os = "linux")]
+        replicas: Default::default(),
         // Version 0: whatever the server has is newer.
         members: Members {
             active: welcome.members,
@@ -440,6 +444,8 @@ mod tests {
             local_server: server,
             store,
             database,
+            #[cfg(target_os = "linux")]
+            replicas: None,
             links: Arc::default(),
         };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

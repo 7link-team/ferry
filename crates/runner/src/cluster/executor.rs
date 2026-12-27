@@ -561,5 +561,6 @@ fn spec<'a>(stage: &'a Stage, role: &'a Role) -> anyhow::Result<Spec<'a>> {
             .generation(&role.name)
             .context("日志缺少角色的 generation")?,
         database: false,
+        isolated: false,
     })
 }

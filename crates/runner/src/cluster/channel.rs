@@ -65,6 +65,8 @@ pub(super) enum Purpose {
     /// Fallback web traffic to a ready server on this host.
     Web,
     Database,
+    #[cfg(target_os = "linux")]
+    Replica,
     /// Between two servers, also of hosts without a database.
     Link,
     /// Whether this way works at all.
@@ -72,12 +74,14 @@ pub(super) enum Purpose {
 }
 
 impl Purpose {
-    pub(super) const MEMBERS: [Self; 5] = [
+    pub(super) const MEMBERS: &'static [Self] = &[
         Self::Server,
         Self::Database,
         Self::Check,
         Self::Link,
         Self::Web,
+        #[cfg(target_os = "linux")]
+        Self::Replica,
     ];
 
     pub(super) fn name(self) -> &'static [u8] {
@@ -86,6 +90,8 @@ impl Purpose {
             Self::Server => b"ferry-server",
             Self::Web => b"ferry-web",
             Self::Database => b"ferry-database",
+            #[cfg(target_os = "linux")]
+            Self::Replica => b"ferry-replica",
             Self::Link => b"ferry-link",
             Self::Check => b"ferry-check",
         }
@@ -102,6 +108,8 @@ pub(super) struct Offer {
     /// This host's own database; never opens if there is none.
     pub(super) database: Gate,
     pub(super) links: Arc<link::Links>,
+    #[cfg(target_os = "linux")]
+    pub(super) replicas: Option<Arc<super::replica::Primary>>,
 }
 
 pub(super) async fn serve(listener: TcpListener, offer: Arc<Offer>) -> anyhow::Result<Infallible> {
@@ -145,7 +153,7 @@ async fn answer(
                 start.into_stream(tls.enroll.clone()).await?,
             ));
         }
-        let purpose = Purpose::MEMBERS.into_iter().find(asked);
+        let purpose = Purpose::MEMBERS.iter().copied().find(asked);
         let purpose = purpose.context("对方没有说明用途")?;
         Ok((purpose, start.into_stream(tls.member.clone()).await?))
     };
@@ -181,6 +189,16 @@ async fn answer(
     }
     let member = member?;
     let own = offer.store.get().role == MemberRole::Database;
+    #[cfg(target_os = "linux")]
+    if purpose == Purpose::Replica {
+        ensure!(own, "本机没有主库");
+        return offer
+            .replicas
+            .as_ref()
+            .context("本机没有主库")?
+            .answer(stream, &member, &shown)
+            .await;
+    }
     let working = async {
         match purpose {
             Purpose::Check => {
@@ -201,6 +219,8 @@ async fn answer(
                 Ok(())
             }
             Purpose::Database => database::relay(stream, offer.database.clone()).await,
+            #[cfg(target_os = "linux")]
+            Purpose::Replica => unreachable!("answered above"),
             Purpose::Enroll | Purpose::Link => unreachable!("answered above"),
         }
     };
@@ -224,7 +244,7 @@ fn certificate(stream: &server::TlsStream<TcpStream>) -> anyhow::Result<Certific
     Ok(first.clone().into_owned())
 }
 
-fn denied(shown: &CertificateDer<'_>, members: &Members) -> bool {
+pub(super) fn denied(shown: &CertificateDer<'_>, members: &Members) -> bool {
     serial(shown).is_none_or(|number| members.denied.contains(&number))
 }
 

@@ -89,6 +89,12 @@ pub(crate) struct World {
     pub(crate) silent: bool,
     /// The next create or start fails this many times.
     pub(crate) failures: u32,
+    #[cfg(target_os = "linux")]
+    pub(crate) replica_backup_fails: bool,
+    #[cfg(target_os = "linux")]
+    pub(crate) replica_free: Option<u64>,
+    #[cfg(target_os = "linux")]
+    pub(crate) replica_system: Option<String>,
     /// Distinct journals seen on disk, as phase and volume states.
     pub(crate) journals: Vec<(String, Vec<(String, Volume)>)>,
     calls: usize,
@@ -175,8 +181,20 @@ impl World {
     }
 
     /// The rule everything here is about.
-    fn demand_volumes(&self, volumes: &[String]) {
+    fn demand_volumes(&self, volumes: &[String], name: &str) {
+        #[cfg(not(target_os = "linux"))]
+        let _ = name;
         for volume in volumes {
+            #[cfg(target_os = "linux")]
+            if volume.starts_with("ferry-cluster-replica-") {
+                let node = Store::load(&self.dir).unwrap().expect("a node").get();
+                assert!(
+                    node.replicas
+                        .recorded_volume(volume, name.starts_with("ferry-cluster-copy-"))
+                );
+                assert!(self.volumes.contains_key(volume));
+                continue;
+            }
             let state = if volume == super::database::VOLUME {
                 // Until its first answer the database is allowed to start over.
                 let node = Store::load(&self.dir).unwrap().expect("a node").get();
@@ -232,7 +250,7 @@ impl Host for Fake {
             world.may_fail()?;
             let name = super::container::name(&spec.role.name);
             let volumes: Vec<_> = spec.role.volumes.iter().map(|m| m.volume.clone()).collect();
-            world.demand_volumes(&volumes);
+            world.demand_volumes(&volumes, &name);
             assert!(!world.containers.contains_key(&name), "{name} exists");
             let files = super::container::files_name(&spec.role.name, spec.generation);
             assert!(world.files.contains(&files), "{files} missing");
@@ -251,7 +269,7 @@ impl Host for Fake {
         self.call(|world| {
             world.may_fail()?;
             let volumes = world.containers[name].1.clone();
-            world.demand_volumes(&volumes);
+            world.demand_volumes(&volumes, name);
             world.containers.get_mut(name).unwrap().0.running = true;
             world.act(format!("start {name}"));
             Ok(())
@@ -290,6 +308,11 @@ impl Host for Fake {
     }
     async fn create_volume(&self, name: &str, cluster_id: &str) -> anyhow::Result<()> {
         self.call(|world| {
+            #[cfg(target_os = "linux")]
+            if name.starts_with("ferry-cluster-replica-") {
+                let node = Store::load(&world.dir).unwrap().expect("a node").get();
+                assert!(node.replicas.recorded_volume(name, true));
+            }
             // Like Docker: an existing volume is left as it is.
             if !world.volumes.contains_key(name) {
                 world.created_volumes.push(name.into());
@@ -308,6 +331,42 @@ impl Host for Fake {
             Ok(())
         })
         .await
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn disk_free(&self, _: Option<&str>) -> anyhow::Result<u64> {
+        self.call(|world| Ok(world.replica_free.unwrap_or(u64::MAX)))
+            .await
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn primary_sql(&self, _: &str) -> anyhow::Result<String> {
+        self.call(|_| anyhow::bail!("a follower must not administer the primary"))
+            .await
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn replica_hba(&self, _: &[String]) -> anyhow::Result<()> {
+        self.call(|_| anyhow::bail!("a follower must not change HBA"))
+            .await
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn backup(&self, name: &str) -> anyhow::Result<()> {
+        self.call(|world| {
+            let volumes = world.containers[name].1.clone();
+            world.demand_volumes(&volumes, name);
+            world.act(format!("backup {name}"));
+            anyhow::ensure!(!world.replica_backup_fails, "基础备份失败");
+            Ok(())
+        })
+        .await
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn replica_system(&self, _: &str) -> anyhow::Result<String> {
+        self.call(|world| Ok(world.replica_system.clone().unwrap_or_else(|| "123".into())))
+            .await
     }
     async fn pin(&self, image: &str) -> anyhow::Result<String> {
         self.call(|_| Ok(format!("{image}@sha256:{}", "b".repeat(64))))

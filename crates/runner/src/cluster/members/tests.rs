@@ -103,6 +103,8 @@ impl Host {
             local_server: server,
             database: open,
             links: self.links.clone(),
+            #[cfg(target_os = "linux")]
+            replicas: None,
         };
         let listener = self.listener.take().unwrap();
         self.serving = Some(tokio::spawn(async move {

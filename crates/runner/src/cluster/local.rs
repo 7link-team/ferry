@@ -602,6 +602,8 @@ mod tests {
                 setup_required,
                 activation: Health::Ready,
                 files: None,
+                replicas: vec![],
+                replica_notice: None,
             }),
             problem: None,
             token: None,

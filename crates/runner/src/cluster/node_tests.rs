@@ -139,6 +139,8 @@ pub(super) fn node(authority: &Authority, id: &str, role: MemberRole, at: Socket
         host_token: "01".repeat(32),
         certificates,
         database: None,
+        #[cfg(target_os = "linux")]
+        replicas: Default::default(),
         members: Members::default(),
         removed: false,
     }
@@ -384,6 +386,7 @@ async fn the_server_gets_its_secrets_in_files_and_trusts_only_the_gateway() {
         cluster_id: &plan.cluster_id,
         generation: 1,
         database: false,
+        isolated: false,
     };
     let args = format!("{:?}", spec.create_args(Path::new("f"), Path::new("s")));
     for secret in [

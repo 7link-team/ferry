@@ -21,9 +21,9 @@ use tokio::{
 };
 
 /// postgres:17.12-trixie, amd64 and arm64.
-const IMAGE: &str =
+pub(super) const IMAGE: &str =
     "postgres@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57";
-const ROLE: &str = "database";
+pub(super) const ROLE: &str = "database";
 pub(super) const VOLUME: &str = "ferry-cluster-database-1";
 const PORT: u16 = 5432;
 /// Name PostgreSQL clients expect in a socket directory.
@@ -157,6 +157,7 @@ impl<H: Host> Database<H> {
             cluster_id: &node.cluster_id,
             generation: GENERATION,
             database: true,
+            isolated: false,
         };
         let name = container::name(ROLE);
         let fresh = self.check_volume(&node.cluster_id).await?;
@@ -350,9 +351,18 @@ pub(super) fn bind_socket(
     directory: &std::path::Path,
     name: &str,
 ) -> anyhow::Result<tokio::net::UnixListener> {
+    bind_socket_for(directory, name, super::node::FERRY_USER)
+}
+
+#[cfg(unix)]
+pub(super) fn bind_socket_for(
+    directory: &std::path::Path,
+    name: &str,
+    group: u32,
+) -> anyhow::Result<tokio::net::UnixListener> {
     use std::os::unix::fs::{PermissionsExt, chown};
     let own = |path: &std::path::Path, mode| -> anyhow::Result<()> {
-        chown(path, Some(0), Some(super::node::FERRY_USER))?;
+        chown(path, Some(0), Some(group))?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
         Ok(())
     };

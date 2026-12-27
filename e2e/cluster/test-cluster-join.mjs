@@ -5,6 +5,7 @@
  * commands. Tokens that are used up, expired or foreign and an impostor get
  * nowhere. All machines restart, the one that was joined through goes away
  * and is removed, certificates are renewed online and with the recovery file.
+ * Two database copies stream and replay Ferry writes, even after a copy stops.
  *
  * Needs Linux, Docker, root and openssl, and the built ferry-server and
  * ferry-runner. Every machine is a privileged container with a Docker of its
@@ -52,6 +53,9 @@ const nets = {
 const at = (net, n) => `10.${octet}.${net === 'private' ? 1 : 2}.${n}`;
 const six = n => `fd00:${octet}::${n}`;
 const registry = `registry-${id}`;
+const primaryDatabase = 'ferry-cluster-database';
+const replicaName = /^ferry-cluster-replica-([a-f0-9]{32})$/;
+const replicaNotice = '备用副本目前不能接管数据库';
 
 class Machine {
   constructor(n, networks) {
@@ -149,6 +153,53 @@ done
 `;
 const person = { name: 'Admin', email: `admin-${id}@example.com`, password: `pw-${id}-Long` };
 const login = async machine => (await machine.ok('POST', '/api/sessions', { email: person.email, password: person.password })).cookies;
+const databaseIdentity = (machine, container) =>
+  machine.must('docker', 'container', 'inspect', '--format', '{{.Id}} {{.State.StartedAt}}', container);
+const readDatabase = (machine, container, sql) =>
+  machine.must('docker', 'exec', '--env', 'PGOPTIONS=-c default_transaction_read_only=on', container,
+    'psql', '-XAt', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-d', 'ferry', '-c', sql);
+const replicaOn = machine => {
+  const copies = machine.must('docker', 'ps', '--all', '--format', '{{.Names}}')
+    .split('\n').filter(name => replicaName.test(name));
+  assert.equal(copies.length, 1, `one replica on ${machine.name}`);
+  const [name] = copies;
+  const [, copyId] = name.match(replicaName);
+  const volumes = JSON.parse(machine.must('docker', 'container', 'inspect', '--format', '{{json .Mounts}}', name));
+  assert(volumes.some(volume => volume.Type === 'volume' && volume.Name === name), `replica volume on ${machine.name}`);
+  assert.equal(machine.must('docker', 'container', 'inspect', '--format', '{{.HostConfig.NetworkMode}}', name), 'none');
+  assert.equal(readDatabase(machine, name, "select pg_is_in_recovery(), current_setting('transaction_read_only')"), 't|on');
+  return { name, copyId };
+};
+
+const rejectsOrdinarySql = (primary, standby, replica) => {
+  const passfile = standby.exec('docker', 'exec', replica.name, 'cat', '/run/ferry-replica.pgpass');
+  assert.equal(passfile.status, 0, 'read the active replica passfile');
+  const role = `r_${replica.copyId}`;
+  const credentials = passfile.stdout.trim().split(':');
+  assert(credentials.at(-2) === role && /^[a-f0-9]+$/.test(credentials.at(-1)), 'active replication credentials');
+  const result = spawnSync('docker', [
+    'exec', '-i', primary.name, 'docker', 'exec', '-i', primaryDatabase, 'sh', '-ec',
+    'IFS= read -r PGPASSWORD; export PGPASSWORD; exec psql -Xw -h 127.0.0.1 -U "$1" -d ferry -c "select 1"',
+    'sh', role,
+  ], { input: `${credentials.at(-1)}\n`, encoding: 'utf8', timeout: 15000, windowsHide: true });
+  assert.equal(result.status, 2, 'ordinary SQL using the replication role must fail at connection');
+  assert(/no pg_hba\.conf entry|pg_hba\.conf rejects connection/i.test(result.stderr), 'ordinary SQL must be refused by pg_hba.conf');
+};
+const waitForReplicas = (primary, standbys, seconds) => until(() => {
+  const { members, replicas, replica_notice } = primary.status().node;
+  assert.equal(replica_notice, replicaNotice);
+  assert.equal(replicas.length, standbys.length);
+  for (const machine of standbys) {
+    const member = members.find(member => member.name === machine.name);
+    const copy = replicas.find(replica => replica.member === member?.id);
+    assert.equal(copy?.host, machine.name);
+    assert.equal(copy.state, 'streaming');
+    for (const lag of [copy.lag_bytes, copy.lag_seconds]) {
+      assert(lag === null || (Number.isFinite(lag) && lag >= 0), 'replication lag is reported when known');
+    }
+  }
+  return standbys.map(replicaOn);
+}, 'both physical replicas report streaming', seconds);
 
 let ca, failed = false, impostor;
 const machines = [];
@@ -205,6 +256,7 @@ ENTRYPOINT ["/start.sh"]
   Object.assign(two, { port: 8443, args: ['--private-ip', at('private', 12), '--public-ip', `${at('public', 12)},${six(12)}`, '--port', '8443', '--cluster-port', '8444'] });
   two.start([...two.args, '--join', at('private', 11), '--token', second]);
   await two.ready();
+  const primaryBeforeThird = databaseIdentity(one, primaryDatabase);
   // The first address is dead, the second one IPv6 with a port, and it leads
   // to a member that has no database of its own.
   const third = token();
@@ -214,7 +266,7 @@ ENTRYPOINT ["/start.sh"]
   assert.equal(joined.members.length, 3);
   for (const machine of [two, three]) {
     assert(machine.serverEnv().includes('FERRY_STANDBY=true'));
-    assert.notEqual(machine.exec('docker', 'container', 'inspect', 'ferry-cluster-database').status, 0, 'one database only');
+    assert.notEqual(machine.exec('docker', 'container', 'inspect', primaryDatabase).status, 0, 'one writable database only');
     assert.equal(machine.exec('sh', '-c', 'grep -r PRIVATE /var/lib/ferry-cluster/cluster/node.json | grep -c ca_key').stdout.trim(), '0', 'the CA key stays where it is');
   }
   passed('a second and a third machine join, by private, public and IPv6 addresses');
@@ -278,6 +330,7 @@ ENTRYPOINT ["/start.sh"]
       assert.equal(env.some(pair => pair.startsWith(key)), machine === one);
     }
   }
+  const [secondReplica, thirdReplica] = await waitForReplicas(one, [two, three], 65);
   const workspace = (await three.ok('POST', '/api/workspaces', { name: 'First', slug: `first-${id}` }, cookies)).json.id;
   const graph = { engine: 'ferry-graph', schema: 1, nodes: [{ id: 'start', name: 'Start', type: 'core.trigger.manual', type_version: 1, params: { input_schema: { type: 'object', properties: {} } }, position: [0, 0] }], connections: [] };
   const workflow = (await two.ok('POST', `/api/workspaces/${workspace}/workflows`, { name: 'Shared file', definition: JSON.stringify(graph) }, cookies)).json.id;
@@ -311,6 +364,47 @@ ENTRYPOINT ["/start.sh"]
   assert.equal((await two.send('POST', '/api/internal/cluster/tokens', { minutes: 5 })).status, 404, 'not for browsers');
   passed('all three servers activate, serve their own entries and share files and commands');
 
+  // --------------------------------------------- physical database copies
+  const replicaRows = `select w.slug, w.name, flow.name from workspaces w
+    join workflows flow on flow.workspace_id = w.id where w.slug = 'first-${id}' and flow.name = 'Shared file'`;
+  const expectedRows = `first-${id}|First|Shared file`;
+  assert.equal(readDatabase(one, primaryDatabase, replicaRows), expectedRows);
+  await until(() =>
+    readDatabase(two, secondReplica.name, replicaRows) === expectedRows
+    && readDatabase(three, thirdReplica.name, replicaRows) === expectedRows,
+  'both copies replay the workspace and workflow created through Ferry', 15);
+  rejectsOrdinarySql(one, two, secondReplica);
+  rejectsOrdinarySql(one, three, thirdReplica);
+
+  // Pause the runner so its reconciler leaves the copy stopped during the next write.
+  two.stop();
+  two.must('docker', 'stop', '--time', '5', secondReplica.name);
+  const secondMember = joined.members.find(member => member.name === two.name).id;
+  await until(() => {
+    const { replicas } = one.status().node;
+    const copy = replicas.find(replica => replica.member === secondMember);
+    return copy?.state === 'stopped' && copy.reason;
+  }, 'the primary reports that the second copy stopped and gives a reason', 20);
+  await three.ok('POST', '/api/workspaces', { name: 'While the copy was stopped', slug: `stopped-${id}` }, cookies);
+  two.must('docker', 'start', secondReplica.name);
+  two.start(two.args);
+  const [restartedReplica] = await waitForReplicas(one, [two, three], 35);
+  assert.equal(restartedReplica.name, secondReplica.name, 'restart uses the same replica volume');
+  const newRow = `select name from workspaces where slug = 'stopped-${id}'`;
+  const expectedNewRow = readDatabase(one, primaryDatabase, newRow);
+  assert.equal(expectedNewRow, 'While the copy was stopped');
+  await until(() =>
+    readDatabase(two, secondReplica.name, newRow) === expectedNewRow
+    && readDatabase(three, thirdReplica.name, newRow) === expectedNewRow,
+  'the restarted copy and the other copy replay the write made during the stop', 15);
+  assert.equal(databaseIdentity(one, primaryDatabase), primaryBeforeThird, 'the original primary was neither recreated nor restarted');
+  assert.equal(readDatabase(one, primaryDatabase, 'select pg_is_in_recovery()'), 'f');
+  assert.equal(readDatabase(one, primaryDatabase, 'show synchronous_standby_names'), '');
+  for (const machine of [two, three]) {
+    assert.notEqual(machine.exec('docker', 'container', 'inspect', primaryDatabase).status, 0, 'one writable database only');
+  }
+  passed('two read-only database copies stream, reject ordinary replication-role SQL and catch up after a stop without restarting the primary');
+
   three.must('docker', 'stop', 'ferry-cluster-ferry');
   const fallback = (await three.ok('GET', '/api/status')).json.instance_id;
   assert(instances.slice(0, 2).includes(fallback));
@@ -330,7 +424,7 @@ ENTRYPOINT ["/start.sh"]
   passed('a certificate is renewed while everything goes on');
 
   // ------------------------------------------------- restart and loss
-  // From here on the services start without --join, as after an installation.
+  // Restart all three services with their installed configuration.
   two.start(two.args);
   three.start(three.args);
   docker('restart', '--time', '20', one.name, two.name, three.name);
@@ -353,6 +447,13 @@ ENTRYPOINT ["/start.sh"]
   await until(async () => (await two.send('GET', '/api/ready')).status === 502, 'its way in is closed', 10);
   await until(() => two.status().node.membership.state === 'refused', 'it is told', 60);
   assert.equal(three.status().node.members.length, 2);
+  await until(() => {
+    const noReplica = machine => !machine.must('docker', 'ps', '-a', '--format', '{{.Names}}')
+      .split('\n').some(name => replicaName.test(name) || name.startsWith('ferry-cluster-copy-'));
+    return noReplica(two) && noReplica(three)
+      && readDatabase(one, primaryDatabase, "select count(*) from pg_replication_slots where slot_name ~ '^r_[a-f0-9]{32}$'") === '0'
+      && readDatabase(one, primaryDatabase, "select count(*) from pg_roles where rolname ~ '^r_[a-f0-9]{32}$'") === '0';
+  }, 'removal leaves two members and retires both copies and their primary grants', 15);
   await login(three);
   assert.notEqual(one.ferry('remove', one.status().node.id).status, 0, 'not the one with the data');
   passed('a removed member is cut off at once');

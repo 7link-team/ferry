@@ -5,6 +5,7 @@
 #[cfg(feature = "certificates")]
 pub mod certificates;
 pub mod members;
+pub mod replica;
 
 use anyhow::ensure;
 use serde::{Deserialize, Serialize};
