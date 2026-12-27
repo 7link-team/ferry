@@ -127,8 +127,11 @@ export function useConversationQueue(endpoint: string) {
       return view;
     } catch (error) {
       if (!signal?.aborted && scope.current === endpoint && request === revision.current) {
+        // A node without the queue answers 404: the page keeps its own, as before.
+        const missing = error instanceof ApiError && error.status === 404;
         setState(previous => ({
-          ...(previous?.endpoint === endpoint ? previous : undefined), endpoint, error: errorText(error),
+          view: { enabled: false, items: [], limit: 0, paused: false, reason: null, pause_version: 0 },
+          ...(previous?.endpoint === endpoint ? previous : undefined), endpoint, error: missing ? "" : errorText(error),
         }));
       }
       throw error;

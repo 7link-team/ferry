@@ -228,7 +228,7 @@ async function Q14(browser) {
     await panel(page).getByRole('status').filter({ hasText: 'Moved to position 3 of 3' }).waitFor();
     assert.equal(await rows(page).last().getAttribute('data-queue-item'), '21');
     await panel(page).getByRole('button', { name: 'Send all', exact: true }).click();
-    await rows(page).first().getByText(/Queued message 22.*Queued message 23.*Queued message 21/).waitFor();
+    await rows(page).first().getByText(/Queued message 22.*Queued message 23.*Queued message 21/s).waitFor();
     assert.equal(await rows(page).count(), 1);
     await menu(page).click();
     await choose(page, 'Delete');

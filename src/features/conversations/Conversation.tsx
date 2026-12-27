@@ -1045,7 +1045,8 @@ export function Conversation({
     const sendMentions = followUp ? [] : mentions;
     if ((!prompt.trim() && !files.length) || !runnable || busy || sending.current) return false;
     const draftSend = !retry && !followUp;
-    if (queueOwner && !queueView) return false;
+    // Until the queue is known only an idle conversation sends, as it did before there was one.
+    if (queueOwner && !queueView && current) { toast.info(commonText("common.loading")); return false; }
     if (serverEnabled) {
       const steer = action === "steer" && !!canSteerDraft;
       if (action === "steer" && !steer) toast.info(t("queueKeyboardFallback"));
@@ -2222,8 +2223,7 @@ export function Conversation({
               onCancel: () => setQueue(undefined),
               onSendNow: () => { setQueue(undefined); void send(); },
             } : undefined}
-            disabled={!runnable || (queueOwner && !queueView) ||
-              (!serverEnabled && data.kind === "private" && blockedTargets([]))}
+            disabled={!runnable || (!serverEnabled && data.kind === "private" && blockedTargets([]))}
             busy={busy}
             current={current}
             steers={canSteerDraft}
