@@ -92,7 +92,7 @@ export function NotificationCenter({
   workspace: string;
   inbox: boolean;
   permissions: Set<string>;
-  machineAlerts?: boolean;
+  machineAlerts?: boolean | undefined;
 }) {
   const resource = inbox ? "notification-inbox" : "notification-push-deliveries";
   const timezone = useWorkspaceTimezone();
