@@ -7,7 +7,7 @@
 |状态|用例与证据|
 |---|---|
 |通过|同目录双启动相隔 39.71 ms，两个 Job 内 hook 报不同文件，正文各一条，归零。E/live-bind-2.json:2（一对）|
-|失败|另一对在记录核验时均报 chain；不能当作通过或串读结论。E/live-bind.json:2|
+|无效|另一对均报 chain：是探针缺陷，附件与通知行也在同一条链上，当时未登记；修正后（probe.py 00:09）下一对通过。E/live-bind.json:2|
 |通过|持句柄强杀 Claude、脱离控制台的孙进程都查到 Job 活动数 0。E/live-exit.json:2（kill、detached）|
 |失败|Ctrl+C 正常退出对照超时并转强杀，最终归零。E/live-exit.json:2（normal）；本期结束定义已改为终止 Job|
 |通过|一次显式终端输入后的完整用户行，观察耗时 253.69 ms。E/live-delay.json:2|
@@ -22,7 +22,7 @@ S/R/P/W = `crates/server/src`、`crates/runner/src`、`crates/protocol/src`、`s
 【假设】Windows x64 + Claude，Web/H5 内测，默认关。一会话、一 Runner PTY、一交互根，切换、关页、Server 重启不断进程。终端输入、聊天只读。无导入/恢复/自动启动/Flutter。T122、模型评审及下列三项 P0 证据齐备后开工：
 
 1. 最终 argv 在实际登录下启动，验证有效权限模式（§3）。
-2. 复现并归因 E/live-bind.json:2 的 chain 失败，核对实际行格式。
+2. 已完成（2026-12-27）：chain 失败为探针缺陷；另以本机 21 份真实记录、50,927 条主行核对行格式（E/chain-stats.py、chain-stats2.py，只计结构）。
 3. 按 E/live-exit.json:2 的强退路径复验，持原 Job 句柄取退出及归零证明。Ctrl+C 和表中自动提交对照只作背景。
 
 ## 2. 模型、列表与迁移
@@ -148,9 +148,11 @@ claude.exe --model haiku --permission-mode default --strict-mcp-config
 
 【假设】SessionStart 一次性握手取 OS 调用进程句柄，验同 Job、N、规范 cwd、账号及真实根内唯一记录路径。启动前 N 不存在；未建档可处理登录。换卷/文件 ID、截短或改前缀停读。通知加 250 ms 补扫。
 
-【假设】每完整 LF 行核 UTF-8/JSON、sessionId=N、规范 cwd、UUID/parentUuid。主链首根父空，后续父为链头；可证旁链只推进字节，已知元数据也要验归属。缺字段、分叉、重根、未知格式停止。排除工具、摘要、推理、队列，保留合法 `<` 文本与同文两次。真实缺字段/链反例待 P0 查清，禁止猜值或跳读。
+【实测】21 份真实记录：坏行、外来 sessionId、未知父行、重复 UUID 均为 0；14 份中途进入起始目录的子目录；61 次压缩各产生新链根；7 份有回退改写造成的分叉；超过 1 MiB 的行 23 条，最大 1.6 MiB，都不含可见正文。所以“父行必须是链头”“目录必须一致”“64 KiB/行”都会误停。
 
-【假设】≤64 KiB/行、128 块、32 KiB/块、64 MiB/文件，超限停在行首。重连重验已提交前缀，重建全部 UUID（含无正文节点、元数据及旁链）；新偏移重号停读（【代码】旧探针 E/probe.py:67–91）。Line/Fault/Seal 按 fence、代及 `(file_key,offset,prefix_hash)` CAS。逐行事务提交正文、链头及新游标后 ACK；重传返当前游标。Fault 只在当前游标提示，不改终局，重连重报。Exit 先到也保留占用。Runner 验尾后 Seal，最终游标匹配且进程结束才结清。确证无档为空 complete；半行、超限或坏行以安全游标 blocked。重启或人工确认后仍补读可证尾部；档案无法验证时据实 Seal 为 blocked。分页严格大于 `(line_offset,block_no)`，每页 1–100 块。
+【假设】每完整 LF 行核 UTF-8/JSON 与 sessionId=N；有 UUID 的行，parentUuid 为空或为已见过的 UUID，且自身未见过；首个用户行的 cwd 须为绑定目录，之后不核。按文件顺序显示 user/assistant 可见文本，含压缩与回退之前的内容；旁链、元信息、摘要、工具、推理和队列只推进字节，保留合法 `<` 文本与同文两次。未知 type 只推进字节；外来 sessionId、未知父行、重复 UUID、坏行停止。禁止猜值。
+
+【假设】≤8 MiB/行、128 块/行、32 KiB/块（更长的正文分块）、256 MiB/文件，超限停在行首并说明；无正文的长行不入库。重连重验已提交前缀，重建全部 UUID（含无正文节点、元数据及旁链）；新偏移重号停读（【代码】旧探针 E/probe.py:67–91）。Line/Fault/Seal 按 fence、代及 `(file_key,offset,prefix_hash)` CAS。逐行事务提交正文、链头及新游标后 ACK；重传返当前游标。Fault 只在当前游标提示，不改终局，重连重报。Exit 先到也保留占用。Runner 验尾后 Seal，最终游标匹配且进程结束才结清。确证无档为空 complete；半行、超限或坏行以安全游标 blocked。重启或人工确认后仍补读可证尾部；档案无法验证时据实 Seal 为 blocked。分页严格大于 `(line_offset,block_no)`，每页 1–100 块。
 
 ## 5. 线协议、写权和撤权
 
