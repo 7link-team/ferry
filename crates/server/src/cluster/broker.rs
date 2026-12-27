@@ -30,6 +30,29 @@ use std::{
 use tokio::sync::{mpsc, oneshot};
 use tracing::Instrument;
 
+async fn queued<T, E: std::fmt::Display>(
+    command: impl Future<Output = std::result::Result<T, E>>,
+) -> Result<T> {
+    tokio::time::timeout(IO_TIMEOUT, command)
+        .await
+        .map_err(failed)?
+        .map_err(failed)
+}
+
+async fn reconnected(connects: &std::sync::atomic::AtomicU64, sent_on: u64) {
+    while connects.load(Ordering::Acquire) == sent_on {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn subscription_barrier(client: &async_nats::Client) -> Result<()> {
+    let inbox = client.new_inbox();
+    let mut probe = queued(client.subscribe(inbox.clone())).await?;
+    queued(client.publish(inbox, Bytes::new())).await?;
+    queued(async { probe.next().await.ok_or("NATS subscription closed") }).await?;
+    Ok(())
+}
+
 const TTL: Duration = Duration::from_secs(30);
 pub(super) const IO_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long accepted requests of other nodes may still run at shutdown.
@@ -528,8 +551,8 @@ impl Broker {
             return Err(unavailable());
         }
         let inbox = self.client.new_inbox();
-        let mut responses = self.client.subscribe(inbox.clone()).await.map_err(failed)?;
-        self.client.flush().await.map_err(failed)?;
+        let mut responses = queued(self.client.subscribe(inbox.clone())).await?;
+        queued(self.client.flush()).await?;
         let bytes = serde_json::to_vec(&Envelope {
             expires_at: crate::db::now() + IO_TIMEOUT.as_millis() as i64,
             reply_acknowledgements: true,
@@ -542,21 +565,16 @@ impl Broker {
         let subject = format!("{}.rpc.{node}", self.prefix);
         if bytes.len() <= MAX_FRAME {
             // Retain the JSON request shape understood by older cluster peers.
-            self.client
-                .publish_with_reply(subject, inbox, bytes.into())
-                .await
-                .map_err(failed)?;
+            queued(self.client.publish_with_reply(subject, inbox, bytes.into())).await?;
         } else {
             let count = bytes.chunks(MAX_FRAME).len();
             for (index, chunk) in bytes.chunks(MAX_FRAME).enumerate() {
-                self.client
-                    .publish_with_reply(
-                        subject.clone(),
-                        inbox.clone(),
-                        packet(chunk, index + 1 == count),
-                    )
-                    .await
-                    .map_err(failed)?;
+                queued(self.client.publish_with_reply(
+                    subject.clone(),
+                    inbox.clone(),
+                    packet(chunk, index + 1 == count),
+                ))
+                .await?;
                 if index + 1 != count {
                     // One request fragment in flight: broker queues are a working
                     // window, not storage proportional to the request size.
@@ -589,19 +607,13 @@ impl Broker {
             }
             if response.payload.as_ref() == [5] {
                 if let Some(ack) = response.reply {
-                    self.client
-                        .publish(ack, Bytes::from_static(&[4]))
-                        .await
-                        .map_err(failed)?;
+                    queued(self.client.publish(ack, Bytes::from_static(&[4]))).await?;
                 }
                 continue;
             }
             let complete = append_packet(&mut bytes, &response.payload, limit)?;
             if let Some(ack) = response.reply {
-                self.client
-                    .publish(ack, Bytes::from_static(&[4]))
-                    .await
-                    .map_err(failed)?;
+                queued(self.client.publish(ack, Bytes::from_static(&[4]))).await?;
             }
             if complete {
                 break;
@@ -666,25 +678,19 @@ impl Broker {
             }
         }
         if !acknowledged {
-            return self
-                .client
-                .publish(subject, packet(&bytes, true))
-                .await
-                .map_err(failed);
+            return queued(self.client.publish(subject, packet(&bytes, true))).await;
         }
         let count = bytes.chunks(MAX_FRAME).len();
         let inbox = self.client.new_inbox();
-        let mut acknowledgements = self.client.subscribe(inbox.clone()).await.map_err(failed)?;
-        self.client.flush().await.map_err(failed)?;
+        let mut acknowledgements = queued(self.client.subscribe(inbox.clone())).await?;
+        queued(self.client.flush()).await?;
         for (index, chunk) in bytes.chunks(MAX_FRAME).enumerate() {
-            self.client
-                .publish_with_reply(
-                    subject.clone(),
-                    inbox.clone(),
-                    packet(chunk, index + 1 == count),
-                )
-                .await
-                .map_err(failed)?;
+            queued(self.client.publish_with_reply(
+                subject.clone(),
+                inbox.clone(),
+                packet(chunk, index + 1 == count),
+            ))
+            .await?;
             let ack = tokio::time::timeout(IO_TIMEOUT, acknowledgements.next())
                 .await
                 .map_err(failed)?
@@ -702,7 +708,7 @@ impl Broker {
         let subject = self.scheduler_subject(worker);
         tokio::spawn(async move {
             if let Ok(body) = serde_json::to_vec(&dispatch)
-                && let Err(error) = client.publish(subject, body.into()).await
+                && let Err(error) = queued(client.publish(subject, body.into())).await
             {
                 tracing::warn!(%error, "scheduler dispatch could not be sent");
             }
@@ -713,10 +719,11 @@ impl Broker {
         &self,
         worker: i64,
     ) -> anyhow::Result<impl Stream<Item = Dispatch> + Unpin + use<>> {
-        let subscriber = self
-            .client
-            .subscribe(self.scheduler_subject(worker))
-            .await?;
+        let subscriber = tokio::time::timeout(
+            IO_TIMEOUT,
+            self.client.subscribe(self.scheduler_subject(worker)),
+        )
+        .await??;
         Ok(subscriber.filter_map(|message| {
             std::future::ready(serde_json::from_slice::<Dispatch>(&message.payload).ok())
         }))
@@ -788,7 +795,7 @@ impl Broker {
         tokio::select! {
             _ = stop.changed() => {}
             _ = async {
-                let Ok(mut changes) = self.client.subscribe(self.conversation_subject()).await else {
+                let Ok(mut changes) = queued(self.client.subscribe(self.conversation_subject())).await else {
                     tracing::warn!("NATS conversation wake subscription failed");
                     return;
                 };
@@ -808,12 +815,12 @@ impl Broker {
         s: AppState,
         mut stop: tokio::sync::watch::Receiver<bool>,
     ) -> Result<()> {
-        let mut requests = self
-            .client
-            .subscribe(format!("{}.rpc.{}", self.prefix, cluster.node))
-            .await
-            .map_err(failed)?;
-        self.client.flush().await.map_err(failed)?;
+        let mut requests = queued(
+            self.client
+                .subscribe(format!("{}.rpc.{}", self.prefix, cluster.node)),
+        )
+        .await?;
+        subscription_barrier(&self.client).await?;
         let mut heartbeat = tokio::time::interval(Duration::from_secs(5));
         let mut fragments: BTreeMap<String, RpcAssembly> = BTreeMap::new();
         let mut accepted = tokio::task::JoinSet::new();
@@ -851,7 +858,7 @@ impl Broker {
                         match append_packet(&mut assembly.bytes, &message.payload, assembly.limit) {
                             Ok(false) => {
                                 assembly.last_progress = tokio::time::Instant::now();
-                                if self.client.publish(reply, Bytes::from_static(&[5])).await.is_err() {
+                                if queued(self.client.publish(reply, Bytes::from_static(&[5]))).await.is_err() {
                                     diagnostic("nats", "rpc", "acknowledgement_failed");
                                     fragments.remove(&key);
                                 }
@@ -891,7 +898,7 @@ impl Broker {
                             tokio::select! {
                                 answer = &mut operation => break answer,
                                 _ = pulse.tick(), if acknowledged => {
-                                    match this.client.request(reply.clone(), Bytes::from_static(&[5])).await {
+                                    match queued(this.client.request(reply.clone(), Bytes::from_static(&[5]))).await {
                                         Ok(ack) if ack.payload.as_ref() == [4] => {},
                                         _ => return,
                                     }
@@ -903,7 +910,7 @@ impl Broker {
                 }
             }
         }
-        let _ = requests.unsubscribe().await;
+        let _ = queued(requests.unsubscribe()).await;
         let finished = tokio::time::timeout(RPC_DRAIN, async {
             while accepted.join_next().await.is_some() {}
         })
@@ -937,14 +944,15 @@ impl Broker {
     pub(super) async fn wait_session(&self, session: &str) -> Result<()> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         loop {
-            if self
-                .client
-                .request(
+            if tokio::time::timeout_at(
+                deadline,
+                self.client.request(
                     format!("{}.stream.{session}.1", self.prefix),
                     Bytes::from_static(&[5]),
-                )
-                .await
-                .is_ok()
+                ),
+            )
+            .await
+            .is_ok_and(|answer| answer.is_ok())
             {
                 return Ok(());
             }
@@ -990,14 +998,12 @@ impl Broker {
         let Some(owner) = owner else {
             return Ok(());
         };
-        self.client
-            .publish(
-                format!("{}.revoke.{host}", self.prefix),
-                Bytes::copy_from_slice(owner.fence.as_bytes()),
-            )
-            .await
-            .map_err(failed)?;
-        self.client.flush().await.map_err(failed)?;
+        queued(self.client.publish(
+            format!("{}.revoke.{host}", self.prefix),
+            Bytes::copy_from_slice(owner.fence.as_bytes()),
+        ))
+        .await?;
+        queued(self.client.flush()).await?;
         for _ in 0..16 {
             let entry = self
                 .owners
@@ -1029,11 +1035,12 @@ impl Broker {
         &self,
         host: &str,
     ) -> Result<impl Stream<Item = Bytes> + Unpin + use<>> {
-        self.client
-            .subscribe(format!("{}.revoke.{host}", self.prefix))
-            .await
-            .map(|subscriber| subscriber.map(|message| message.payload))
-            .map_err(failed)
+        queued(
+            self.client
+                .subscribe(format!("{}.revoke.{host}", self.prefix)),
+        )
+        .await
+        .map(|subscriber| subscriber.map(|message| message.payload))
     }
 
     async fn acknowledged_packet(
@@ -1043,35 +1050,51 @@ impl Broker {
         stopped: &mut tokio::sync::watch::Receiver<bool>,
         closing: bool,
     ) -> Result<async_nats::Message> {
+        let stats = self.client.statistics();
+        let sent_on = stats.connects.load(Ordering::Acquire);
+        // The application may hold the acknowledgement for as long as it likes.
         let waiting = self.client.send_request(
             subject.to_owned(),
             async_nats::Request::new().payload(payload).timeout(None),
         );
-        tokio::pin!(waiting);
-        let mut pulse = tokio::time::interval(Duration::from_secs(5));
-        pulse.tick().await;
-        loop {
-            tokio::select! {
-                _ = stopped.changed() => return Err(unavailable()),
-                answer = &mut waiting => return answer.map_err(|error| {
-                    if !closing {
-                        tracing::warn!(transport = "nats", phase = "stream_send", error_kind = %error.kind(), "Runner transport request failed");
-                        diagnostic("nats", "stream_send", "request_failed");
+        let exchange = async {
+            tokio::pin!(waiting);
+            let mut pulse = tokio::time::interval_at(
+                tokio::time::Instant::now() + Duration::from_secs(5),
+                Duration::from_secs(5),
+            );
+            loop {
+                tokio::select! {
+                    answer = &mut waiting => return answer.map_err(|error| {
+                        if !closing {
+                            tracing::warn!(transport = "nats", phase = "stream_send", error_kind = %error.kind(), "Runner transport request failed");
+                            diagnostic("nats", "stream_send", "request_failed");
+                        }
+                        unavailable()
+                    }),
+                    _ = pulse.tick() => {
+                        // A blocked consumer can still answer independent probes.
+                        let heartbeat = queued(self.client.request(
+                            subject.to_owned(), Bytes::from_static(&[5]),
+                        )).await?;
+                        if heartbeat.payload.as_ref() != b"ok" { return Err(unavailable()); }
                     }
-                    unavailable()
-                }),
-                _ = pulse.tick() => {
-                    // A consumer may hold the final data acknowledgement indefinitely.
-                    // Independent probes detect actual transport loss during that wait.
-                    let heartbeat = tokio::select! {
-                        _ = stopped.changed() => return Err(unavailable()),
-                        answer = self.client.request(subject.to_owned(), Bytes::from_static(&[5])) => answer.map_err(|_| {
-                            if !closing { diagnostic("nats", "stream_heartbeat", "request_failed"); }
-                            unavailable()
-                        })?,
-                    };
-                    if heartbeat.payload.as_ref() != b"ok" { return Err(unavailable()); }
                 }
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = stopped.changed() => Err(unavailable()),
+            _ = reconnected(&stats.connects, sent_on) => {
+                if !closing { diagnostic("nats", "stream_send", "broker_reconnected"); }
+                Err(unavailable())
+            }
+            answer = exchange => {
+                if stats.connects.load(Ordering::Acquire) != sent_on {
+                    if !closing { diagnostic("nats", "stream_send", "broker_reconnected"); }
+                    return Err(unavailable());
+                }
+                answer
             }
         }
     }
@@ -1090,9 +1113,9 @@ impl Broker {
             .cluster_message_bytes;
         let incoming = format!("{}.stream.{session}.{}", self.prefix, u8::from(side));
         let outgoing = format!("{}.stream.{session}.{}", self.prefix, u8::from(!side));
-        let mut subscriber = self.client.subscribe(incoming).await.map_err(failed)?;
+        let mut subscriber = queued(self.client.subscribe(incoming)).await?;
         let mut revoked = self.subscribe_revoke(&route.host).await?;
-        self.client.flush().await.map_err(failed)?;
+        subscription_barrier(&self.client).await?;
         let (send, mut outgoing_rx) = mpsc::channel::<(Message, oneshot::Sender<Result<()>>)>(2);
         let (incoming_tx, receive) = mpsc::channel(2);
         let (stop, mut stopped) = tokio::sync::watch::channel(false);
@@ -1105,7 +1128,7 @@ impl Broker {
         let this = self.clone();
         let host = route.host.clone();
         let fence = route.owner.fence.clone();
-        let writer_error = incoming_tx.clone();
+        let writer_stop = stop.clone();
         let diagnostic_span =
             tracing::info_span!("runner_stream", host_id = %route.host, node_id = %cluster.node);
         let writer = tokio::spawn(async move {
@@ -1139,14 +1162,7 @@ impl Broker {
                         return Err(unavailable());
                     }
                     if bytes.as_ref() == [5] {
-                        this.client
-                            .request(outgoing.clone(), bytes)
-                            .await
-                            .map_err(|error| {
-                                tracing::warn!(transport = "nats", phase = "stream_heartbeat", error_kind = %error.kind(), "Runner transport request failed");
-                                diagnostic("nats", "stream_heartbeat", "request_failed");
-                                unavailable()
-                            })?;
+                        queued(this.client.request(outgoing.clone(), bytes)).await?;
                         return Ok(());
                     }
                     let chunks = bytes.chunks(MAX_FRAME);
@@ -1172,17 +1188,24 @@ impl Broker {
                     break;
                 }
             }
-            let _ = writer_error.send(Err(unavailable())).await;
+            let _ = writer_stop.send(true);
         }.instrument(diagnostic_span.clone()));
         let this = self.clone();
         let mut stopped = stop.subscribe();
         let revoked_fence = route.owner.fence.clone();
+        let reader_stop = stop.clone();
+        let stats = self.client.statistics();
+        let connected_on = stats.connects.load(Ordering::Acquire);
+        let (terminated, terminal) = oneshot::channel();
         let reader = tokio::spawn(async move {
             let mut assembled = Vec::new();
             let mut pending: Option<(Result<Message>, Option<async_nats::Subject>)> = None;
             loop {
                 tokio::select! {
                     _ = stopped.changed() => break,
+                    _ = reconnected(&stats.connects, connected_on) => {
+                        diagnostic("nats", "stream_recv", "broker_reconnected"); break;
+                    },
                     notice = revoked.next() => {
                         if notice.is_none_or(|notice| notice.as_ref() == revoked_fence.as_bytes()) {
                             diagnostic("nats", "stream_recv", "revocation_or_subscription_closed"); break;
@@ -1193,7 +1216,7 @@ impl Broker {
                         let (frame, reply) = pending.take().unwrap();
                         permit.send(frame);
                         if let Some(reply) = reply {
-                            if this.client.publish(reply, Bytes::from_static(b"ok")).await.is_err() { break; }
+                            if queued(this.client.publish(reply, Bytes::from_static(b"ok"))).await.is_err() { break; }
                         }
                     },
                     message = subscriber.next() => {
@@ -1203,7 +1226,7 @@ impl Broker {
                         active.store(true, Ordering::Release);
                         if message.payload.as_ref() == [5] {
                             if let Some(reply) = message.reply {
-                                if this.client.publish(reply, Bytes::from_static(b"ok")).await.is_err() { break; }
+                                if queued(this.client.publish(reply, Bytes::from_static(b"ok"))).await.is_err() { break; }
                             }
                             continue;
                         }
@@ -1218,7 +1241,7 @@ impl Broker {
                             }
                             Ok(false) => {
                                 if let Some(reply) = message.reply {
-                                    if this.client.publish(reply, Bytes::from_static(b"ok")).await.is_err() { break; }
+                                    if queued(this.client.publish(reply, Bytes::from_static(b"ok"))).await.is_err() { break; }
                                 }
                             }
                             Err(_) => {
@@ -1228,13 +1251,14 @@ impl Broker {
                     }
                 }
             }
-            let _ = incoming_tx.send(Err(unavailable())).await;
+            let _ = reader_stop.send(true);
+            let _ = terminated.send(());
         }.instrument(diagnostic_span));
         Ok(Socket::Forwarded(Forwarded {
             transport: "nats",
             send,
             receive,
-            terminal: None,
+            terminal: Some(terminal),
             request_read: None,
             _stop: stop,
             lease,
@@ -1312,6 +1336,46 @@ mod tests {
     use crate::cluster::tests::{Capture, capture_logs_in_child};
     use crate::state::WakeKind::{Event, State};
 
+    async fn deadline<T>(step: &str, future: impl Future<Output = T>) -> T {
+        tokio::time::timeout(IO_TIMEOUT, future)
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for {step}"))
+    }
+
+    async fn ready_subscription(
+        client: &async_nats::Client,
+        subject: String,
+    ) -> async_nats::Subscriber {
+        let mut subscription = deadline("subscribe", client.subscribe(subject.clone()))
+            .await
+            .unwrap();
+        deadline(
+            "publish subscription probe",
+            client.publish(subject, Bytes::from_static(b"ready")),
+        )
+        .await
+        .unwrap();
+        let probe = deadline("read subscription probe", subscription.next())
+            .await
+            .unwrap();
+        assert_eq!(probe.payload.as_ref(), b"ready");
+        subscription
+    }
+
+    #[tokio::test]
+    async fn reconnect_ends_an_ack_wait_without_a_broker() {
+        let connects = std::sync::atomic::AtomicU64::new(1);
+        let reconnect = reconnected(&connects, 1);
+        tokio::pin!(reconnect);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut reconnect)
+                .await
+                .is_err()
+        );
+        connects.fetch_add(1, Ordering::Release);
+        deadline("notice reconnect", reconnect).await;
+    }
+
     #[tokio::test]
     #[ignore = "requires NATS_TEST_URL pointing at an isolated JetStream server"]
     async fn scheduler_dispatches_keep_the_worker_subject_and_json_payload() {
@@ -1338,9 +1402,16 @@ mod tests {
         };
         cluster.send_scheduler_dispatch(42, dispatch.clone());
         tokio::time::timeout(Duration::from_secs(5), async {
-            assert_eq!(dispatches.next().await, Some(dispatch));
             assert_eq!(
-                wire.next().await.unwrap().payload.as_ref(),
+                deadline("dispatches next", dispatches.next()).await,
+                Some(dispatch)
+            );
+            assert_eq!(
+                deadline("wire next", wire.next())
+                    .await
+                    .unwrap()
+                    .payload
+                    .as_ref(),
                 br#"{"key":"fixture","run_id":3,"shard":[0,2],"params":{"force":true}}"#,
             );
         })
@@ -1418,23 +1489,22 @@ mod tests {
         let reader = b.cluster.as_ref().unwrap();
         let (stop, stopped) = tokio::sync::watch::channel(false);
         let mut changes = b.subscribe_conversation(7);
-        // Enqueue SUB before flushing this otherwise idle connection.
+        // Poll serving to enqueue SUB before the same connection round trip.
         tokio::task::yield_now().await;
         let mut serving = Box::pin(reader.clone().serve_conversations(b.clone(), stopped));
         assert!(futures::poll!(&mut serving).is_pending());
-        reader.broker().client.flush().await.unwrap();
+        subscription_barrier(&reader.broker().client).await.unwrap();
         let task = tokio::spawn(serving);
         let client = &a.cluster.as_ref().unwrap().broker().client;
-        let mut wire = client
-            .subscribe(format!("{prefix}.conversation.changed"))
-            .await
-            .unwrap();
-        client.flush().await.unwrap();
+        let mut wire = ready_subscription(client, format!("{prefix}.conversation.changed")).await;
         tokio::time::timeout(Duration::from_secs(5), async {
             for (kind, bytes) in [(Event, b"7e"), (State, b"7s")] {
                 a.wake_conversation(7, kind).await;
-                assert_eq!(&wire.next().await.unwrap().payload[..], bytes);
-                assert_eq!(changes.recv().await, Some(kind));
+                assert_eq!(
+                    &deadline("wire next", wire.next()).await.unwrap().payload[..],
+                    bytes
+                );
+                assert_eq!(deadline("changes recv", changes.recv()).await, Some(kind));
             }
             reader.broker().client.flush().await.unwrap();
             stop.send(true).unwrap();
@@ -1726,18 +1796,12 @@ mod tests {
         // than rejecting the multi-frame JSON request as malformed (400).
         let error = a.rpc::<Value>(&b.node, &request).await.unwrap_err();
         assert_eq!(error.0, StatusCode::SERVICE_UNAVAILABLE);
-        let mut echo = b
-            .broker()
-            .client
-            .subscribe(format!("{}.rpc.echo", prefix))
-            .await
-            .unwrap();
-        b.broker().client.flush().await.unwrap();
+        let mut echo = ready_subscription(&b.broker().client, format!("{prefix}.rpc.echo")).await;
         let responder = b.clone();
         let reflected = tokio::spawn(async move {
             let mut bytes = Vec::new();
             let reply = loop {
-                let message = echo.next().await.unwrap();
+                let message = deadline("echo next", echo.next()).await.unwrap();
                 assert!(message.payload.len() <= MAX_FRAME + 9);
                 if append_packet(&mut bytes, &message.payload, None).unwrap() {
                     break message.reply.unwrap();
@@ -1771,8 +1835,7 @@ mod tests {
             .await
             .unwrap();
         let inbox = slow.new_inbox();
-        let mut received = slow.subscribe(inbox.clone()).await.unwrap();
-        slow.flush().await.unwrap();
+        let mut received = ready_subscription(&slow, inbox.clone()).await;
         let sender = b.clone();
         let reply_size = MAX_FRAME * 8;
         let mut sending = tokio::spawn(async move {
@@ -1794,7 +1857,7 @@ mod tests {
         );
         let mut reply_bytes = Vec::new();
         loop {
-            let message = received.next().await.unwrap();
+            let message = deadline("received next", received.next()).await.unwrap();
             let complete = append_packet(&mut reply_bytes, &message.payload, None).unwrap();
             slow.publish(message.reply.unwrap(), Bytes::from_static(&[4]))
                 .await
@@ -1814,13 +1877,12 @@ mod tests {
             (serde_json::json!("z".repeat(MAX_FRAME * 2)), 409),
         ] {
             let inbox = slow.new_inbox();
-            let mut legacy = slow.subscribe(inbox.clone()).await.unwrap();
-            slow.flush().await.unwrap();
+            let mut legacy = ready_subscription(&slow, inbox.clone()).await;
             b.broker()
                 .publish_rpc_reply(inbox.into(), Ok(value.clone()), None, false)
                 .await
                 .unwrap();
-            let message = legacy.next().await.unwrap();
+            let message = deadline("legacy next", legacy.next()).await.unwrap();
             assert!(message.reply.is_none());
             let mut body = Vec::new();
             assert!(append_packet(&mut body, &message.payload, None).unwrap());
@@ -1884,7 +1946,9 @@ mod tests {
             "application backpressure must not become a transport timeout"
         );
         for byte in [1, 2, 3] {
-            let Message::Binary(data) = right.recv().await.unwrap().unwrap() else {
+            let Message::Binary(data) =
+                deadline("right recv", right.recv()).await.unwrap().unwrap()
+            else {
                 panic!("binary frame")
             };
             assert_eq!(data.len(), 1024 * 1024);
@@ -1945,7 +2009,7 @@ mod tests {
         let client = async_nats::connect(&url).await.unwrap();
         let subject = format!("{prefix}.rpc.{}", cluster.node);
         let inbox = client.new_inbox();
-        let mut answers = client.subscribe(inbox.clone()).await.unwrap();
+        let mut answers = ready_subscription(&client, inbox.clone()).await;
         let ask = || async {
             let request = serde_json::to_vec(&Envelope {
                 expires_at: crate::db::now() + 15_000,
@@ -2130,7 +2194,8 @@ mod tests {
         let mut right = b.broker().socket(&b, "duplex", true, &route).await.unwrap();
         let data = "metadata".repeat(100_000);
         left.send(Message::Text(data.clone().into())).await.unwrap();
-        let Message::Text(received) = right.recv().await.unwrap().unwrap() else {
+        let Message::Text(received) = deadline("right recv", right.recv()).await.unwrap().unwrap()
+        else {
             panic!("text frame");
         };
         assert_eq!(received.as_str(), data);
@@ -2139,7 +2204,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            matches!(left.recv().await,Some(Ok(Message::Binary(bytes)))if bytes.as_ref()==b"reply")
+            matches!(deadline("left recv", left.recv()).await,Some(Ok(Message::Binary(bytes)))if bytes.as_ref()==b"reply")
         );
         capture.0.lock().unwrap().clear();
         // Both an acknowledged Close and a Close after the peer has already
@@ -2155,7 +2220,10 @@ mod tests {
             .await
             .unwrap();
         closing.send(Message::Close(None)).await.unwrap();
-        assert!(matches!(peer.recv().await, Some(Ok(Message::Close(_)))));
+        assert!(matches!(
+            deadline("peer recv", peer.recv()).await,
+            Some(Ok(Message::Close(_)))
+        ));
         drop(closing);
         drop(peer);
         let mut closing = a
@@ -2196,13 +2264,11 @@ mod tests {
             unreachable!()
         };
         let writer = socket.tasks[0].abort_handle();
-        let mut peer = b
-            .broker()
-            .client
-            .subscribe(format!("{prefix}.stream.writer-ack-dropped.1"))
-            .await
-            .unwrap();
-        b.broker().client.flush().await.unwrap();
+        let mut peer = ready_subscription(
+            &b.broker().client,
+            format!("{prefix}.stream.writer-ack-dropped.1"),
+        )
+        .await;
         let (result, ()) = tokio::join!(closing.send(Message::Close(None)), async {
             tokio::time::timeout(Duration::from_secs(2), peer.next())
                 .await
