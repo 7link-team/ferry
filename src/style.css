@@ -394,6 +394,14 @@ input[type="checkbox"]:not([aria-hidden="true"]) {
 
 /* Tab rows never show a scrollbar: a long row still scrolls sideways by
    swipe or trackpad, and nothing hanging below a tab adds a stray bar. */
+/* A top bar without room (AppHeader; always on a phone's conversation list): names stay readable
+   for screen readers and in tooltips. */
+:is([data-app-header], [data-header-bar])[data-compact] [data-header-label],
+[data-app-header]:is([data-compact="tight"], [data-compact="least"]) [data-header-name] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+[data-app-header][data-compact="least"] > [data-header-brand] { display: none; }
+[data-header-icon] { display: none; }
+:is([data-app-header], [data-header-bar])[data-compact] [data-header-icon] { display: block; }
+:is([data-app-header], [data-header-bar])[data-compact] button:has([data-header-label]) { min-width: 2.75rem; }
 [role="tablist"], .tab-row { scrollbar-width: none; }
 [role="tablist"]::-webkit-scrollbar, .tab-row::-webkit-scrollbar { display: none; }
 
