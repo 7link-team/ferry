@@ -39,7 +39,8 @@ it("keeps the page signed in while idle access expires without renewing from bac
   await expect(api("/workspaces/1/workflows")).rejects.toMatchObject({
     status: 401,
   });
-  expect(drafts.aborted).toBe(true);
+  // Still signed in: what was typed stays for the renewed session.
+  expect(drafts.aborted).toBe(false);
   expect(unauthorized).not.toHaveBeenCalled();
   expect(request).toHaveBeenCalledTimes(2);
   expect(

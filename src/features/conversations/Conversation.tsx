@@ -619,7 +619,7 @@ export function Conversation({
       frame = 0;
       if (!panel || panel.closest('[aria-hidden="true"], [inert]') || document.visibilityState !== "visible" || !document.hasFocus()) return;
       const newest = readMark(visibleMessages(panel, unread),
-        openThread ? data.messages.filter(message => message.unread && !message.thread_id).map(message => message.id) : []);
+        openThread ? data.messages.filter(message => message.unread && message.thread_id !== openThread).map(message => message.id) : []);
       if (!newest || readPending.current && !beforeMessage(readPending.current, newest)) return;
       readPending.current = newest;
       void api(endpoint + "/read", {
@@ -1163,8 +1163,8 @@ export function Conversation({
     changeComposer(() => value);
     return true;
   }
-  async function beginDraftSend(client: string): Promise<DraftSend> {
-    if (draftSync) return draftSync.begin(false, client);
+  async function beginDraftSend(client: string, bubble = false): Promise<DraftSend> {
+    if (draftSync) return draftSync.begin(false, client, bubble);
     const sent = composer;
     const signal = sessionGeneration();
     changeComposer(() => emptyDraft);
@@ -1204,7 +1204,8 @@ export function Conversation({
     const draftSend = !retry && !followUp;
     if (draftSend && draftSync?.awaitingReceipt) {
       await draftSync.refresh();
-      if (draftSync.awaitingReceipt) return false;
+      // A text that came back is shown first; the person sends what they then see.
+      if (draftSync.awaitingReceipt || draftSync.body !== composer) return false;
     }
     // Until the queue is known only an idle conversation sends, as it did before there was one.
     if (queueOwner && !queueView && current) { toast.info(commonText("common.loading")); return false; }
@@ -1218,7 +1219,7 @@ export function Conversation({
         return false;
       }
       const body = { prompt, attachments: files, reply_to: replyTo || undefined };
-      const client_id = randomUUID();
+      const client_id = draftSend && draftSync?.clientFor(composer) || randomUUID();
       const message = { ...body, client_id };
       let sentDraft: DraftSend | undefined;
       sending.current = true;
@@ -1261,7 +1262,7 @@ export function Conversation({
       try {
         const steerEndpoint = endpoint + `/turns/${steerTurn.id}/steers`;
         const text = prompt.trim();
-        client_id = randomUUID();
+        client_id = draftSync?.clientFor(composer) || randomUUID();
         sentDraft = await beginDraftSend(client_id);
         const { receipt, legacy } = await withDraftCompatibility(!!draftSync, legacy =>
           api<{ draft_version?: number | null }>(steerEndpoint, {
@@ -1295,11 +1296,12 @@ export function Conversation({
       if (draftSend && queueView?.enabled === false) setQueue({ after: current.id, state: "waiting" });
       return false;
     }
-    const message = { client_id: randomUUID(), prompt, attachments: files, reply_to: replyTo || undefined,
+    const message = { client_id: draftSend && draftSync?.clientFor(composer) || randomUUID(),
+      prompt, attachments: files, reply_to: replyTo || undefined,
       agents: sendTargets, mentions: sendMentions };
     // Whoever sends wants to see it arrive, wherever they were reading.
     reading.resume();
-    return deliver(message, draftSend ? beginDraftSend : undefined);
+    return deliver(message, draftSend ? client => beginDraftSend(client, true) : undefined);
   }
   async function recoverInterruptedConversation(signal?: AbortSignal) {
     if (!recoverable || !data) return;

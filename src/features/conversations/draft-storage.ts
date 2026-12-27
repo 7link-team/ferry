@@ -14,7 +14,9 @@ export interface LocalDraft {
   body: ComposerDraft;
   version: number;
   dirty: boolean;
+  /** The client id of a message whose answer was lost, and what it said. */
   uncertain?: string;
+  sent?: ComposerDraft;
   legacyVersion?: number;
   pendingClear?: number;
   logoutMarker?: string | null;

@@ -1,5 +1,4 @@
 import { useCallback, useRef, useState } from "react";
-import { revokeSessionGeneration, sessionGeneration } from "../../shared/api/session";
 import { ApiError, api, errorText, localizedFetch } from "../../shared/api/api";
 import { i18n } from "../../shared/i18n/i18n";
 import type { Attachment } from "./AttachmentView";
@@ -87,7 +86,6 @@ export async function resumeQueue(write: QueueWrite, read: () => Promise<QueueVi
 /** Preserve the server's machine-readable error code for the direct-send race. */
 export async function sendWithQueueFallback(endpoint: string, write: QueueWrite, body: unknown, signal?: AbortSignal): Promise<Pick<QueueView, "draft_version" | "result">> {
   let response: Response;
-  const generation = sessionGeneration();
   try {
     signal?.throwIfAborted();
     response = await localizedFetch("/api" + endpoint + "/turns", {
@@ -98,7 +96,6 @@ export async function sendWithQueueFallback(endpoint: string, write: QueueWrite,
   } catch {
     throw new ApiError(i18n.t("errors.network"), 0);
   }
-  if (response.status === 401 && !generation.aborted) revokeSessionGeneration();
   const value = await response.json().catch(() => undefined);
   if (response.ok && value) return value;
   if (response.status === 409 && response.headers.get("x-error-code") === "conversation_busy") {

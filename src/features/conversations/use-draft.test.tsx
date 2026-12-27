@@ -90,7 +90,10 @@ it("lets an already-started save of exactly the sent draft advance its version",
 it("keeps later typing separate until the same client ID has a receipt", async () => {
   let accepted = false;
   const request = vi.spyOn(api, "api").mockImplementation(async (path, init) => {
-    if (path.endsWith("/send-receipts/original")) return { id: accepted ? "19" : null, client_id: "original" } as never;
+    if (path.endsWith("/send-receipts/original")) {
+      if (!accepted) throw new api.ApiError("offline", 0);
+      return { id: "19", client_id: "original" } as never;
+    }
     if (init?.method === "PUT") return { version: 8 } as never;
     return { version: accepted ? 7 : 6, body: accepted ? emptyDraft : body("sent") } as never;
   });
@@ -111,6 +114,42 @@ it("keeps later typing separate until the same client ID has a receipt", async (
   const put = request.mock.calls.find(([, init]) => init?.method === "PUT")?.[1];
   expect(JSON.parse(String(put?.body))).toMatchObject({ version: 7, body: { prompt: "next" } });
   expect(request.mock.calls.filter(([path]) => path.endsWith("/send-receipts/original"))).toHaveLength(3);
+});
+
+it("returns a message that never arrived, also after a reload, and repeats it under its first client ID", async () => {
+  let online = false;
+  vi.spyOn(api, "api").mockImplementation(async (path, init) => {
+    if (!online) throw new api.ApiError("offline", 0);
+    if (path.includes("/send-receipts/")) return { id: null, client_id: "original" } as never;
+    if (init?.method === "PUT") return { version: 7 } as never;
+    return { version: 6, body: emptyDraft } as never;
+  });
+  await mount();
+  await act(async () => sync.edit(body("sent")));
+  await act(async () => {
+    const send = await sync.begin(false, "original");
+    sync.edit(body("next"));
+    expect(await send.unknown?.("original")).toBe(false);
+    send.finish(false, null, false);
+  });
+  expect(sync.body.prompt).toBe("next");
+  await act(async () => root.render(null));
+  online = true;
+  await mount();
+  await act(async () => { await sync.refresh(); });
+  expect(sync.awaitingReceipt).toBe(false);
+  expect(sync.body.prompt).toBe("sent\nnext");
+  await act(async () => sync.edit(body("sent")));
+  expect(sync.clientFor(sync.body)).toBe("original");
+  expect(sync.clientFor(body("other"))).toBeUndefined();
+});
+
+it("keeps an unsaved draft while an expired access token is renewed", async () => {
+  vi.spyOn(api, "api").mockRejectedValue(new api.ApiError("expired", 401));
+  await mount();
+  await act(async () => { sync.edit(body("half a thought")); await sync.flush(); });
+  expect(sync.body.prompt).toBe("half a thought");
+  expect(readDraft(key)?.body.prompt).toBe("half a thought");
 });
 
 it("clears a legacy send with the frozen version before saving later typing", async () => {

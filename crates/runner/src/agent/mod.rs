@@ -878,6 +878,7 @@ async fn run_bound_command(
         _runtime_policy = Some((plugin, patch));
     }
     if let Some(bridge) = &bridge {
+        request.live_output_secrets.0.push(bridge.token.clone());
         command
             .env("FERRY_PLATFORM_BRIDGE_URL", &bridge.url)
             .env("FERRY_PLATFORM_BRIDGE_TOKEN", &bridge.token)

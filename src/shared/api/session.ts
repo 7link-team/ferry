@@ -121,7 +121,6 @@ async function rotate() {
   } else if (identity.status !== 401) {
     throw new Error("Session identity request failed");
   }
-  if (identity.status === 401) revokeSessionGeneration();
   const refresh: RequestInit = {
     method: "POST",
     credentials: "same-origin",

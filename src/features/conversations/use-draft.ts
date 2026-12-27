@@ -86,6 +86,9 @@ function createSync(key: string | undefined, endpoint: string, changed: () => vo
   let pending = Promise.resolve();
   let inFlight: { body: ComposerDraft; promise: Promise<number | undefined> } | undefined;
   let uncertain = local.uncertain;
+  // The failed message is still shown with its own retry, so it must not return here as well.
+  let shownElsewhere = false;
+  let resume: { client: string; body: ComposerDraft } | undefined;
 
   function put(value: LocalDraft) {
     if (inactive()) return;
@@ -111,7 +114,8 @@ function createSync(key: string | undefined, endpoint: string, changed: () => vo
 
   function failure(cause: unknown) {
     if (inactive()) return;
-    if (cause instanceof ApiError && [401, 403].includes(cause.status)) {
+    // 401 may only mean that the access token is being renewed; a real end aborts the generation.
+    if (cause instanceof ApiError && cause.status === 403) {
       revoke();
       return;
     }
@@ -132,10 +136,19 @@ function createSync(key: string | undefined, endpoint: string, changed: () => vo
     if (inactive()) return false;
     const receipt = await api<{ id: string | null; client_id: string }>(endpoint + "/send-receipts/" + encodeURIComponent(client), {
       signal: requestSignal(),
-    }).catch(() => undefined);
-    if (inactive() || !receipt?.id || receipt.client_id !== client || uncertain !== client) return false;
+    }).catch((cause: unknown) => cause instanceof ApiError && cause.status === 404 ? { id: null, client_id: client } : undefined);
+    if (inactive() || !receipt || receipt.client_id !== client || uncertain !== client) return false;
     uncertain = undefined;
-    const { uncertain: _, legacyVersion, ...value } = local;
+    const { uncertain: _, sent, legacyVersion, ...value } = local;
+    if (!receipt.id) {
+      // It never arrived: the text comes back, and sending it unchanged keeps its client id.
+      if (sent && !shownElsewhere) {
+        resume = { client, body: sent };
+        revision++;
+        put({ ...value, body: returnDraft(sent, value.body), dirty: true });
+      } else put(value);
+      return false;
+    }
     put(legacyVersion != null ? { ...value, pendingClear: legacyVersion } : value);
     return true;
   }
@@ -243,6 +256,8 @@ function createSync(key: string | undefined, endpoint: string, changed: () => vo
     get dirty() { return local.dirty && !sameBody(local.body, emptyDraft); },
     get removed() { return removed; },
     get awaitingReceipt() { return !!uncertain; },
+    /** The id of an earlier attempt with exactly this text, so that it can never arrive twice. */
+    clientFor(body: ComposerDraft) { return resume && sameBody(resume.body, body) ? resume.client : undefined; },
     edit(body: ComposerDraft) {
       if (inactive() || sameBody(local.body, body)) return;
       revision++;
@@ -254,7 +269,7 @@ function createSync(key: string | undefined, endpoint: string, changed: () => vo
         if (sending) { refreshAfterSend = true; return; }
         await clearLegacy();
         if (uncertain) {
-          if (!await checkReceipt(uncertain)) return;
+          if (!await checkReceipt(uncertain)) { schedule(); return; }
           await clearLegacy();
         } else if (version === local.version && !failed && !conflict) return;
         await read();
@@ -272,8 +287,9 @@ function createSync(key: string | undefined, endpoint: string, changed: () => vo
     },
     /** Empties the composer at once, so the next message can be typed while this one
      * is on its way. `keep`: the sent text is not the composer's (a repeated message). */
-    async begin(keep = false, client?: string): Promise<DraftSend> {
+    async begin(keep = false, client?: string, bubble = false): Promise<DraftSend> {
       const sent = local.body;
+      shownElsewhere = bubble;
       let version = known && !conflict && !uncertain ? local.version : undefined;
       const sameSave = !uncertain && inFlight && sameBody(inFlight.body, sent) ? inFlight.promise : undefined;
       sending = true;
@@ -282,7 +298,7 @@ function createSync(key: string | undefined, endpoint: string, changed: () => vo
       clearTimeout(timer);
       if (!keep) {
         revision++;
-        put({ ...local, ...(client ? { uncertain: client } : {}), body: emptyDraft, dirty: false });
+        put({ ...local, ...(client ? { uncertain: client, sent } : {}), body: emptyDraft, dirty: false });
       }
       if (sameSave) version = (await sameSave) ?? version;
       return {
@@ -305,7 +321,7 @@ function createSync(key: string | undefined, endpoint: string, changed: () => vo
           if (inactive()) return;
           if (!ambiguity || accepted) {
             uncertain = undefined;
-            const { uncertain: _, legacyVersion: _legacyVersion, ...value } = local;
+            const { uncertain: _, sent: _sent, legacyVersion: _legacyVersion, ...value } = local;
             put(value);
           }
           if (accepted && cleared != null) put({ ...local, version: cleared });

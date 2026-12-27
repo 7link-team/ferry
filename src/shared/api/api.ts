@@ -2,7 +2,7 @@ import { prepareReport, resetReport } from "./clientInfo";
 import { i18n } from "../i18n/i18n";
 import { localeHeaders } from "../i18n/locale";
 import { beginActivity } from "./progress";
-import { clearSession, deferUnauthorized, observeSession, observeSessionIdentity, revokeSessionGeneration, sessionGeneration, restoreInitialSession, waitForSessionRenewal } from "./session";
+import { clearSession, deferUnauthorized, observeSession, observeSessionIdentity, sessionGeneration, restoreInitialSession, waitForSessionRenewal } from "./session";
 
 export interface AvatarValue {
   style: "portrait" | "adventurer" | "notionists" | "lorelei" | "pixel-art" | "pixel" | "initials" | "emoji" | "image";
@@ -64,7 +64,8 @@ async function requestApi<T>(path: string, options: RequestInit): Promise<T> {
   if (!response.ok) finishReport?.(false);
   const current = () => !generation.aborted && !options.signal?.aborted;
   if (response.status === 401 && current()) {
-    if (path !== "/sessions") revokeSessionGeneration();
+    // An expired access token is no sign-out: only a failed renewal, the event below
+    // or another identity ends what belongs to this account.
     if ((!options.method || options.method === "GET") && await restoreInitialSession(path))
       return requestApi<T>(path, options);
     if (path !== "/sessions" && !deferUnauthorized()) window.dispatchEvent(new Event("ferry:unauthorized"));
