@@ -1317,7 +1317,7 @@ export function Conversation({
     }
   }
   if (!data) return <>
-    <div className="flex shrink-0 items-center gap-2 border-b px-2 py-1 md:hidden">{navigationAction}<div className="ml-auto flex min-w-0 flex-wrap items-center gap-1">{appActions}</div></div>
+    <div className="flex shrink-0 items-center gap-2 border-b px-2 py-1 md:hidden">{navigationAction}<div data-header-bar data-compact="" className="ml-auto flex min-w-0 flex-nowrap items-center gap-1">{appActions}</div></div>
     {connection ? <p role="alert">{connection}</p> : <LoadingSkeleton variant="form" />}
   </>;
   const executionApproval = (turn: Turn) => (request: string) => {

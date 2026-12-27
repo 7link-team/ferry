@@ -46,6 +46,12 @@ try {
     const box = await badge.locator('..').boundingBox();
     assert(box.width >= 44 && box.height >= 44, `badge target is ${box.width} × ${box.height}`);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'horizontal page scroll');
+    // The words of the menu stay in line with the badge, on a pointer's low entries and on 44 px touch ones.
+    const middles = await page.locator('nav[data-header-menu] a, nav[data-header-menu] [data-inbox-badge]').evaluateAll(nodes => nodes.filter(node => node.getClientRects().length).map(node => {
+      const range = document.createRange(); range.selectNodeContents(node);
+      const box = range.getBoundingClientRect(); return box.top + box.height / 2;
+    }));
+    for (const middle of middles) assert(Math.abs(middle - middles[0]) <= 1.5, `menu entries are not in line: ${middles}`);
     await page.screenshot({ path: join(output, `${width}-${locale}-badge.png`) });
     await badge.click();
     const items = page.locator('[data-inbox-item]');

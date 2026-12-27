@@ -414,7 +414,7 @@ export function ConversationsWorkspace({
         {sidebar}
       </aside>
       <main className="relative flex min-h-0 min-w-0 flex-col">
-        {((!selected && !sharedId) || !readable) && <div className="flex shrink-0 items-center gap-2 border-b px-2 py-1 pt-[max(.25rem,env(safe-area-inset-top))] md:hidden"><div className="ml-auto flex min-w-0 flex-wrap items-center gap-1">{appActions}</div></div>}
+        {((!selected && !sharedId) || !readable) && <div className="flex shrink-0 items-center gap-2 border-b px-2 py-1 pt-[max(.25rem,env(safe-area-inset-top))] md:hidden"><div data-header-bar data-compact="" className="ml-auto flex min-w-0 flex-nowrap items-center gap-1">{appActions}</div></div>}
         {!readable || denied ? (
           <p role="alert">{error || commonText("shell.forbidden")}</p>
         ) : sharedId ? (
