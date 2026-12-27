@@ -263,6 +263,7 @@ pub mod ai_turn_steers {
         pub workspace_id: i64,
         pub conversation_id: i64,
         pub turn_id: i64,
+        pub client_id: Option<String>,
         pub text: String,
         pub state: String,
         pub created_at: i64,
@@ -529,6 +530,7 @@ pub mod ai_chat_files {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+pub mod ai_chat_drafts;
 pub mod ai_chat_queue;
 
 pub mod ai_conversations {

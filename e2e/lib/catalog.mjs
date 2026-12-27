@@ -41,6 +41,7 @@ export const BY_NAME = {
   'agents/test-conversation-backpressure.mjs': 'requires an isolated machine for RSS and latency measurement',
   'agents/test-conversation-compat.mjs': given,
   'agents/test-conversation-load.mjs': 'requires an isolated machine for SQLite load measurement',
+  'agents/test-conversation-drafts-ui.mjs': 'two-browser P4 draft acceptance against a real server',
   'agents/test-conversation-queue-ui.mjs': 'browser acceptance with independent Q7, Q14, Q16, Q18 and Q20 parts',
   'agents/test-conversation-continuity-ui.mjs': 'A17 browser acceptance for reading position, stream following and responsive layouts',
   'agents/test-execution-view-ui.mjs': 'browser acceptance with independent V2, V3, V5 and V7 parts',

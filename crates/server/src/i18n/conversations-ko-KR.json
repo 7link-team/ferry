@@ -1,4 +1,5 @@
 {
+  "conversations.draftTooLarge": "초안이 256 KB를 초과합니다.",
   "conversations.steerUnconfirmed": "이 개입 메시지가 전달되었을 수 있습니다. 다시 보내기 전에 확인하세요.",
   "conversations.steerConfirmedLate": "원래 개입 메시지의 전달이 나중에 확인되었습니다.",
   "conversations.queueUnavailable": "업그레이드 중에는 서버 대기열을 사용할 수 없습니다.",

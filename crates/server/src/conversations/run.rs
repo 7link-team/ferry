@@ -412,6 +412,9 @@ pub(crate) async fn housekeeping(s: &AppState, round: u64) {
     {
         tracing::warn!(error = %error.1, "Cannot retry turns waiting for a host");
     }
+    if round % 12 == 8 && super::drafts::sweep(&s.db, db::now()).await.is_err() {
+        tracing::warn!("Cannot sweep conversation drafts");
+    }
     if let Err(error) = super::steers::settle(s).await {
         tracing::warn!(error = %error.1, "Cannot settle undelivered steers");
     } else if let Err(error) = super::queue::sweep(s).await {

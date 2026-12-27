@@ -11,6 +11,7 @@ mod account_preferences;
 mod account_security;
 mod agent_models;
 mod ai_agents;
+mod ai_chat_drafts;
 mod ai_chat_queue;
 mod ai_model_cli_options;
 mod ai_model_output;
@@ -303,6 +304,7 @@ impl MigratorTrait for Migrator {
             Box::new(result_reviews::Migration),
             Box::new(client_info::Migration),
             Box::new(ai_chat_queue::Migration),
+            Box::new(ai_chat_drafts::Migration),
         ]
     }
 }

@@ -271,6 +271,7 @@ pub(crate) async fn deliver(
     } else {
         queue::lift_stopped(tx, id.into()).await?;
         let body = Send {
+            draft_version: None,
             prompt,
             client_id,
             attachments: vec![],

@@ -20,6 +20,9 @@ export interface LiveOptions {
   load: (signal: AbortSignal) => Promise<void>;
   onEvents: (fresh: LiveEvent[]) => void;
   onReset: () => void;
+  /** False while new text arrives out of sight: it is then drawn less often. */
+  watching?: (() => boolean) | undefined;
+  onDraft?: ((version: number) => void) | undefined;
   /** The conversation is gone or no longer visible. */
   onLost: (status: number) => void;
 }
@@ -116,6 +119,10 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
     let frame: number | undefined;
     let renderedAt = -Infinity;
 
+    function renderWait() {
+      const pause = latest.current.watching?.() === false ? 3 : 1;
+      return renderedAt + pause * rendering.current.delay - performance.now();
+    }
     function clearRender() {
       clearTimeout(renderTimer);
       if (frame !== undefined) cancelAnimationFrame(frame);
@@ -123,7 +130,7 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
     }
     function renderText() {
       renderTimer = frame = undefined;
-      const wait = renderedAt + rendering.current.delay - performance.now();
+      const wait = renderWait();
       if (wait > 0) renderTimer = setTimeout(requestFrame, wait);
       else flush();
     }
@@ -152,7 +159,7 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
       }
       text.push(...fresh);
       if (renderTimer !== undefined || frame !== undefined) return;
-      const wait = renderedAt + rendering.current.delay - performance.now();
+      const wait = renderWait();
       if (wait > 0) renderTimer = setTimeout(requestFrame, wait);
       else requestFrame();
     }
@@ -316,6 +323,11 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
         if (stream !== source) return;
         if (streamed) arm();
         if (event.data !== revision) void refresh();
+      });
+      source.addEventListener("draft", event => {
+        if (stream !== source) return;
+        const version = Number(event.data);
+        if (Number.isSafeInteger(version) && version >= 0) latest.current.onDraft?.(version);
       });
       source.addEventListener("ping", () => {
         if (stream === source && streamed) arm();

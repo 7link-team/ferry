@@ -250,6 +250,7 @@ async fn same_agent_keeps_two_rooms_native_sessions_directories_and_history_sepa
             admin(1),
             Path(("1".into(), room)),
             Json(super::super::Send {
+                draft_version: None,
                 reply_to: None,
                 prompt: marker.into(),
                 client_id: marker.into(),

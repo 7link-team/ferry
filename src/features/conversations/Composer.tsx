@@ -87,6 +87,7 @@ export function Composer({
   queue,
   serverQueue,
   queueEditor = false,
+  editWhileSending = false,
 }: {
   serverQueue?: {
     canSteer: boolean;
@@ -96,6 +97,7 @@ export function Composer({
     onHead: () => void;
   } | undefined;
   queueEditor?: boolean;
+  editWhileSending?: boolean;
   /** A private message waiting for the running reply to finish. */
   queue?: { state: "waiting" | "paused"; onCancel: () => void; onSendNow: () => void } | undefined;
   reply?: { name: string; text: string } | undefined;
@@ -656,7 +658,7 @@ export function Composer({
           rows={1}
           id={messageId}
           value={draft.prompt}
-          disabled={locked || recording}
+          disabled={(editWhileSending ? disabled : locked) || recording}
           style={{ height: queueEditor ? 80 : height }}
           // Phones keep the placeholder on one line; the @ hint is for wider screens.
           placeholder={t(group && !phone ? "groupPlaceholder" : "messagePlaceholder")}

@@ -79,6 +79,12 @@ it("shows the outgoing reply during send and retries failures with the same requ
     expect(host.textContent).toContain("Reply draft");
     expect(host.querySelector("[data-conversation-reply]")).toBeNull();
     expect(host.querySelector<HTMLTextAreaElement>("#conversation-message")?.value).toBe("");
+    const input = host.querySelector<HTMLTextAreaElement>("#conversation-message")!;
+    expect(input.disabled).toBe(false);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "Next draft");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
     await act(async () => rejectSend(Error("Network disconnected")));
     expect(host.textContent).toContain(conversationText("messageSendFailed"));
     fail = false;
@@ -87,7 +93,7 @@ it("shows the outgoing reply during send and retries failures with the same requ
     expect(sent[1]?.reply_to).toBe("11");
     expect(sent[1]?.client_id).toBe(sent[0]?.client_id);
     expect(host.querySelector("[data-conversation-reply]")).toBeNull();
-    expect(host.querySelector<HTMLTextAreaElement>("#conversation-message")?.value).toBe("");
+    expect(input.value).toBe("Next draft");
     expect(host.textContent).not.toContain(conversationText("messageSendFailed"));
   } finally {
     await act(async () => root.unmount()); host.remove(); mocked.mockRestore(); vi.unstubAllGlobals();

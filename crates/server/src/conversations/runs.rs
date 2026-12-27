@@ -476,6 +476,8 @@ struct Push {
     reset: bool,
     more: bool,
     changed: bool,
+    draft_version: i64,
+    draft_changed: bool,
     skipped: bool,
 }
 
@@ -496,6 +498,7 @@ fn push(
         // discard our empty ping. Frame only numeric revisions and compact JSON.
         let ready = format!("retry: 1000\nevent: ready\ndata: {revision}\n\n").into_bytes();
         let until = now + CHANGE_LIFETIME;
+        let draft_version = drafts::version(&s.db, id, scope.user.id).await?;
         let push = Push {
             s,
             scope,
@@ -513,6 +516,8 @@ fn push(
             reset: cursor > c.next_sequence,
             more: false,
             changed: false,
+            draft_version,
+            draft_changed: draft_version != 0,
             skipped: false,
         };
         let stream =
@@ -569,6 +574,12 @@ impl Push {
     async fn next(&mut self) -> Option<Vec<u8>> {
         use futures::FutureExt;
         loop {
+            if !self.first && std::mem::take(&mut self.draft_changed) {
+                self.allowed().await?;
+                return Some(
+                    format!("event: draft\ndata: {}\n\n", self.draft_version).into_bytes(),
+                );
+            }
             if std::mem::take(&mut self.changed) {
                 self.allowed().await?;
                 return Some(format!("event: changed\ndata: {}\n\n", self.revision).into_bytes());
@@ -604,6 +615,14 @@ impl Push {
             let periodic = self.read >= self.tick;
             if periodic {
                 self.tick = self.read + CHANGE_TICK;
+            }
+            if state || periodic {
+                self.allowed().await?;
+                let version = drafts::version(&self.s.db, self.id, self.scope.user.id)
+                    .await
+                    .ok()?;
+                self.draft_changed = version != self.draft_version;
+                self.draft_version = version;
             }
             let page = if std::mem::take(&mut self.reset) {
                 self.changed = true;
@@ -809,6 +828,56 @@ mod stream_tests {
     use http_body_util::BodyExt;
     use sea_orm::{TransactionTrait, sea_query::Expr};
     use tokio::time::{advance, pause, timeout};
+
+    #[tokio::test]
+    async fn p4_draft_wake_exposes_only_the_viewers_version() {
+        let (_dir, s, id, owner, member) = super::super::tests::sponsored_room().await;
+        let owner_auth = session(&s).await;
+        crate::accounts::auth::start_session(&s, &member.user.id, &s.db)
+            .await
+            .unwrap();
+        let member_session = sessions::Entity::find()
+            .filter(sessions::Column::UserId.eq(member.user.id))
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut owner_stream = push(s.clone(), owner.clone(), id, owner_auth, 0)
+            .await
+            .unwrap()
+            .into_body();
+        let mut member_stream = push(
+            s.clone(),
+            member,
+            id,
+            StreamCredential::Session(member_session.id.into()),
+            0,
+        )
+        .await
+        .unwrap()
+        .into_body();
+        for body in [&mut owner_stream, &mut member_stream] {
+            assert!(frame(body).await.starts_with("retry:"));
+            page(body).await;
+        }
+        drafts::save(
+            State(s.clone()),
+            owner,
+            Path(("1".into(), id)),
+            Json(
+                serde_json::from_value(json!({"version":0,"body":{"prompt":"private wake text"}}))
+                    .unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(frame(&mut owner_stream).await, "event: draft\ndata: 1\n\n");
+        assert!(
+            timeout(Duration::from_millis(250), member_stream.frame())
+                .await
+                .is_err()
+        );
+    }
 
     async fn session(s: &AppState) -> StreamCredential {
         crate::accounts::auth::start_session(s, &1.into(), &s.db)

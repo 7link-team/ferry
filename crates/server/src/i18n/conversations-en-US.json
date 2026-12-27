@@ -1,4 +1,5 @@
 {
+  "conversations.draftTooLarge": "Draft exceeds 256 KB.",
   "conversations.steerUnconfirmed": "This steer may have been delivered. Check before sending it again.",
   "conversations.steerConfirmedLate": "Delivery of the original steer was confirmed later.",
   "conversations.queueUnavailable": "The server queue is unavailable during the upgrade.",

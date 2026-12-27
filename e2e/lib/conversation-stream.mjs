@@ -216,7 +216,7 @@ async function freeBind() {
 }
 
 export async function acceptance(run, plans = {}, {
-  legacyServer, runnerBinary, shared, nats, baseline = false, timeout = 150000, captureLogs = false,
+  legacyServer, runnerBinary, shared, nats, baseline = false, timeout = 150000, captureLogs = false, forbiddenLogText,
   codexFixture, registrationEnabled, agentPermissions = ['conversations.read'],
 } = {}) {
   const work = await mkdtemp(join(tmpdir(), 'conversation-stream-'));
@@ -258,9 +258,10 @@ export async function acceptance(run, plans = {}, {
       let tail = '';
       pipe.setEncoding('utf8').on('data', chunk => {
         const text = tail + chunk;
+        if (forbiddenLogText && text.includes(forbiddenLogText)) logFailure = "Private text appeared in process logs";
         if (/SQLITE_(BUSY|LOCKED)|database(?: table| schema)? is locked|database is busy/i.test(text)) logFailure = 'SQLite lock error';
         if (/leaseLost|lease expired|conversation execution interrupted/i.test(text)) logFailure = 'turn lease or execution failure';
-        tail = text.slice(-100);
+        tail = text.slice(-Math.max(100, forbiddenLogText?.length ?? 0));
       });
     }
     // Node's spawn error includes spawnargs, which can contain the Runner token.
@@ -362,7 +363,7 @@ export async function acceptance(run, plans = {}, {
     async function login() {
       const user = await client();
       await user.api('/sessions', credentials);
-      return { api: user.api, headers: await user.headers() };
+      return { api: user.api, headers: await user.headers(), storageState: await user.ctx.storageState() };
     }
     async function member(name, roleId = role.id) {
       const user = await client(), email = name + '@example.invalid', password = crypto.randomUUID();
@@ -373,9 +374,9 @@ export async function acceptance(run, plans = {}, {
       return { id: row.user_id, memberId: row.id, roleId, headers: await user.headers(),
         login: async () => { await user.api('/sessions', { email, password }); return user.headers(); } };
     }
-    async function pageFor({ multiPage = false, width = 1440, height = 900 } = {}) {
+    async function pageFor({ multiPage = false, width = 1440, height = 900, storageState } = {}) {
       const b = await (browser ??= launchBrowser());
-      const options = { storageState: await owner.ctx.storageState(), locale: 'en-US', viewport: { width, height } };
+      const options = { storageState: storageState ?? await owner.ctx.storageState(), locale: 'en-US', viewport: { width, height } };
       return multiPage ? (await b.newContext(options)).newPage() : b.newPage(options);
     }
     let number = Object.keys(plans).length;

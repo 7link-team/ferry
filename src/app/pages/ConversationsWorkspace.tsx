@@ -29,6 +29,8 @@ import {
   type ConversationSnapshot,
 } from "../../features/conversations/Conversation";
 import { conversationText as t } from "../../features/conversations/resource-config";
+import { draftKey, forgetDrafts } from "../../features/conversations/draft-storage";
+import { useConversationDraft } from "../../features/conversations/use-draft";
 import { forgetPlaces } from "../../features/conversations/reading-place";
 import { InlineAlert } from "../../shared/ui/inline-alert";
 import { usePhone } from "../../shared/ui/use-phone";
@@ -55,7 +57,7 @@ function previewTime(at: number) {
     ? date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
     : date.toLocaleDateString(undefined, { month: "numeric", day: "numeric" });
 }
-/** Owned by the authenticated shell; never persisted to browser storage. */
+/** Navigation and display state owned by the authenticated shell. */
 export interface ConversationsSession {
   list?: { rows: Summary[]; total: number; query: string; pages: number } | undefined;
   selected?: string | undefined;
@@ -108,6 +110,35 @@ export function ConversationsWorkspace({
   const selected = route.mode === "new" || sharedId ? undefined : route.id ?? (route.mode === "list" && loaded
     && !phone ? session.selected ?? (!query ? rows[0]?.id : undefined) : undefined);
   const drafts = useRef(session.drafts);
+  const draftPanel = useRef<HTMLDivElement>(null);
+  const key = account && selected && readable && !denied ? draftKey(account, workspace, selected) : undefined;
+  const draftSync = useConversationDraft(key, `${base(workspace, "conversations")}/${selected ?? ""}`, session.drafts, selected);
+  const other = draftSync.conflict?.body;
+  const draftNotice = key && (draftSync.conflict || draftSync.failed && draftSync.dirty || draftSync.removed) ? (
+    <div ref={draftPanel} data-draft-notice className="space-y-2 rounded-lg border p-2 text-sm [overflow-wrap:anywhere]">
+      <p role="status">
+        {t(draftSync.conflict ? "draftConflict" : draftSync.failed && draftSync.dirty ? "draftUnsynced" : "draftReferencesRemoved")}
+      </p>
+      {other && <>
+        <blockquote data-other-draft className="line-clamp-3 whitespace-pre-wrap border-l-2 pl-2 text-muted-foreground">
+          {[other.prompt.trim(), ...other.attachments.map(file => file.name)].filter(Boolean).join("\n") || t("draftOtherReferences")}
+        </blockquote>
+        <div className="flex flex-wrap gap-2 [&>button]:min-h-11 [&>button]:whitespace-normal">
+          <Button type="button" variant="outline" onClick={() => draftSync.choose("local")}>{t("draftKeepLocal")}</Button>
+          <Button type="button" variant="outline" onClick={() => draftSync.choose("remote")}>{t("draftUseRemote")}</Button>
+          <Button type="button" variant="outline" onClick={() => {
+            // Neither may be right: put both into the composer for the person to write what they want.
+            const field = draftPanel.current?.parentElement?.querySelector("textarea");
+            draftSync.choose("both");
+            requestAnimationFrame(() => {
+              field?.focus();
+              field?.setSelectionRange(field.value.length, field.value.length);
+            });
+          }}>{t("draftCombine")}</Button>
+        </div>
+      </>}
+    </div>
+  ) : undefined;
   const saveSnapshot = useCallback((snapshot: ConversationSnapshot | undefined) => {
     session.snapshot = snapshot;
   }, [session]);
@@ -134,6 +165,7 @@ export function ConversationsWorkspace({
       session.snapshot = undefined;
       session.selected = undefined;
       session.drafts.clear();
+      if (account) forgetDrafts(account, workspace);
       return;
     }
     let controller = new AbortController();
@@ -194,6 +226,7 @@ export function ConversationsWorkspace({
           session.snapshot = undefined;
           session.selected = undefined;
           session.drafts.clear();
+          if (account) forgetDrafts(account, workspace);
         }
         setError(errorText(cause));
         setLoaded(true);
@@ -215,7 +248,7 @@ export function ConversationsWorkspace({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [workspace, readable, query, pages, revision, session, sharedEndpoint]);
+  }, [workspace, readable, query, pages, revision, session, sharedEndpoint, account]);
   useEffect(() => {
     if (route.mode === "list" && loaded && !error && selected)
       navigate(
@@ -439,6 +472,8 @@ export function ConversationsWorkspace({
             navigationAction={backToList}
             appActions={appActions}
             initialDraft={drafts.current.get(selected)}
+            draftSync={key ? draftSync : undefined}
+            draftNotice={draftNotice}
             initialSnapshot={session.snapshot}
             onSnapshotChange={saveSnapshot}
             onRead={refreshAfterRead}
@@ -446,6 +481,7 @@ export function ConversationsWorkspace({
             onPendingChange={updatePending}
             onOpenConversation={id => { setRevision(value => value + 1); go(id, "view"); }}
             onDeleted={() => {
+              draftSync.revoke();
               drafts.current.delete(selected);
               session.snapshot = undefined;
               session.selected = undefined;

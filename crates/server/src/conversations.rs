@@ -4,6 +4,7 @@ pub(crate) mod admission;
 mod api;
 mod appearance;
 mod approval;
+mod drafts;
 pub(crate) mod external;
 pub(crate) mod files;
 mod groups;
@@ -75,6 +76,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/{workspace}/conversations/{id}/message-search",
             get(message_search),
+        )
+        .route(
+            "/{workspace}/conversations/{id}/draft",
+            get(drafts::read).put(drafts::save),
         )
         .merge(worktrees::routes())
         .merge(files::routes())
@@ -1581,6 +1586,8 @@ fn is_zero(n: &u64) -> bool {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Send {
+    #[serde(default)]
+    draft_version: Option<i64>,
     prompt: String,
     client_id: String,
     #[serde(default)]
@@ -1632,8 +1639,11 @@ async fn send_turn(
     let resources = crate::accounts::resource_policy::load(&s.db).await?;
     check_message_resources(&body.prompt, &body.attachments, &resources)?;
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
+    let draft_version = body.draft_version;
     let sent = send_in(&s, &tx, &scope, id, body, &resources).await?;
+    let mut cleared = None;
     let status = if sent.created {
+        cleared = drafts::clear(&tx, &scope, id, draft_version).await?;
         if human {
             queue::lift_stopped(&tx, id.into()).await?;
         }
@@ -1643,7 +1653,7 @@ async fn send_turn(
     } else {
         StatusCode::OK
     };
-    Ok((status, Json(json!({"id":sent.message}))))
+    Ok((status, Json(drafts::accepted(sent.message, cleared))))
 }
 
 pub(crate) struct Sent {

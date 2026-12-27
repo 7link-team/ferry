@@ -1,3 +1,5 @@
+import { emptyDraft, returnDraft } from "./draft-storage";
+import type { DraftSend, useConversationDraft } from "./use-draft";
 import { useWorkspaceTimezone, formatDate, dayKey } from "../../shared/timezone";
 import { ConversationWork } from "../collaboration/ConversationWork";
 import { ConversationMembers, type ConversationMember } from "./ConversationMembers";
@@ -77,6 +79,15 @@ import {
   type Decision,
 } from "./TurnActivity";
 export type ConversationDraft = ComposerDraft;
+
+// An old node rejects the new fields during JSON extraction, before accepting input.
+async function withDraftCompatibility<T>(versioned: boolean, write: (legacy: boolean) => Promise<T>) {
+  try { return await write(false); }
+  catch (cause) {
+    if (!versioned || !(cause instanceof ApiError) || cause.status !== 422) throw cause;
+    return write(true);
+  }
+}
 type OutgoingMessage = {
   client_id: string;
   prompt: string;
@@ -85,6 +96,7 @@ type OutgoingMessage = {
   agents: string[];
   mentions: string[];
   receipt?: string | undefined;
+  draftVersion?: number | undefined;
   error?: string | undefined;
 };
 interface Turn {
@@ -307,6 +319,8 @@ export function Conversation({
   permissions,
   headerActions,
   initialDraft,
+  draftSync,
+  draftNotice,
   onDraftChange,
   onDeleted,
   onOpenConversation,
@@ -323,6 +337,8 @@ export function Conversation({
   permissions: Set<string>;
   headerActions?: ReactNode;
   initialDraft?: ConversationDraft | undefined;
+  draftSync?: ReturnType<typeof useConversationDraft> | undefined;
+  draftNotice?: ReactNode;
   onDraftChange?: (draft: ConversationDraft) => void;
   onDeleted?: () => void;
   onOpenConversation?: (id: string) => void;
@@ -379,11 +395,26 @@ export function Conversation({
   // Invalidate reads started before a decision write completed.
   const decisionRevision = useRef(0);
   const [events, setEvents] = useState<Event[]>(restored?.events ?? []);
-  const [draft, setDraft] = useState(initialDraft?.prompt ?? "");
-  const [attachments, setAttachments] = useState<Attachment[]>(
-    initialDraft?.attachments ?? [],
-  );
-  const [targets, setTargets] = useState<string[]>(initialDraft?.targets ?? []);
+  const [localDraft, setLocalDraft] = useState(initialDraft ?? emptyDraft);
+  const composer = draftSync?.body ?? localDraft;
+  const composerRef = useRef(composer);
+  composerRef.current = composer;
+  const { prompt: draft, attachments, targets = [], mentions = [], reply_to: thread = "" } = composer;
+  function changeComposer(update: (previous: ConversationDraft) => ConversationDraft) {
+    const next = update(draftSync?.body ?? composerRef.current);
+    composerRef.current = next;
+    if (draftSync) draftSync.edit(next);
+    else {
+      setLocalDraft(next);
+      onDraftChange?.(next);
+    }
+  }
+  const setDraft = (prompt: string) => changeComposer(value => ({ ...value, prompt }));
+  const setTargets = (update: (ids: string[]) => string[]) =>
+    changeComposer(value => ({ ...value, targets: update(value.targets ?? []) }));
+  const setMentions = (update: (ids: string[]) => string[]) =>
+    changeComposer(value => ({ ...value, mentions: update(value.mentions ?? []) }));
+  const setThread = (reply_to: string) => changeComposer(value => ({ ...value, reply_to }));
   const [worktrees, setWorktrees] = useState<Tree[]>([]);
   const [treesReady, setTreesReady] = useState(false);
   const [treeReload, reloadTrees] = useState(0);
@@ -407,10 +438,6 @@ export function Conversation({
         ? {id:tree.id,version:tree.version} : undefined,
     };
   };
-  const [mentions, setMentions] = useState<string[]>(
-    initialDraft?.mentions ?? [],
-  );
-  const [thread, setThread] = useState(initialDraft?.reply_to ?? "");
   const [activity, setActivity] = useState("allMessages");
   const [messageAction, setMessageAction] = useState<{
     message: ChatMessage;
@@ -441,15 +468,6 @@ export function Conversation({
   }, [pressed]);
   const [membersVersion, setMembersVersion] = useState("");
   const [memberSearch, setMemberSearch] = useState("");
-  useEffect(() => {
-    onDraftChange?.({
-      prompt: draft,
-      attachments,
-      targets,
-      mentions,
-      reply_to: thread,
-    });
-  }, [draft, attachments, targets, mentions, thread, onDraftChange]);
   const [deleting, setDeleting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
@@ -614,6 +632,8 @@ export function Conversation({
   };
   const liveFeed = useLive(endpoint, {
     cursor,
+    watching: () => follow.current,
+    onDraft: draftSync && (version => { void draftSync.refresh(version); }),
     load: async (signal) => {
       const revision = decisionRevision.current;
       const row = await fetchConversation(endpoint, { signal });
@@ -667,6 +687,7 @@ export function Conversation({
       setEvents([]);
     },
     onLost: status => {
+      draftSync?.revoke();
       if (status === 404 && viewer) forgetPlaces(([a, w, c]) => a === viewer && w === workspace && c === id);
       earlierRequest.current?.abort();
       earlierRequest.current = undefined;
@@ -1028,6 +1049,46 @@ export function Conversation({
       setBusy(false);
     }
   }
+  const instructionClients = useRef(new Map<string, string>());
+  /** Words typed beside an approval reach the agent before the decision does, so that a
+   * refusal is never left unexplained. A repeated attempt does not send them twice. */
+  async function instruct(turn: Turn, request: string, text: string) {
+    const key = JSON.stringify([turn.id, request, text]);
+    const client_id = instructionClients.current.get(key) ?? randomUUID();
+    instructionClients.current.set(key, client_id);
+    const post = (path: string, body: unknown) => api(endpoint + path, { method: "POST", body: JSON.stringify(body) });
+    if (turn.owner_id === data?.viewer_id && liveNodes.some(node => node.turn_id === turn.id && node.steer)) {
+      try {
+        await withDraftCompatibility(true, legacy => post(`/turns/${turn.id}/steers`, legacy ? { text } : { text, client_id }));
+        return;
+      } catch (cause) {
+        // Only a confirmed rejection permits another way for the same words.
+        if (!(cause instanceof ApiError && cause.status === 409)) throw cause;
+      }
+    }
+    if (data?.kind === "group") {
+      await post("/messages", { client_id, prompt: text, attachments: [], agents: turn.agent_id ? [turn.agent_id] : [], mentions: [] });
+    } else if (serverEnabled) {
+      await serverQueue.write("", "POST", { client_id, prompt: text, attachments: [] });
+      toast.info(t("steerQueuedState"));
+    } else {
+      // Without a queue on the server the text waits in the composer for this reply to end.
+      changeComposer(typed => returnDraft({ prompt: text, attachments: [] }, typed));
+      setQueue({ after: turn.id, state: "waiting" });
+    }
+  }
+  async function decide(turn: Turn, request: string, allow: boolean, instruction?: string) {
+    if (instruction) {
+      setError("");
+      setBusy(true);
+      try { await instruct(turn, request, instruction); }
+      catch (cause) { setError(errorText(cause)); return false; }
+      finally { setBusy(false); }
+    }
+    await act(`/turns/${turn.id}/decisions`, { request_id: request, allow },
+      () => updateDecision(turn.id, request, { decision: allow }));
+    return true;
+  }
   function stopTurn(id: string) {
     void act(`/turns/${id}/cancellations`);
   }
@@ -1048,19 +1109,20 @@ export function Conversation({
     if (!sent) return;
     await act(`/turns/${turn.id}/decision-resolutions`, { request_id: request, action: "resumed" });
   }
-  function clearComposer() {
-    setDraft("");
-    setAttachments([]);
-    setTargets([]);
-    setMentions([]);
-    setThread("");
-  }
   function recoverQueueDraft(value: ComposerDraft) {
     if (draft.trim() || attachments.length || thread) return false;
-    setDraft(value.prompt);
-    setAttachments(value.attachments);
-    setThread(value.reply_to ?? "");
+    changeComposer(() => value);
     return true;
+  }
+  async function beginDraftSend(): Promise<DraftSend> {
+    if (draftSync) return draftSync.begin();
+    const sent = composer;
+    changeComposer(() => emptyDraft);
+    return {
+      finish(accepted, _, returned = true) {
+        if (!accepted && returned) changeComposer(typed => returnDraft(sent, typed));
+      },
+    };
   }
   async function steerHead() {
     if (!serverEnabled || !head || sending.current || busy) return;
@@ -1101,24 +1163,25 @@ export function Conversation({
         ? previous.id : randomUUID();
       if (draftSend) queueClient.current = { endpoint, content, id: client_id };
       const message = { ...body, client_id };
+      let sentDraft: DraftSend | undefined;
       sending.current = true;
       setBusy(true);
       setError("");
       try {
-        if (enqueue || recoverable) {
-          const view = await serverQueue.write("", "POST", { ...message, ...(steer ? { steer } : {}) });
-          if (view.result?.state === "steering") toast.info(t("steerSent"));
-        } else {
-          await sendWithQueueFallback(endpoint, serverQueue.write, message);
-        }
-        if (draftSend) {
-          queueClient.current = undefined;
-          clearComposer();
-        }
+        sentDraft = draftSend ? await beginDraftSend() : undefined;
+        const versioned = { ...message, draft_version: sentDraft?.version };
+        const receipt = await withDraftCompatibility(sentDraft?.version != null, legacy =>
+          enqueue || recoverable
+            ? serverQueue.write("", "POST", { ...(legacy ? message : versioned), ...(steer ? { steer } : {}) })
+            : sendWithQueueFallback(endpoint, serverQueue.write, legacy ? message : versioned));
+        if (receipt.result?.state === "steering") toast.info(t("steerSent"));
+        sentDraft?.finish(true, receipt.draft_version);
+        if (draftSend) queueClient.current = undefined;
         reading.resume();
         return true;
       } catch (cause) {
         setError(errorText(cause));
+        sentDraft?.finish(false);
         if (cause instanceof ApiError && cause.status === 409) void serverQueue.read().catch(() => {});
         return false;
       } finally {
@@ -1131,17 +1194,26 @@ export function Conversation({
       sending.current = true;
       setBusy(true);
       setError("");
+      let sentDraft: DraftSend | undefined;
       try {
-        await api(endpoint + `/turns/${steerTurn.id}/steers`, {
-          method: "POST",
-          body: JSON.stringify({ text: prompt.trim() }),
-        });
-        setDraft("");
-        setTargets([]);
+        sentDraft = await beginDraftSend();
+        const steerEndpoint = endpoint + `/turns/${steerTurn.id}/steers`;
+        const text = prompt.trim();
+        const previous = queueClient.current;
+        const client_id = previous?.endpoint === steerEndpoint && previous.content === text ? previous.id : randomUUID();
+        queueClient.current = { endpoint: steerEndpoint, content: text, id: client_id };
+        const receipt = await withDraftCompatibility(!!draftSync, legacy =>
+          api<{ draft_version?: number | null }>(steerEndpoint, {
+            method: "POST",
+            body: JSON.stringify(legacy || !draftSync ? { text } : { text, client_id, draft_version: sentDraft?.version }),
+          }));
+        sentDraft.finish(true, receipt.draft_version);
+        queueClient.current = undefined;
         setQueue(undefined);
         toast.info(t("steerSent"));
         return true;
       } catch (cause) {
+        sentDraft?.finish(false);
         // Only a confirmed rejection permits queueing this same message.
         if (!(cause instanceof ApiError && cause.status === 409)) {
           setError(errorText(cause));
@@ -1157,11 +1229,11 @@ export function Conversation({
       if (draftSend && queueView?.enabled === false) setQueue({ after: current.id, state: "waiting" });
       return false;
     }
-    const message = { client_id: randomUUID(), prompt, attachments: files, reply_to: replyTo || undefined, agents: sendTargets, mentions: sendMentions };
-    if (draftSend) clearComposer();
+    const message = { client_id: randomUUID(), prompt, attachments: files, reply_to: replyTo || undefined,
+      agents: sendTargets, mentions: sendMentions };
     // Whoever sends wants to see it arrive, wherever they were reading.
     reading.resume();
-    return deliver(message);
+    return deliver(message, draftSend ? beginDraftSend : undefined);
   }
   async function recoverInterruptedConversation() {
     if (!recoverable || !data) return;
@@ -1170,7 +1242,7 @@ export function Conversation({
       body: JSON.stringify({ title: data.title, state: "active", version: data.version }),
     });
   }
-  async function deliver(message: OutgoingMessage): Promise<boolean> {
+  async function deliver(message: OutgoingMessage, begin?: () => Promise<DraftSend>): Promise<boolean> {
     if (blockedTargets(message.agents)) { setError(wt("busy")); return false; }
     if (!runnable || busy || sending.current || (current && data?.kind !== "group")) return false;
     sending.current = true;
@@ -1181,18 +1253,27 @@ export function Conversation({
     ));
     setError("");
     setBusy(true);
+    let sentDraft: DraftSend | undefined;
     try {
+      sentDraft = await begin?.();
+      const draftVersion = message.draftVersion ?? sentDraft?.version;
+      if (draftVersion != null) update({ draftVersion });
       await recoverInterruptedConversation();
       const { client_id, prompt, attachments, reply_to, agents, mentions } = message;
-      const receipt = await api<{ id: string }>(endpoint + (data?.kind === "group" ? "/messages" : "/turns"), {
-        method: "POST",
-        body: JSON.stringify({ client_id, prompt, attachments, reply_to, ...(data?.kind === "group" ? { agents, mentions } : {}) }),
-      });
+      const receipt = await withDraftCompatibility(draftVersion != null, legacy =>
+        api<{ id: string; draft_version?: number | null }>(endpoint + (data?.kind === "group" ? "/messages" : "/turns"), {
+          method: "POST",
+          body: JSON.stringify({ client_id, prompt, attachments, reply_to,
+            draft_version: legacy ? undefined : draftVersion,
+            ...(data?.kind === "group" ? { agents, mentions } : {}) }),
+        }));
+      sentDraft?.finish(true, receipt.draft_version);
       update({ receipt: receipt.id });
       const latest = await fetchConversation(endpoint).catch(() => undefined);
       if (latest) setData(latest);
       return true;
     } catch (cause) {
+      sentDraft?.finish(false, null, false);
       update({ error: errorText(cause) });
       const latest = await fetchConversation(endpoint).catch(() => undefined);
       if (latest) setData(latest);
@@ -1323,8 +1404,7 @@ export function Conversation({
       canDecide={runnable && turn.owner_id === data.viewer_id}
       ownerName={data.members.find(member => member.id === turn.owner_id)?.name || t("member")}
       busy={busy}
-      onDecide={allow => void act(`/turns/${turn.id}/decisions`, { request_id: request, allow },
-        () => updateDecision(turn.id, request, { decision: allow }))} />;
+      onDecide={(allow, instruction) => decide(turn, request, allow, instruction)} />;
   };
   const executionQuestion = (turn: Turn) => (request: string) => {
     const decision = turn.decisions[request];
@@ -2151,7 +2231,7 @@ export function Conversation({
               </div>
               {message.error ? <div className="flex max-w-full flex-wrap items-center gap-2 text-xs text-destructive">
                 <span role="alert">{t("messageSendFailed")} {message.error}</span>
-                <Button type="button" size="sm" variant="ghost" className="min-h-11" disabled={busy || !runnable || (!!current && data.kind !== "group")} onClick={() => void deliver(message)}>{t("resendMessage")}</Button>
+                <Button type="button" size="sm" variant="ghost" className="min-h-11" disabled={busy || !runnable || (!!current && data.kind !== "group")} onClick={() => void deliver(message, draftSync && (() => draftSync.begin(true)))}>{t("resendMessage")}</Button>
               </div> : !message.receipt && <span role="status" className="text-xs text-muted-foreground">{t("messageSending")}</span>}
             </article>
           ))}
@@ -2245,7 +2325,9 @@ export function Conversation({
           <p data-read-only-composer role="status" className="rounded-2xl border bg-muted px-4 py-3 text-center text-sm text-muted-foreground">{t("readOnlyComposer")}</p>
         ) : (<>
           {data.kind !== "group" && <ContextUsage turns={data.turns} />}
+          {draftNotice}
           <Composer
+            editWhileSending
             endpoint={endpoint}
             draft={{
               prompt: draft,
@@ -2254,12 +2336,7 @@ export function Conversation({
               mentions,
               reply_to: thread,
             }}
-            onChange={(value) => {
-              setDraft(value.prompt);
-              setAttachments(value.attachments);
-              setTargets(value.targets ?? []);
-              setMentions(value.mentions ?? []);
-            }}
+            onChange={value => changeComposer(previous => ({ ...value, reply_to: previous.reply_to ?? "" }))}
             reply={thread ? (() => {
               const message = data.messages.find((m) => m.id === thread);
               return {

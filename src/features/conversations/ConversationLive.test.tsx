@@ -199,6 +199,36 @@ it("shows a running reply as text and steps in order, with the approval after it
   expect(reply.querySelector("[data-agent-text]")).toBeNull();
 });
 
+it.each([
+  ["to the running turn", 0, ["steers", "decisions"]],
+  ["through the queue when it takes no steer", 409, ["steers", "queue", "decisions"]],
+  ["nowhere, and then does not refuse", 500, ["steers"]],
+] as const)("sends the person's own words %s before the refusal", async (_, status, routes) => {
+  const posts: { path: string; body: Record<string, unknown> }[] = [];
+  const mock = serve(() => row("running", { r1: write }), () => ({ nodes: [runNode("turn:10", { steer: true })] }),
+    () => ({ enabled: true, items: [], limit: 20, paused: false, reason: null, pause_version: 1 }));
+  const answer = mock.getMockImplementation()!;
+  mock.mockImplementation(async (path, options) => {
+    if (options?.method !== "POST") return answer(path, options);
+    posts.push({ path: String(path).split("/").at(-1)!, body: JSON.parse(String(options.body)) });
+    if (status && String(path).endsWith("/steers")) throw new apiModule.ApiError("no", status);
+    return answer(path, options);
+  });
+  await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
+  const card = host.querySelector("[data-pending-decision]")!;
+  const label = (key: string) => [...card.querySelectorAll("button")].find(item => item.textContent === conversationText(key));
+  expect(label("deny")).toBeDefined();
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(card.querySelector("textarea"), "Use b.rs instead");
+    card.querySelector("textarea")!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => label("denyAndSend")!.click());
+  expect(posts.map(item => item.path)).toEqual(routes);
+  expect(JSON.stringify(posts[0]!.body)).toContain("Use b.rs instead");
+  if (status === 500) expect(host.querySelector<HTMLTextAreaElement>("[data-pending-decision] textarea")!.value).toBe("Use b.rs instead");
+  else expect(posts.at(-1)!.body).toEqual({ request_id: "r1", allow: false });
+});
+
 it("shows the plain reply once the turn has finished", async () => {
   serve(() => row("completed"));
   await act(async () => root.render(<Conversation workspace="1" id="2" permissions={new Set(["conversations.read"])} />));

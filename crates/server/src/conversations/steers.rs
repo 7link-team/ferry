@@ -14,6 +14,10 @@ pub(super) const STEER_LIMIT: u64 = 20;
 #[serde(deny_unknown_fields)]
 pub struct Body {
     text: String,
+    #[serde(default)]
+    client_id: Option<String>,
+    #[serde(default)]
+    draft_version: Option<i64>,
 }
 
 /// Accepts a message for a running turn, if its CLI and Runner can take one.
@@ -32,20 +36,40 @@ pub(super) async fn create(
     if body.text.trim().is_empty() || body.text.len() > TEXT_LIMIT || body.text.contains('\0') {
         return Err(invalid());
     }
+    if let Some(client_id) = &body.client_id {
+        check_message(&body.text, client_id, &[])?;
+    }
+    let steerable = row.state == "running" && runs::steerable(&s, &c, &row).await;
+    let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
+    let c = find(&tx, &scope, id).await?;
+    let row = find_turn(&tx, &c, turn).await?;
+    if row.owner_id != i64::from(scope.user.id) {
+        return Err(ApiError::missing());
+    }
+    if let Some(client_id) = &body.client_id
+        && let Some(prior) = steers::Entity::find()
+            .filter(steers::Column::TurnId.eq(row.id))
+            .filter(steers::Column::CreatedBy.eq(scope.user.id))
+            .filter(steers::Column::ClientId.eq(client_id))
+            .one(&tx)
+            .await?
+    {
+        if prior.text != body.text {
+            return Err(conflict());
+        }
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(json!({"id":Id::from(prior.id),"state":"pending"})),
+        ));
+    }
     if row.state != "running" {
         return Err(error(StatusCode::CONFLICT, "conversations.steerEnded"));
     }
-    if !runs::steerable(&s, &c, &row).await {
+    if !steerable {
         return Err(error(
             StatusCode::CONFLICT,
             "conversations.steerUnsupported",
         ));
-    }
-    let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
-    let c = find(&tx, &scope, id).await?;
-    let row = find_turn(&tx, &c, turn).await?;
-    if row.state != "running" || row.owner_id != i64::from(scope.user.id) {
-        return Err(conflict());
     }
     Box::pin(admission::dispatch(&tx, &row)).await?;
     let taken = steers::Entity::find()
@@ -63,6 +87,7 @@ pub(super) async fn create(
             workspace_id: row.workspace_id,
             conversation_id: c.id,
             turn_id: row.id,
+            client_id: body.client_id,
             text: body.text,
             state: "pending".into(),
             created_at: now,
@@ -74,10 +99,14 @@ pub(super) async fn create(
     )
     .exec(&tx)
     .await?;
+    let cleared = drafts::clear(&tx, &scope, id, body.draft_version).await?;
     tx.commit().await?;
+    if cleared.is_some() {
+        s.wake_conversation(id.into(), WakeKind::State).await;
+    }
     Ok((
         StatusCode::ACCEPTED,
-        Json(json!({"id": steer_id, "state": "pending"})),
+        Json(json!({"id": steer_id, "state": "pending", "draft_version":cleared})),
     ))
 }
 

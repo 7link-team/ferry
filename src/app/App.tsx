@@ -8,6 +8,7 @@ import { IdentityAvatar } from "../shared/ui/identity-avatar";
 import { installIntegrationCatalog, type IntegrationManifest } from "../features/workflows/integrations";
 import { TypedValueList } from "./pages/TypedValueList";
 import { ConversationsWorkspace, type ConversationsSession } from "./pages/ConversationsWorkspace";
+import { forgetDrafts, markDraftLogout } from "../features/conversations/draft-storage";
 import { forgetPlaces } from "../features/conversations/reading-place";
 import { cn } from "cn";
 import { AppHeader } from "./AppHeader";
@@ -73,8 +74,10 @@ export function App() {
   const conversationSessions = useMemo(() => new Map<string, ConversationsSession>(), [identity?.user.id]);
   useEffect(() => {
     for (const workspace of conversationSessions.keys()) {
-      if (!identity?.workspaces.some(value => value.id === workspace && value.permissions.includes("conversations.read")))
+      if (!identity?.workspaces.some(value => value.id === workspace && value.permissions.includes("conversations.read"))) {
+        if (identity) forgetDrafts(identity.user.id, workspace);
         conversationSessions.delete(workspace);
+      }
     }
   }, [identity, conversationSessions]);
   // A conversation may still own a draft after its composer has unmounted.
@@ -135,7 +138,10 @@ export function App() {
       .catch((cause: unknown) => {
         if (request !== identityRequest.current) return;
         const unauthorized = cause instanceof Error && "status" in cause && cause.status === 401;
-        if (unauthorized) setIdentity(undefined);
+        if (unauthorized) {
+          forgetDrafts();
+          setIdentity(undefined);
+        }
         else toast.error(errorText(cause));
         // 401 is the normal unauthenticated state, not an error to show.
         setError(cause instanceof Error && "status" in cause && cause.status === 401 ? "" : errorText(cause));
@@ -165,7 +171,10 @@ export function App() {
     }
   }, []);
   useEffect(() => {
-    const onUnauthorized = () => { identityRequest.current++; setIdentity(undefined); setLoading(false); setError(""); navigateToLogin(); };
+    const onUnauthorized = () => {
+      forgetDrafts(identity?.user.id);
+      identityRequest.current++; setIdentity(undefined); setLoading(false); setError(""); navigateToLogin();
+    };
     window.addEventListener("ferry:unauthorized", onUnauthorized);
     return () => window.removeEventListener("ferry:unauthorized", onUnauthorized);
   }, []);
@@ -180,7 +189,11 @@ export function App() {
     );
 
   const signedOut = () => {
-    if (identity) forgetPlaces(([account]) => account === identity.user.id);
+    if (identity) {
+      markDraftLogout(identity.user.id);
+      window.dispatchEvent(new Event("ferry:draft-logout"));
+      forgetPlaces(([account]) => account === identity.user.id);
+    }
     setIdentity(undefined);
     navigateToLogin(false);
     reload();

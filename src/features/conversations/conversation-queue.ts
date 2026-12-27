@@ -24,6 +24,7 @@ export interface QueueContent {
 }
 export interface QueueView {
   enabled: boolean;
+  draft_version?: number | null;
   limit: number;
   paused: boolean;
   reason: string | null;
@@ -83,7 +84,7 @@ export async function resumeQueue(write: QueueWrite, read: () => Promise<QueueVi
 }
 
 /** Preserve the server's machine-readable error code for the direct-send race. */
-export async function sendWithQueueFallback(endpoint: string, write: QueueWrite, body: unknown) {
+export async function sendWithQueueFallback(endpoint: string, write: QueueWrite, body: unknown): Promise<Pick<QueueView, "draft_version" | "result">> {
   let response: Response;
   try {
     response = await localizedFetch("/api" + endpoint + "/turns", {
@@ -95,10 +96,9 @@ export async function sendWithQueueFallback(endpoint: string, write: QueueWrite,
     throw new ApiError(i18n.t("errors.network"), 0);
   }
   const value = await response.json().catch(() => undefined);
-  if (response.ok && value) return;
+  if (response.ok && value) return value;
   if (response.status === 409 && response.headers.get("x-error-code") === "conversation_busy") {
-    await write("", "POST", body);
-    return;
+    return write("", "POST", body);
   }
   if (response.ok) throw new ApiError(i18n.t("errors.network"), 0);
   throw new ApiError(value?.error ?? i18n.t("errors.http", { status: response.status }), response.status);

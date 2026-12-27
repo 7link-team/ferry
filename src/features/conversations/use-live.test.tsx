@@ -42,9 +42,11 @@ const cursor = { current: 0 };
 const received: number[] = [];
 const reset = vi.fn(() => { received.length = 0; });
 const lost = vi.fn();
+let watching = true;
 function Probe({ load, id = 2 }: { load: () => Promise<void>; id?: number }) {
   const { nodes, truncated } = useLive(`/w/conversations/${id}`, {
     cursor, load, onEvents: fresh => received.push(...fresh.map(item => item.sequence)), onLost: lost, onReset: reset,
+    watching: () => watching,
   });
   return <span data-nodes={nodes.length} data-truncated={String(truncated)} />;
 }
@@ -257,6 +259,28 @@ it("batches same-frame text, throttles the next batch, and flushes its final wor
   expect(received).toEqual([1, 2, 3, 4]);
   await advance(120);
   expect(received).toEqual([1, 2, 3, 4]);
+});
+
+it("draws text out of sight less often, but its end at once", async () => {
+  mockLive({ nodes: [running], revision: "a" });
+  watching = false;
+  try {
+    const stream = await mount();
+    await act(async () => stream.send(page(1)));
+    await advance(20);
+    expect(received).toEqual([1]);
+    await act(async () => stream.send(page(2)));
+    await advance(200);
+    expect(received).toEqual([1]);
+    await advance(200);
+    expect(received).toEqual([1, 2]);
+    const finished = page(3);
+    finished.items[0]!.event.type = "finished";
+    await act(async () => stream.send(finished));
+    expect(received).toEqual([1, 2, 3]);
+  } finally {
+    watching = true;
+  }
 });
 
 it("resets once on the current first page, aborting the older snapshot", async () => {

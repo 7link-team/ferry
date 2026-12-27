@@ -361,8 +361,15 @@ export function PendingDecisionCard({
   canDecide: boolean;
   ownerName: string;
   busy: boolean;
-  onDecide: (allow: boolean) => void;
+  /** The person's own words go to the agent first; false when they could not be delivered. */
+  onDecide: (allow: boolean, instruction?: string) => Promise<boolean> | void;
 }) {
+  const [text, setText] = useState("");
+  const instruction = text.trim();
+  const disabled = busy || decision.dispatching;
+  async function decide(allow: boolean) {
+    if (await onDecide(allow, instruction || undefined)) setText("");
+  }
   return (
     <div data-pending-decision={request} className="space-y-2 rounded-lg border border-amber-500/60 bg-amber-50 p-3 text-sm shadow-sm dark:bg-amber-950/30">
       <p className="flex items-center gap-1.5 text-xs font-semibold text-amber-700 dark:text-amber-300">
@@ -370,16 +377,21 @@ export function PendingDecisionCard({
         {tv("approvalNeeded")}
       </p>
       <RawToggle value={decision.input}><Summary tool={decision.tool} input={decision.input} /></RawToggle>
-      {canDecide ? (
+      {canDecide ? (<>
         <div className="flex flex-wrap gap-2 [&>button]:h-auto [&>button]:min-w-0 [&>button]:max-w-full [&>button]:whitespace-normal [&>button]:[overflow-wrap:anywhere]">
-          <Button size="sm" className="min-h-11" disabled={busy || decision.dispatching} onClick={() => onDecide(true)}>
-            {tv("allow")}
+          <Button size="sm" className="min-h-11" disabled={disabled} onClick={() => void decide(true)}>
+            {tv(instruction ? "allowAndSend" : "allow")}
           </Button>
-          <Button size="sm" className="min-h-11" variant="outline" disabled={busy || decision.dispatching} onClick={() => onDecide(false)}>
-            {tv("deny")}
+          <Button size="sm" className="min-h-11" variant="outline" disabled={disabled} onClick={() => void decide(false)}>
+            {tv(instruction ? "denyAndSend" : "deny")}
           </Button>
         </div>
-      ) : (
+        {/* One line that grows: the buttons stay in reach on a phone. */}
+        <textarea rows={1} value={text} maxLength={4096} disabled={disabled}
+          aria-label={tv("decisionInstruction")} placeholder={tv("decisionInstruction")}
+          className="block max-h-40 min-h-11 w-full resize-none rounded-lg border bg-background px-3 py-2.5 text-base [field-sizing:content] placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring sm:text-sm"
+          onChange={event => setText(event.target.value)} />
+      </>) : (
         <p className="text-xs text-muted-foreground">{tv("waitingFor", { name: ownerName })}</p>
       )}
     </div>
