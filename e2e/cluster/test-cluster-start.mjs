@@ -9,7 +9,7 @@
  * ferry-runner. It restarts the Docker service, so run it on a machine for
  * tests. The images are built around these programs and served locally.
  */
-import { builtBinary, freePort } from '../lib/env.mjs';
+import { builtBinary, freePort, launchBrowser } from '../lib/env.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -180,7 +180,41 @@ ENTRYPOINT ["/usr/local/bin/ferry"]
   for (const secret of [link.split('#setup=')[1], recovery.master_key, JSON.parse(await readFile(join(state, 'cluster/node.json'), 'utf8')).database_password]) assert(!journal.includes(secret), 'no secret in the log');
   console.log('PASS one command starts Ferry and says how to reach it');
 
-  const { workspace, node: own } = await setUp(port, recovery.ca_certificate, link);
+  await until(async()=>{
+    const current=container('ferry');
+    if(!current.Config.Env.includes('FERRY_CLUSTER_LINK=/run/ferry-database'))return false;
+    const response=await new Browser(port,recovery.ca_certificate).send('GET','/api/ready');
+    return response.status===200;
+  },'registered member deploys the Direct plan',180);
+  const { browser: signedIn, workspace, node: own } = await setUp(port, recovery.ca_certificate, link);
+  const monitor=await signedIn.ok('GET','/api/platform/monitor/nats');
+  assert.equal(monitor.transport,'direct');
+  assert.deepEqual(monitor.peers,{});
+  const socketMount=container('ferry').Mounts.find(mount=>mount.Destination==='/run/ferry-database');
+  assert.equal(socketMount?.RW,false);
+  docker('exec','ferry-cluster-ferry','test','-S','/run/ferry-database/link.sock');
+  docker('exec','ferry-cluster-ferry','test','-S','/run/ferry-database/peers.sock');
+  const chromium=await launchBrowser();
+  try{
+    const url=`https://${address}:${port}`;
+    const context=await chromium.newContext({ignoreHTTPSErrors:true});
+    await context.addCookies([...signedIn.cookies].map(([name,value])=>({name,value,url,secure:true})));
+    const page=await context.newPage();
+    await page.goto(url+'/api/status');
+    await page.evaluate(path=>{
+      window.terminalOutput='';
+      const socket=new WebSocket(path);
+      socket.binaryType='arraybuffer';
+      socket.onopen=()=>socket.send(new TextEncoder().encode('printf "SINGLE_%s\\n" $((2+3))\r'));
+      socket.onmessage=event=>{
+        const part=typeof event.data==='string'?event.data:new TextDecoder().decode(event.data);
+        window.terminalOutput+=part;
+        if(part.includes('\x1b[6n'))socket.send(new TextEncoder().encode('\x1b[1;1R'));
+      };
+    },`wss://${address}:${port}/api/workspaces/${workspace}/nodes/${own}/terminal-sessions`);
+    await page.waitForFunction(()=>window.terminalOutput.includes('SINGLE_5'),{},{timeout:30000});
+  }finally{await chromium.close();}
+  console.log('PASS single-member Direct monitor and interactive terminal over HTTPS');
   console.log('PASS the setup link creates the administrator, and this machine runs a command');
 
   const database = container('database');

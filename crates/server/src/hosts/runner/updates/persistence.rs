@@ -39,6 +39,7 @@ pub(super) async fn persist_update(s: &AppState, id: Id, job: &UpdateJob) -> Res
             update = update.filter(hosts::Column::AgentUpdate.is_null());
         }
     }
+    s.require_live_cluster()?;
     if update.exec(&s.db).await?.rows_affected != 1 {
         return Err(ApiError::localized(
             StatusCode::CONFLICT,

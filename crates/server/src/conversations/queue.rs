@@ -88,7 +88,7 @@ async fn enabled(s: &AppState) -> Result<bool> {
         return Ok(*open);
     }
     let at = Instant::now();
-    let live = crate::scheduler::nodes::live(&s.db, db::now()).await?;
+    let live = crate::scheduler::nodes::live_for(s, db::now()).await?;
     let open = gate_open(&live);
     if !boot.is_empty() {
         *GATE.lock().unwrap() = Some((boot.to_owned(), at, open));

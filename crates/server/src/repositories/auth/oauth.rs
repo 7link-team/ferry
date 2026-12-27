@@ -431,7 +431,82 @@ pub async fn connect_token(
     result["account"] = json!(account);
     Ok(Json(result))
 }
+pub(super) async fn recover_refresh(
+    s: &AppState,
+    cluster: &crate::cluster::Cluster,
+    row: &connections::Model,
+) -> Result<()> {
+    let name = super::provider::refresh_claim(row.id, row.version);
+    let claim = crate::entities::locks::Entity::find_by_id(&name)
+        .one(&s.db)
+        .await?;
+    if let Some(claim) = &claim
+        && cluster.node_alive(&claim.owner).await?
+    {
+        return Ok(());
+    }
+    let tx = crate::variables::transaction(s, row.workspace_id.into()).await?;
+    let changed = connections::Entity::update_many()
+        .col_expr(connections::Column::State, Expr::value("reauthorize"))
+        .col_expr(
+            connections::Column::LastError,
+            Expr::value(crate::i18n::store_message(&crate::i18n::Message::new(
+                "repository.authorization.interrupted",
+            ))),
+        )
+        .col_expr(connections::Column::Version, Expr::value(row.version + 1))
+        .filter(connections::Column::Id.eq(row.id))
+        .filter(connections::Column::State.eq("refreshing"))
+        .filter(connections::Column::Version.eq(row.version))
+        .exec(&tx)
+        .await?;
+    if changed.rows_affected == 1 {
+        if let Some(claim) = claim {
+            crate::lock::release(&tx, &name, &claim.owner).await?;
+        }
+        crate::repositories::analysis::connection_changed(
+            s,
+            &tx,
+            row.workspace_id,
+            row.user_id,
+            row.id,
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+pub(crate) async fn recover_refreshes(s: &AppState) -> Result<()> {
+    let Some(cluster) = s
+        .cluster
+        .as_ref()
+        .filter(|c| c.transport_name() == "direct")
+    else {
+        return Ok(());
+    };
+    for row in connections::Entity::find()
+        .filter(connections::Column::State.eq("refreshing"))
+        .all(&s.db)
+        .await?
+    {
+        recover_refresh(s, cluster, &row).await?;
+    }
+    Ok(())
+}
+
 pub async fn recover(s: &AppState) -> Result<()> {
+    if s.cluster
+        .as_ref()
+        .is_some_and(|c| c.transport_name() == "direct")
+    {
+        recover_refreshes(s).await?;
+        flows::Entity::delete_many()
+            .filter(flows::Column::ExpiresAt.lt(db::now()))
+            .exec(&s.db)
+            .await?;
+        return Ok(());
+    }
     let interrupted = connections::Entity::find()
         .filter(connections::Column::State.eq("refreshing"))
         .all(&s.db)

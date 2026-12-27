@@ -480,6 +480,16 @@ pub async fn scheduler(s: AppState, mut stop: watch::Receiver<bool>) {
     // Drain includes the remote cancellation/cleanup receipt, independent of HTTP.
     while tasks.join_next().await.is_some() {}
 }
+pub(super) async fn direct_turn_owner_alive(s: &AppState, owner: &str) -> Result<bool> {
+    let Some((boot, _attempt)) = owner.split_once(':') else {
+        return Ok(false);
+    };
+    Ok(
+        crate::scheduler::nodes::direct_owner_alive(s.cluster.as_deref(), boot).await?
+            == Some(true),
+    )
+}
+
 pub(super) async fn claim(
     s: &AppState,
     id: Id,
@@ -487,6 +497,9 @@ pub(super) async fn claim(
     let Some(initial) = turns::Entity::find_by_id(id).one(&s.db).await? else {
         return Ok(None);
     };
+    if active(&initial.state) && direct_turn_owner_alive(s, &initial.lease_owner).await? {
+        return Ok(None);
+    }
     let tx = crate::variables::transaction(s, initial.workspace_id.into()).await?;
     let mut row = turns::Entity::find_by_id(id)
         .one(&tx)
@@ -496,6 +509,13 @@ pub(super) async fn claim(
         .one(&tx)
         .await?
         .ok_or_else(ApiError::missing)?;
+    if s.cluster
+        .as_ref()
+        .is_some_and(|c| c.transport_name() == "direct")
+        && row.lease_owner != initial.lease_owner
+    {
+        return Ok(None);
+    }
     let managed = Box::pin(admission::turn(&tx, &row)).await?.is_some();
     if managed && row.state != "queued" {
         tx.rollback().await?;
@@ -657,7 +677,15 @@ pub(super) async fn claim(
     }
     let version = row.version;
     row.native_session_id = execution.native_session_id.clone();
-    let owner = uuid::Uuid::new_v4().to_string();
+    let attempt = uuid::Uuid::new_v4().to_string();
+    let owner = s
+        .cluster
+        .as_ref()
+        .filter(|c| c.transport_name() == "direct")
+        .map_or_else(
+            || attempt.clone(),
+            |cluster| format!("{}:{attempt}", cluster.node),
+        );
     row.state = "running".into();
     row.lease_owner = owner.clone();
     row.expires_at = db::now() + LEASE;

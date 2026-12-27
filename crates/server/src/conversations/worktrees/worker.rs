@@ -793,6 +793,9 @@ pub(super) async fn settle(
 }
 
 pub(in crate::conversations) async fn recover_turn(s: &AppState, row: &turns::Model) -> Result<()> {
+    if run::direct_turn_owner_alive(s, &row.lease_owner).await? {
+        return Ok(());
+    }
     use turns::Column as T;
     let tx = crate::variables::transaction(s, row.workspace_id.into()).await?;
     let Some(t) = admission::turn(&tx, row).await? else {
@@ -813,6 +816,7 @@ pub(in crate::conversations) async fn recover_turn(s: &AppState, row: &turns::Mo
         .filter(T::ConversationId.eq(row.conversation_id))
         .filter(T::State.is_in(["running", "stopping"]))
         .filter(T::State.eq(&row.state))
+        .filter(T::LeaseOwner.eq(&row.lease_owner))
         .filter(T::Version.eq(row.version))
         .filter(ExprTrait::lte(Expr::col(T::ExpiresAt), now))
         .exec(&tx)

@@ -34,6 +34,16 @@ export const redisKeyspace = (data: { info?: Record<string, unknown>; connection
     .join(", ");
   return commonText("resource-domain:monitor.redisKeyspace", { list: list || t("redisKeyspaceNone"), db: data.connection?.database || "0" });
 };
+type DirectPeer = { name?: string; connected: boolean; connected_since_ms?: number; last_error?: string; clock_difference_ms?: number };
+export function directPeerRows(peers: Record<string, DirectPeer> = {}): Row[] {
+  return Object.entries(peers).map(([id, peer]) => ({
+    name: peer.name || id,
+    directState: t(peer.connected ? "directConnected" : "directDisconnected"),
+    directSince: peer.connected_since_ms == null ? null : new Date(peer.connected_since_ms).toLocaleString(),
+    directError: peer.last_error || null,
+    directClock: peer.clock_difference_ms == null ? null : `${peer.clock_difference_ms.toLocaleString()} ms`,
+  }));
+}
 const text = (value: unknown): string => value == null ? "—" : typeof value === "object" ? JSON.stringify(value) : String(value);
 const databaseTables: ListConfig<Row> = {
   resource:"database-tables", endpoint:"/platform/monitor/database/tables", queryPrefix:"db_tables",
@@ -112,7 +122,7 @@ export function PlatformMonitor({ section }: { section: string }) {
     {resetSql&&<DeleteConfirmDialog action={t("resetCurrentSql")} target={t("sql")} description={t("resetSqlHelp")} onClose={()=>setResetSql(false)} onConfirm={async()=>{sequence.current++;await api('/platform/monitor/database/sql/reset',{method:'POST',body:JSON.stringify({instance_id:data?.instance_id})});await load();}}/>}
     <div className="flex min-w-0 flex-1 flex-col gap-5 pb-4">
       <div className="flex flex-wrap items-center gap-3">
-        <h3 className="mr-auto font-semibold">{t(active)}</h3>
+        <h3 className="mr-auto font-semibold">{t(active === "nats" && data?.transport === "direct" ? "directTransport" : active)}</h3>
         {["files", "usage"].includes(active) && <select className="h-9 rounded-md border bg-background px-3 text-sm" aria-label={t("period")} value={period} onChange={event => setPeriod(event.target.value)}>{["day", "week", "month", "quarter", "year"].map(key => <option key={key} value={key}>{t(key)}</option>)}</select>}
         {!(active==="database"&&tab==="tables")&&<RefreshControl loading={pending} interval={refresh} remaining={remaining} onRefresh={() => void load()} onIntervalChange={setRefresh} />}
       </div>
@@ -165,7 +175,12 @@ export function PlatformMonitor({ section }: { section: string }) {
             {!data.connected ? <p role="status">{t(data.configured ? "redisUnavailable" : "redisDisabled")}</p> : <Data title="Redis INFO" rows={Object.entries(data.info ?? {}).map(([name, value]) => ({ name, value }))} columns={["name", "value"]} />}
           </TabsContent>
       </Tabs>}
-      {data && active === "nats" && <Tabs value={tab} onValueChange={setTab} className="min-w-0 flex-1">
+      {data && active === "nats" && data.transport === "direct" && (
+        Object.keys(data.peers ?? {}).length
+          ? <Data title={t("directPeers")} rows={directPeerRows(data.peers)} columns={["name", "directState", "directSince", "directError", "directClock"]}/>
+          : <p role="status" className="text-sm text-muted-foreground">{t("directNoPeers")}</p>
+      )}
+      {data && active === "nats" && data.transport !== "direct" && <Tabs value={tab} onValueChange={setTab} className="min-w-0 flex-1">
         <TabsList aria-label="NATS" className="max-w-full flex-wrap group-data-[orientation=horizontal]/tabs:h-auto"><TabsTrigger value="overview">{t("overview")}</TabsTrigger><TabsTrigger value="client">{t("natsClient")}</TabsTrigger><TabsTrigger value="jetstream">JetStream</TabsTrigger></TabsList>
         <p role="status" className="text-sm text-muted-foreground">{t(data.connected?"natsConnected":data.configured?"natsUnavailable":"natsDisabled")}</p>
         <p className="text-sm text-muted-foreground">{t("natsScope")}{data.sampled_at?` · ${new Date(data.sampled_at).toLocaleString()}`:""}</p>

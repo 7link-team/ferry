@@ -190,6 +190,15 @@ impl Worker {
         // A node whose report fails still counts as alive.
         let geoip = crate::geoip::report(s).await.unwrap_or_default();
         let info = serde_json::json!({"geoip":geoip,"hostname":hostname,"addresses":addresses,"bind":s.bind.to_string(),"version":env!("CARGO_PKG_VERSION"),crate::schema::WORKER_FLAG:true,"os":std::env::consts::OS,"arch":std::env::consts::ARCH,"started_at":self.started_at,"cluster":s.cluster.is_some(),"resources":resources,"database_pool":crate::platform_monitor::database::pool(&s.db),"sql":sql,"boot":self.boot,"scheduler_protocol":crate::scheduler::nodes::PROTOCOL,"scheduler":s.scheduler.counters(),"draining":!s.scheduler.claiming(),"conversation_queue":1});
+        let mut info = info;
+        if let Some(cluster) = s
+            .cluster
+            .as_ref()
+            .filter(|c| c.transport_name() == "direct")
+        {
+            info["boot"] = serde_json::json!(s.scheduler.boot());
+            info["cluster_node"] = serde_json::json!(cluster.node);
+        }
         Entity::update_many()
             .col_expr(Column::Info, Expr::value(Some(info.to_string())))
             .filter(Column::WorkerId.eq(self.id))

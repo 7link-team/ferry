@@ -23,6 +23,7 @@ npm run e2e -- release-upgrade -- 旧程序 新程序   # “--” 之后的参�
 | `FERRY_BINARY`、`FERRY_RUNNER_BINARY`、`FERRY_SANDBOX_PATH` | 指定被测程序，默认 `target/debug` |
 | `PLAYWRIGHT_CHROME_PATH`、`FERRY_BROWSER_CHANNEL` | 指定浏览器 |
 | `FERRY_E2E_OUTPUT` | 截图和报告目录，默认在仓库外的 `ferry-verification` |
+| `FERRY_TEST_CLUSTER_TRANSPORT=direct` | Run `npm run e2e -- cluster` over Direct on Linux. Set `FERRY_TEST_DATABASE_URL` to an empty, isolated PostgreSQL or MySQL database and install its `psql` or `mysql` client. |
 | `PYTHON` | 指定 Python 3 |
 
 ## 目录

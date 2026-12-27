@@ -138,6 +138,9 @@ pub async fn tick(
     live: &[Executor],
     timers: &mut Timers,
 ) -> Result<()> {
+    if cluster.is_some_and(|c| c.direct_lost()) {
+        return Err(crate::cluster::unavailable());
+    }
     let now = crate::db::now();
     let nodes: Vec<i64> = live
         .iter()
@@ -150,7 +153,7 @@ pub async fn tick(
         .into_iter()
         .map(|row| (row.key.clone(), row))
         .collect();
-    reassign_lost(db, live, &nodes).await?;
+    reassign_lost(db, cluster, live, &nodes).await?;
     for def in registry::tasks() {
         let Some(row) = rows.get(def.key).filter(|row| row.removed == 0) else {
             continue;
@@ -342,6 +345,7 @@ pub async fn insert(
         message: Set(message.into()),
         ref_id: Set(0),
         triggered_by: Set(0),
+        sealed_params: Set(None),
     })
     .exec_without_returning(db)
     .await?;
@@ -405,7 +409,12 @@ async fn assign(
 
 /// Built-in runs on a node that is gone (or restarted): running ones are lost,
 /// queued ones go elsewhere, or wait while no node can take them.
-async fn reassign_lost(db: &impl ConnectionTrait, live: &[Executor], nodes: &[i64]) -> Result<()> {
+async fn reassign_lost(
+    db: &impl ConnectionTrait,
+    cluster: Option<&crate::cluster::Cluster>,
+    live: &[Executor],
+    nodes: &[i64],
+) -> Result<()> {
     let open = runs::Entity::find()
         .filter(runs::Column::TaskKind.eq("builtin"))
         .filter(runs::Column::State.is_in(["queued", "running"]))
@@ -413,7 +422,7 @@ async fn reassign_lost(db: &impl ConnectionTrait, live: &[Executor], nodes: &[i6
         .await?;
     let now = crate::db::now();
     for run in open {
-        if super::nodes::is_live(live, run.node, &run.node_boot) {
+        if super::nodes::owner_alive(cluster, live, run.node, &run.node_boot).await? {
             continue;
         }
         let target = (run.state == "queued")
@@ -840,6 +849,7 @@ pub(crate) mod tests {
             message: Set(String::new()),
             ref_id: Set(0),
             triggered_by: Set(0),
+            sealed_params: Set(None),
         }
     }
 }

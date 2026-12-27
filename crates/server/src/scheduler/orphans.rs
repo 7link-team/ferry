@@ -4,7 +4,7 @@
 use crate::{error::Result, state::AppState};
 
 pub async fn recover(s: &AppState) -> Result<()> {
-    let live = super::nodes::live(&s.db, crate::db::now()).await?;
+    let live = super::nodes::live_for(s, crate::db::now()).await?;
     // An empty list means the membership read raced a restart: decide nothing.
     if live.is_empty() {
         return Ok(());
@@ -16,6 +16,12 @@ pub async fn recover(s: &AppState) -> Result<()> {
 /// run by a process that has exited. Only this process holds the worker ID,
 /// so it is recovered at once instead of after the leader's next pass.
 pub async fn recover_previous_boot(s: &AppState, worker_id: i64, boot: &str) -> Result<()> {
+    if s.cluster
+        .as_ref()
+        .is_some_and(|c| c.transport_name() == "direct")
+    {
+        return Ok(());
+    }
     let me = super::nodes::Executor {
         worker_id,
         boot: boot.to_owned(),
@@ -31,5 +37,6 @@ async fn sweep(s: &AppState, live: &[super::nodes::Executor], only: Option<i64>)
     let cron = crate::cron_jobs::recover_orphans(s, live, only).await;
     let revisions = crate::deployments::recover_orphans(s, live, only).await;
     let deliveries = crate::notifications::alerts::recover_orphans(s, live, only).await;
-    cron.and(revisions).and(deliveries)
+    let refreshes = crate::repositories::auth::recover_refreshes(s).await;
+    cron.and(revisions).and(deliveries).and(refreshes)
 }

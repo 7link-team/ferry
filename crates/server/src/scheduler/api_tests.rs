@@ -323,6 +323,16 @@ async fn resident_tasks_cannot_run_once() {
     .await
     .unwrap_err();
     assert_eq!(status(error), StatusCode::BAD_REQUEST);
+    let params = json!({"snapshot":"queued-parameter-fixture"});
+    crate::entities::scheduler_tasks::Entity::update_many()
+        .col_expr(
+            crate::entities::scheduler_tasks::Column::Params,
+            Expr::value(params.to_string()),
+        )
+        .filter(crate::entities::scheduler_tasks::Column::Key.eq("retention.prune"))
+        .exec(&s.db)
+        .await
+        .unwrap();
     let (code, _) = run_builtin(
         State(s.clone()),
         admin(9),
@@ -344,6 +354,14 @@ async fn resident_tasks_cannot_run_once() {
             run.triggered_by
         ),
         ("retention.prune", "manual", 9)
+    );
+    let sealed = run.sealed_params.as_deref().unwrap();
+    assert!(!sealed.contains("queued-parameter-fixture"));
+    assert_eq!(
+        s.vault
+            .open_secret(sealed, &format!("scheduler-run:{}", run.id))
+            .unwrap(),
+        params.to_string()
     );
 }
 

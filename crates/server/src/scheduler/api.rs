@@ -142,7 +142,7 @@ pub async fn overview(State(s): State<AppState>, admin: Admin) -> Result<Json<Va
     check_admin(&s.db, &admin).await?;
     let now = db::now();
     let leader = lease(&s.db, now).await?;
-    let live = nodes::live(&s.db, now).await?;
+    let live = nodes::live_for(&s, now).await?;
     let rows = current_tasks(&s.db).await?;
     let builtin_paused = rows.iter().filter(|row| row.enabled == 0).count() as u64;
     let workspace_total = jobs::Entity::find().count(&s.db).await?;
@@ -213,7 +213,7 @@ pub async fn list_nodes(State(s): State<AppState>, admin: Admin) -> Result<Json<
     check_admin(&s.db, &admin).await?;
     let now = db::now();
     let leader = lease(&s.db, now).await?.map(|lease| lease.0);
-    let live = nodes::live(&s.db, now).await?;
+    let live = nodes::live_for(&s, now).await?;
     let rows = current_tasks(&s.db).await?;
     let items: Vec<Value> = live
         .iter()
@@ -639,7 +639,7 @@ pub async fn run_builtin(
         return Err(conflict("scheduler.inactive"));
     }
     let now = db::now();
-    let live: Vec<Executor> = nodes::live(&s.db, now)
+    let live: Vec<Executor> = nodes::live_for(&s, now)
         .await?
         .into_iter()
         .filter(|node| node.protocol >= nodes::PROTOCOL)
@@ -681,7 +681,12 @@ pub async fn run_builtin(
             now,
         )
         .await?;
+        let sealed = s.vault.seal(
+            &Value::Object(params.clone()).to_string(),
+            &format!("scheduler-run:{id}"),
+        )?;
         runs::Entity::update_many()
+            .col_expr(runs::Column::SealedParams, Expr::value(sealed))
             .col_expr(
                 runs::Column::TriggeredBy,
                 Expr::value(i64::from(admin.0.user.id)),
@@ -896,6 +901,7 @@ pub async fn run_workspace(
         attempt: sea_orm::Set(0),
         message: sea_orm::Set(String::new()),
         ref_id: sea_orm::Set(i64::from(run)),
+        sealed_params: sea_orm::Set(None),
         triggered_by: sea_orm::Set(i64::from(admin.0.user.id)),
     })
     .exec_without_returning(&tx)

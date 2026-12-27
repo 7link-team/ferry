@@ -311,15 +311,22 @@ impl Direct {
         ))
     }
 
-    pub(super) fn overview(&self, instance_id: &str) -> Value {
+    pub(super) async fn overview(&self, db: &DatabaseConnection, instance_id: &str) -> Value {
+        let names: std::collections::BTreeMap<_, _> = crate::members::active(db)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|row| (row.id.to_string(), row.name))
+            .collect();
         let peers: std::collections::BTreeMap<_, _> = self
             .link
             .status()
             .into_iter()
             .map(|(member, status)| {
                 (
-                    member,
+                    member.clone(),
                     json!({
+                        "name": names.get(&member),
                         "connected": status.connected_since_ms.is_some(),
                         "connected_since_ms": status.connected_since_ms,
                         "last_error": status.last_error,

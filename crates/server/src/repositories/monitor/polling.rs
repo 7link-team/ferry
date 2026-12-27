@@ -1788,6 +1788,7 @@ async fn poll(
             loop {
                 interval.tick().await;
                 for name in std::iter::once(&claim.name).chain(claim.slot.iter()) {
+                    s.require_live_cluster()?;
                     if lock::renew(&s.db, name, &claim.owner, db::now(), LEASE_MS).await? != 1 {
                         return Err(ApiError::localized(
                             axum::http::StatusCode::CONFLICT,

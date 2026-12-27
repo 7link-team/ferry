@@ -1545,7 +1545,14 @@ pub async fn scheduler(
     mut stop: tokio::sync::watch::Receiver<bool>,
     mut drain: tokio::sync::watch::Receiver<bool>,
 ) {
-    let boot = format!("{}:{}", s.instance_id, uuid::Uuid::new_v4());
+    let boot = s
+        .cluster
+        .as_ref()
+        .filter(|c| c.transport_name() == "direct")
+        .map_or_else(
+            || format!("{}:{}", s.instance_id, uuid::Uuid::new_v4()),
+            |c| c.node.clone(),
+        );
     // Legacy unowned Actions runs retain their interruption policy. Never sweep
     // a leased run belonging to another live server instance.
     if let Ok(rows) = runs::Entity::find()
@@ -1646,11 +1653,25 @@ async fn claim(
         .await?;
     candidates.extend(queued);
     for candidate in candidates {
+        if crate::scheduler::nodes::direct_owner_alive(s.cluster.as_deref(), &candidate.lease_owner)
+            .await?
+            == Some(true)
+        {
+            continue;
+        }
         let tx = crate::variables::transaction(s, candidate.workspace_id.into()).await?;
         let Some(mut r) = runs::Entity::find_by_id(candidate.id).one(&tx).await? else {
             tx.rollback().await?;
             continue;
         };
+        if s.cluster
+            .as_ref()
+            .is_some_and(|c| c.transport_name() == "direct")
+            && r.lease_epoch != candidate.lease_epoch
+        {
+            tx.rollback().await?;
+            continue;
+        }
         let interrupted = matches!(r.state.as_str(), "running" | "cancelling");
         if !interrupted && r.state != "queued" {
             tx.rollback().await?;

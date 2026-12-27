@@ -436,6 +436,8 @@ async fn a_joined_host_runs_a_server_that_does_no_work() {
     let plan = store.get().plan("172.18.0.1".parse().unwrap(), &image, 1);
     let role = &plan.roles[0];
     assert_eq!(role.env["FERRY_STANDBY"].0, "true");
+    assert!(!role.env.contains_key("FERRY_CLUSTER_LINK"));
+    assert!(!role.env.contains_key("FERRY_CLUSTER_MEMBER"));
     assert!(role.files.is_empty() && !role.env.contains_key("FERRY_SETUP_TOKEN_FILE"));
     assert!(
         role.env["FERRY_DATABASE_URL"]
@@ -443,6 +445,27 @@ async fn a_joined_host_runs_a_server_that_does_no_work() {
             .contains("host=/run/ferry-database")
     );
     assert!(matches!(&role.ready, Ready::Http { path, .. } if path == "/api/status"));
+}
+
+#[tokio::test]
+async fn first_registration_changes_the_working_server_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = prepared(dir.path()).await;
+    store.update(|node| node.id.clear()).unwrap();
+    let image = store.image().unwrap();
+    let gateway = "172.18.0.1".parse().unwrap();
+    let first = store.get().plan(gateway, &image, 1);
+    assert!(!first.roles[0].env.contains_key("FERRY_CLUSTER_LINK"));
+    assert!(!first.roles[0].env.contains_key("FERRY_CLUSTER_MEMBER"));
+    let member_id = store.member_id.subscribe();
+    store.update(|node| node.id = "42".into()).unwrap();
+    assert!(member_id.has_changed().unwrap());
+    let next = store.get().plan(gateway, &image, 2);
+    assert_eq!(
+        next.roles[0].env["FERRY_CLUSTER_LINK"].0,
+        "/run/ferry-database"
+    );
+    assert_eq!(next.roles[0].env["FERRY_CLUSTER_MEMBER"].0, "42");
 }
 
 /// As written by the version before there were members.

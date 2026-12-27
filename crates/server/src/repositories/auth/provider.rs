@@ -735,8 +735,16 @@ pub(super) async fn remote_repositories(
     }
     Ok(json!({"items":items,"page":page,"has_more":has_more.unwrap_or(rows.len()==50)}))
 }
+pub(super) fn refresh_claim(id: i64, version: i64) -> String {
+    format!("oauth-refresh:{id}:{version}")
+}
+
 /// Called only when an execution needs a credential, not during metadata reads.
 pub async fn ensure_fresh(s: &AppState, workspace: Id, credential: Id) -> Result<()> {
+    let direct = s
+        .cluster
+        .as_ref()
+        .filter(|c| c.transport_name() == "direct");
     let deadline = std::time::Instant::now() + Duration::from_secs(25);
     let (row, version) = loop {
         let tx = crate::variables::transaction(s, workspace).await?;
@@ -757,6 +765,9 @@ pub async fn ensure_fresh(s: &AppState, workspace: Id, credential: Id) -> Result
         }
         if row.state == "refreshing" {
             tx.commit().await?;
+            if let Some(cluster) = direct {
+                super::oauth::recover_refresh(s, cluster, &row).await?;
+            }
             if std::time::Instant::now() >= deadline {
                 return Err(ApiError::localized(
                     axum::http::StatusCode::BAD_REQUEST,
@@ -779,6 +790,20 @@ pub async fn ensure_fresh(s: &AppState, workspace: Id, credential: Id) -> Result
             ));
         }
         let version = row.version + 1;
+        if let Some(cluster) = direct {
+            let now = db::now();
+            if !crate::lock::acquire(
+                &tx,
+                &refresh_claim(row.id, version),
+                &cluster.node,
+                now,
+                i64::MAX - now,
+            )
+            .await?
+            {
+                return Err(crate::cluster::unavailable());
+            }
+        }
         connections::Entity::update_many()
             .col_expr(connections::Column::State, Expr::value("refreshing"))
             .col_expr(connections::Column::Version, Expr::value(version))
@@ -803,6 +828,7 @@ pub async fn ensure_fresh(s: &AppState, workspace: Id, credential: Id) -> Result
             ("client_id", config.client_id.as_str()),
             ("client_secret", config.client_secret.as_str()),
         ];
+        s.require_live_cluster()?;
         let tokens = response_json(
             http()?
                 .post(endpoint(
@@ -828,6 +854,10 @@ pub async fn ensure_fresh(s: &AppState, workspace: Id, credential: Id) -> Result
             .await?
             .is_none()
         {
+            if let Some(cluster) = direct {
+                crate::lock::release(&tx, &refresh_claim(row.id, version), &cluster.node).await?;
+                tx.commit().await?;
+            }
             return Ok(());
         }
         credentials::Entity::update_many()
@@ -869,6 +899,9 @@ pub async fn ensure_fresh(s: &AppState, workspace: Id, credential: Id) -> Result
             .filter(connections::Column::Id.eq(row.id))
             .exec(&tx)
             .await?;
+        if let Some(cluster) = direct {
+            crate::lock::release(&tx, &refresh_claim(row.id, version), &cluster.node).await?;
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -891,6 +924,9 @@ pub async fn ensure_fresh(s: &AppState, workspace: Id, credential: Id) -> Result
                 row.id,
             )
             .await?;
+        }
+        if let Some(cluster) = direct {
+            crate::lock::release(&tx, &refresh_claim(row.id, version), &cluster.node).await?;
         }
         tx.commit().await?;
     }

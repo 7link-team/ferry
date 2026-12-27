@@ -1,4 +1,5 @@
-// Real three-server/JetStream/ordinary Runner acceptance. No installed services.
+// Three-server Runner acceptance over NATS, or over Direct with FERRY_TEST_CLUSTER_TRANSPORT=direct (Linux and isolated shared SQL).
+import { directDatabase, directLinks } from '../lib/direct-cluster.mjs';
 import { launchBrowser } from '../lib/env.mjs';
 import { compare, openStream, percentile } from '../lib/conversation-stream.mjs';
 import { createInterface } from 'node:readline';
@@ -11,6 +12,12 @@ import {randomBytes,createHash} from 'node:crypto';
 import {createServer as httpServer,request as httpRequest} from 'node:http';
 import {createServer as netServer,createConnection} from 'node:net';
 
+const direct=process.env.FERRY_TEST_CLUSTER_TRANSPORT==='direct';
+if(direct&&process.platform!=='linux'){
+  console.log('SKIP Direct cluster acceptance requires Linux');
+  process.exit(0);
+}
+let links,database;
 const work=await mkdtemp(join(tmpdir(),'cluster-acceptance-'));
 const processes=[],logs=[],sockets=new Set();let gateway,browser,cookie='',failed=false;
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -21,7 +28,7 @@ const launch=async(binary,args,env,name)=>{
   const child=spawn(resolve(binary),args,{env,cwd:work,stdio:['ignore',log.fd,log.fd],windowsHide:true});processes.push(child);
   child.on('error',error=>{child.launchError=error;});return child;
 };
-const stop=async child=>{if(child.exitCode!==null)return;child.kill();await Promise.race([new Promise(done=>child.once('exit',done)),sleep(5000)]);};
+const stop=async child=>{if(child.exitCode!==null||child.signalCode!==null)return;child.kill();await Promise.race([new Promise(done=>child.once('exit',done)),sleep(5000)]);};
 const api=async(origin,path,body,method=body===undefined?'GET':'POST',expected=200)=>{
   const response=await fetch(origin+'/api'+path,{method,headers:{'content-type':'application/json','X-Ferry-Request':'1',Cookie:cookie},...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(40000)});
   if(response.headers.getSetCookie().length)cookie=response.headers.getSetCookie().map(value=>value.split(';')[0]).join('; ');
@@ -67,11 +74,12 @@ async function observeWakes(port,namespace,id){
 }
 
 // A local model makes real API turns independent of Runner control during the outage.
-let heldAnswer;
+let heldAnswer, modelCalls=0;
 const model=httpServer((req,res)=>{
   req.resume();
   req.on('end',async()=>{
     if(!req.url.endsWith('/chat/completions')){res.writeHead(404);res.end();return;}
+    modelCalls++;
     if(heldAnswer){
       heldAnswer.requested=true;
       await heldAnswer.promise;
@@ -83,7 +91,7 @@ const model=httpServer((req,res)=>{
 });
 const viewers=new Set();
 async function conversation(writer,ws){
-  await new Promise(done=>model.listen(0,'127.0.0.1',done));
+  if(!model.listening)await new Promise(done=>model.listen(0,'127.0.0.1',done));
   const root='/workspaces/'+ws;
   const {version,registration_enabled}=await api(writer,'/platform/settings/1');
   await api(writer,'/platform/settings/1',{version,registration_enabled,conversation_introduction_enabled:false},'PATCH');
@@ -96,7 +104,7 @@ async function conversation(writer,ws){
   const {id}=await api(writer,root+'/conversations',{agent_id:agent.id,title:'Cross-node delivery'},'POST',201);
   const path=root+'/conversations/'+id;
   async function watch(origin,items=[]){
-    const s=await openStream(origin+'/api'+path+'/changes?after='+items.length,{Cookie:cookie},AbortSignal.timeout(180000));
+    const s=await openStream(origin+'/api'+path+'/changes?after='+items.length,{Cookie:cookie},AbortSignal.timeout(600000));
     viewers.add(s);
     function apply(page,at){
       assert(!page.reset);
@@ -147,8 +155,8 @@ try {
   const serverBinary=join(work,'server'+suffix),runnerBinary=join(work,'runner'+suffix);
   await copyFile(process.env.FERRY_BINARY||'target/debug/ferry-server'+suffix,serverBinary);
   await copyFile(process.env.RUNNER_BINARY||'target/debug/ferry-runner'+suffix,runnerBinary);
-  const natsCount=Number(process.env.FERRY_TEST_NATS_NODES||1);
-  assert([1,3].includes(natsCount),'test supports one or three NATS nodes');
+  const natsCount=direct?0:Number(process.env.FERRY_TEST_NATS_NODES||1);
+  assert(direct||[1,3].includes(natsCount),'test supports one or three NATS nodes');
   const brokerPorts=await Promise.all(Array.from({length:natsCount},()=>port()));
   const monitorPorts=await Promise.all(Array.from({length:natsCount},()=>port()));
   const routePorts=await Promise.all(Array.from({length:natsCount},()=>port()));
@@ -185,12 +193,40 @@ try {
     return ['owners','sessions','coordination'].every(suffix=>items.some(s=>s.name===`KV_${namespace}_${suffix}`&&s.config?.num_replicas===3&&s.cluster?.leader&&(s.cluster.replicas||[]).filter(r=>r.current&&!r.offline).length===2));
   };
   const servers=[];
-  for(let n=0;n<3;n++){
-    const dir=join(work,`server-${n}`);await mkdir(dir);
-    servers.push(await launch(serverBinary,['--data-dir',dir,'--bind',`127.0.0.1:${ports[n]}`],env,`server-${n}`));
-    await until(async()=>{assert.equal(servers[n].exitCode,null,`server ${n} exited`);return(await api(origins[n],'/status')).ok;},`server ${n} startup`);
+  const members=['101','102','103',...(process.env.FERRY_TEST_CLUSTER_EXECUTIONS==='1'?['104']:[])];
+  const serverEnv=n=>direct?{...env,FERRY_CLUSTER_LINK:links.directory(members[n]),FERRY_CLUSTER_MEMBER:members[n]}:env;
+  const startServer=(n,active=true)=>launch(serverBinary,
+    ['--data-dir',join(work,`server-${n}`),'--bind',`127.0.0.1:${ports[n]}`],
+    active?serverEnv(n):env,`server-${n}`);
+  const readyServer=async n=>until(async()=>{
+    assert.equal(servers[n].exitCode,null,`server ${n} exited`);
+    return (await readiness(origins[n])).status===200;
+  },`server ${n} startup`,90);
+  for(let n=0;n<3;n++)await mkdir(join(work,`server-${n}`));
+  if(direct){
+    assert.match(env.FERRY_DATABASE_URL,/^(postgres(?:ql)?|mysql):\/\//,'Direct acceptance requires isolated shared SQL');
+    delete env.FERRY_NATS_URL;
+    delete env.FERRY_CLUSTER_LINK;
+    delete env.FERRY_CLUSTER_MEMBER;
+    database=await directDatabase(env.FERRY_DATABASE_URL);
+    env.FERRY_DATABASE_URL=database.url;
+    links=await directLinks(work,members);
+    const bootstrap=await startServer(0,false);
+    await until(async()=>(await api(origins[0],'/status')).ok,'schema startup');
+    await stop(bootstrap);
+    assert.equal(bootstrap.exitCode,0,'schema bootstrap must stop before starting Direct');
+    await database.query(`
+      INSERT INTO cluster_info (id,cluster_id,ca_certificate,spec) VALUES (1,'${namespace}','','{}');
+      INSERT INTO cluster_nodes (id,name,role,state,place,public_key,certificate,host_token,paths) VALUES
+      ${members.map(id=>`(${id},'Member ${id}','server','active','{}','${id}','','','[]')`).join(',')};
+    `);
   }
-  console.log('PASS three independent server processes share JetStream and database');
+  for(let n=0;n<3;n++){
+    servers[n]=await startServer(n);
+    if(direct)await readyServer(n);
+    else await until(async()=>{assert.equal(servers[n].exitCode,null,`server ${n} exited`);return(await api(origins[n],'/status')).ok;},`server ${n} startup`);
+  }
+  console.log(`PASS three independent server processes share SQL over ${direct?'Direct':'NATS'}`);
   const A=origins[0],B=origins[1];
   await api(A,'/setup',{name:'Cluster admin',email:'cluster@example.invalid',password:'temporary-cluster-password',token:(await readFile(join(work,'server-0','setup-token'),'utf8')).trim()});
   const ws=(await api(B,'/workspaces',{name:'Cluster',slug:'cluster'})).id;
@@ -235,6 +271,13 @@ try {
     pair.upstream.destroy();
     console.log(`PASS Runner taken over after a half-open control connection in ${seconds.toFixed(1)}s (ownership lease is 30s)`);
   }
+  const overview=n=>api(origins[n],'/platform/monitor/nats');
+  const connected=async(a,b,value)=>(await overview(a)).peers?.[members[b]]?.connected===value;
+  if(direct){
+    await until(async()=> (await overview(1)).transport==='direct' &&
+      await connected(1,0,true) && await connected(1,2,true),'Direct monitor reports connected peers',60);
+    assert.equal((await overview(1)).peers[members[0]].name,'Member '+members[0]);
+  }
   if(natsCount===3){
     await until(replicated,'three replicas of all Ferry KV buckets are current',90);
     const owners=(await streams()).find(s=>s.name===`KV_${namespace}_owners`&&s.cluster?.leader);
@@ -272,7 +315,9 @@ try {
     const second=await start(await pipeline('SECOND',0));
     // Starting another scheduler while a lease is live must not sweep the run.
     const fourthPort=await port(),fourthDir=join(work,'server-3');await mkdir(fourthDir);
-    const fourth=await launch(serverBinary,['--data-dir',fourthDir,'--bind',`127.0.0.1:${fourthPort}`],env,'server-3');
+    ports[3]=fourthPort;
+    origins[3]=`http://127.0.0.1:${fourthPort}`;
+    const fourth=await startServer(3);
     servers.push(fourth);
     await until(async()=>{assert.equal(fourth.exitCode,null);return(await api(`http://127.0.0.1:${fourthPort}`,'/status')).ok;},'fourth scheduler startup');
     for(let n=0;n<32;n++){
@@ -350,6 +395,7 @@ try {
     assert.equal(retried.asset,'sha256:'+createHash('sha256').update(retryBytes).digest('hex'));
     console.log('PASS S3 outage reports failure; same-store recovery preserves bytes and failed upload can be retried');
     const rejectedSlug='sql-outage-'+randomBytes(5).toString('hex');
+    if(!direct){
     try{
       await dependency('database','stop');
       for(const origin of [A,B]){
@@ -370,6 +416,7 @@ try {
     await readAsset(origins[2]);
     for(const server of servers)assert.equal(server.exitCode,null,'database outage does not terminate a Ferry process');
     console.log('PASS shared SQL outage is explicit; original identities, Runner command and S3 file recover without Ferry restart');
+    }
   }
   // Start a fresh live terminal if an earlier dependency fault closed it, so
   // the full-broker-outage assertion cannot pass on a stale closed flag.
@@ -399,15 +446,160 @@ try {
   }),'actual terminal shell recovers before full broker outage',90);
   console.log('PASS fresh terminal executes real shell after dependency recovery; attempts',await page.evaluate(()=>window.recoveryAttempt));
   const chat=await conversation(B,ws);
-  const inspect=await observeWakes(np,namespace,chat.id);
+  const inspect=direct?links.observeWakes(chat.id):await observeWakes(np,namespace,chat.id);
   const peers=await Promise.all([chat.watch(A),chat.watch(origins[2])]);
   const normal=[];
   for(let i=0;i<20;i++)normal.push(...await chat.measure(peers));
-  await inspect();
+  if(direct)assert(inspect(),'Direct wakes contain only the conversation ID and state flag');
+  else await inspect();
   const p95=percentile(normal,95);
   assert(p95<=250,`A11 remote p95 ${p95} ms`);
   console.log('PASS A11 remote p95 ms',p95);
   await page.evaluate(()=>{window.terminalClosed=false;});
+  async function directFaults(){
+    const waitLinks=label=>until(async()=>await connected(1,0,true)&&await connected(1,2,true),label,45);
+    const waitCommand=label=>until(async()=>(await api(B,root+'/connection-tests',{})).ok,label,90);
+    const exited=child=>child.exitCode!==null||child.signalCode!==null;
+    const boot=async n=>(await database.query(
+      `SELECT name FROM cluster_leases WHERE name LIKE 'node.${members[n]}.%';`
+    )).split('\n').filter(Boolean);
+    const currentBoot=async n=>{
+      const names=await boot(n);
+      assert.equal(names.length,1);
+      return names[0];
+    };
+    const restart=async(n,previous)=>{
+      servers[n]=await startServer(n);
+      await readyServer(n);
+      assert.notEqual(await currentBoot(n),previous,'the restarted member has a new boot');
+    };
+    const openTerminal=async()=>{
+      await page.evaluate(()=>{
+        window.terminal.onclose=null;window.terminal.close();window.terminalClosed=false;
+        window.openRecoveryTerminal();
+      });
+      await until(()=>page.evaluate(()=>{
+        if(window.terminal.readyState===WebSocket.OPEN&&window.recoveryFrames.includes('RECOVERED_5'))return true;
+        if(window.terminal.readyState===WebSocket.CLOSED)window.openRecoveryTerminal();
+        return false;
+      }),'real shell output over restored Direct session',90);
+    };
+
+    links.set(members[1],members[2],'cut');
+    await until(()=>connected(1,2,false),'a cut Direct link is disconnected',25);
+    assert(await connected(1,0,true),'the other link keeps working');
+    await chat.measure([peers[0]]);
+    links.set(members[1],members[2],null);
+    await waitLinks('cut link recovers');
+    await openTerminal();
+
+    links.set(members[1],members[2],'stall');
+    await until(()=>connected(1,2,false),'silent Direct link expires',25);
+    await until(()=>page.evaluate(()=>window.terminalClosed),'silent link loss closes its terminal',40);
+    links.set(members[1],members[2],null);
+    await waitLinks('stalled link recovers');
+    await openTerminal();
+
+    for(let a=0;a<members.length;a++)for(let b=a+1;b<members.length;b++)links.set(members[a],members[b],'cut');
+    await until(async()=>await connected(1,0,false)&&await connected(1,2,false),'all Direct links report disconnected');
+    const fallback=[];
+    for(let i=0;i<4;i++)fallback.push(...await chat.measure(peers));
+    assert(percentile(fallback,100)<=2000,'SQL fallback delivers conversation changes during a partition');
+    for(const peer of peers)await chat.verify(peer.items);
+    await until(()=>page.evaluate(()=>window.terminalClosed),'partition closes the remote terminal',35);
+    assert.equal((await readiness(B)).status,200,'SQL and local readiness survive a link partition');
+    for(let a=0;a<members.length;a++)for(let b=a+1;b<members.length;b++)links.set(members[a],members[b],null);
+    await waitLinks('all Direct links recover');
+    await waitCommand('Runner command works after all Direct links recover');
+
+    const beforeRestart=await currentBoot(2);
+    peers[1].close();
+    await stop(servers[2]);
+    await until(()=>exited(servers[2]),'third server stops');
+    await restart(2,beforeRestart);
+    await waitLinks('third member rejoins under a new boot');
+    await openTerminal();
+
+    const beforePause=await currentBoot(0);
+    const slug='stale-owner-'+randomBytes(5).toString('hex');
+    const paused=servers[0];
+    assert(paused.kill('SIGSTOP'));
+    try{
+      await sleep(40000);
+      const marker=join(work,'stale-owner-command');
+      const staleCommand=fetch(A+'/api'+root+'/commands',{method:'POST',headers:{Cookie:cookie,
+        'Content-Type':'application/json','X-Ferry-Request':'1'},
+        body:JSON.stringify({command:`touch '${marker.replaceAll("'","'\\''")}'`,timeout_seconds:5}),
+        signal:AbortSignal.timeout(8000)}).then(reply=>reply.status,()=>0);
+      const attempted=fetch(A+'/api/workspaces',{method:'POST',headers:{Cookie:cookie,
+        'Content-Type':'application/json','X-Ferry-Request':'1'},
+        body:JSON.stringify({name:'Stale Direct owner',slug}),signal:AbortSignal.timeout(8000)})
+        .then(reply=>reply.status,()=>0);
+      await sleep(100);
+      paused.kill('SIGCONT');
+      const [status,commandStatus]=await Promise.all([attempted,staleCommand]);
+      assert(status===0||status>=500,`expired server accepted a write: ${status}`);
+      assert(commandStatus===0||commandStatus>=500,`expired server accepted a Runner command: ${commandStatus}`);
+      await assert.rejects(readFile(marker),{code:'ENOENT'});
+      await until(()=>exited(paused),'expired server exits by itself after SIGCONT',20);
+    }finally{if(!exited(paused))paused.kill('SIGCONT');}
+    assert(!(await api(B,'/me')).workspaces.some(workspace=>workspace.slug===slug));
+    await restart(0,beforePause);
+    await waitLinks('paused member returns with a new boot');
+    await waitCommand('Runner recovers after expired owner restarts');
+    await openTerminal();
+
+    const originalControl=counts.control;
+    try{
+      database.block(true);
+      await sleep(10000);
+      assert.equal(await page.evaluate(()=>window.terminal.readyState),1);
+      assert.equal(counts.control,originalControl);
+    }finally{database.block(false);}
+    await waitCommand('Runner command works after a ten-second SQL outage');
+    assert.equal(counts.control,originalControl,'Runner kept the original control connection');
+    await page.evaluate(()=>{
+      window.recoveryFrames='';
+      window.terminal.send(new TextEncoder().encode('printf "SQL_%s\\n" $((2+3))\r'));
+    });
+    await until(()=>page.evaluate(()=>window.recoveryFrames.includes('SQL_5')),'original terminal works after short SQL outage');
+
+    const previous=await Promise.all(servers.map((_,n)=>currentBoot(n)));
+    const calls=modelCalls;
+    heldAnswer=Promise.withResolvers();
+    let interrupted;
+    try{
+      interrupted=await chat.send();
+      await until(()=>heldAnswer.requested,'a real turn started before the long SQL outage');
+      assert.equal(modelCalls,calls+1);
+      database.block(true);
+      const start=Date.now();
+      await until(()=>servers.every(exited),'all Direct servers exit on sustained SQL loss',45);
+      await sleep(Math.max(0,60000-(Date.now()-start)));
+    }finally{
+      database.block(false);
+      heldAnswer.resolve();
+      heldAnswer=undefined;
+    }
+    for(let n=0;n<servers.length;n++)await restart(n,previous[n]);
+    await waitLinks('Direct links restored after the database returns');
+    await waitCommand('Runner reconnects after all servers restart');
+    assert.match(interrupted.id,/^\d+$/);
+    await until(async()=>(await database.query(
+      `SELECT state FROM ai_turns WHERE id=${interrupted.id};`
+    ))==='interrupted','the interrupted turn is settled without replay',90);
+    assert.equal(modelCalls,calls+1,'the interrupted turn was not sent to the model again');
+    // The SSE connection from A ended with its old process. Reopen from its
+    // cursor before the common owner failover and replay scenario.
+    const restored=await chat.watch(A,peers[0].items);
+    peers[0].close();
+    peers[0]=restored;
+    console.log('PASS Direct link faults, restart, expired owner fencing and short/long SQL outages');
+  }
+  if(direct){
+    await directFaults();
+    peers[1].close();
+  }else{
   for(const broker of brokers)await stop(broker);
   assert(brokers.every(b=>b.exitCode!==null||b.signalCode!==null));
   async function offlineDelivery(){
@@ -428,6 +620,7 @@ try {
   await until(async()=>(await readiness(B)).checks.cluster===true,'readiness shows the restored cluster connection',60);
   assert.equal(runner.exitCode,null);
   console.log('PASS broker failure closes live streams; broker restart restores commands with the same Runner identity');
+  }
   await chat.measure([peers[0]]);
   await page.evaluate(path=>{window.terminalClosed=false;window.terminal=new WebSocket(path);window.terminal.onclose=()=>{window.terminalClosed=true;};},B.replace('http:','ws:')+'/api'+root+'/terminal-sessions');
   await until(()=>page.evaluate(()=>window.terminal.readyState===WebSocket.OPEN),'new terminal after broker recovery');
@@ -455,7 +648,7 @@ try {
   await api(B,root+'/connection-credentials',{},'POST');
   await until(async()=>(await api(B,root)).state==='offline','cross-instance credential reset');
   console.log('PASS credential rotation disconnects the old Runner');
-  if(process.env.OLD_SERVER_BINARY){
+  if(process.env.OLD_SERVER_BINARY&&!direct){
     // Only P0 can claim this turn. Hold its upstream answer until a P1 reader is live.
     await Promise.all(servers.slice(1).map(stop));
     assert(servers.every(s=>s.exitCode!==null||s.signalCode!==null));
@@ -495,6 +688,8 @@ try {
   if(browser)await browser.close();
   for(const socket of sockets)socket.destroy();
   if(gateway)await new Promise(done=>gateway.close(done));
+  if(links)await links.close();
+  if(database)await database.close();
   for(const child of processes.reverse())await stop(child);
   for(const log of logs)await log.close();
   if(process.env.KEEP_CLUSTER_TEST_DATA==='1')console.log('Cluster acceptance evidence:',work);

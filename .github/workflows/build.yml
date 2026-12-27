@@ -569,6 +569,19 @@ jobs:
           python3 .github/scripts/annotate-failures.py --run node e2e/cluster/test-cluster.mjs
           python3 .github/scripts/annotate-failures.py --run node e2e/cluster/test-probes-shutdown.mjs
           python3 .github/scripts/annotate-failures.py --run node e2e/cluster/test-nats-replicas.mjs
+      - name: Direct cluster links and ownership over PostgreSQL
+        if: matrix.harness == 'cluster'
+        run: |
+          sudo apt-get install -y postgresql-client
+          docker run --detach --name ferry-direct-postgres --publish 127.0.0.1:15432:5432 \
+            -e POSTGRES_PASSWORD=direct-test -e POSTGRES_DB=ferry_direct postgres:17
+          trap 'docker rm -f ferry-direct-postgres >/dev/null' EXIT
+          export FERRY_TEST_DATABASE_URL=postgres://postgres:direct-test@127.0.0.1:15432/ferry_direct
+          for attempt in $(seq 1 60); do
+            if psql "$FERRY_TEST_DATABASE_URL" -Atc 'select 1'; then break; fi
+            sleep 1
+          done
+          FERRY_TEST_CLUSTER_TRANSPORT=direct python3 .github/scripts/annotate-failures.py --run node e2e/cluster/test-cluster.mjs
       - name: Marketplace and browser repository authorization
         if: matrix.harness == 'build-ui'
         run: |
@@ -615,7 +628,8 @@ jobs:
         if: matrix.harness == 'cluster'
         run: >-
           python3 .github/scripts/annotate-failures.py --run
-          sudo env "PATH=$PATH" node e2e/cluster/test-cluster-start.mjs
+          sudo env "PATH=$PATH" "PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/ms-playwright"
+          node e2e/cluster/test-cluster-start.mjs
       - name: Three machines become one cluster
         if: matrix.harness == 'cluster'
         run: >-

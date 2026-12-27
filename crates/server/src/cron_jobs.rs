@@ -797,6 +797,7 @@ async fn due(
             if let Some(handle) = record {
                 use crate::entities::scheduler_runs;
                 scheduler_runs::Entity::insert(scheduler_runs::ActiveModel {
+                    sealed_params: Set(None),
                     id: Set(handle.next_id()?),
                     task_kind: Set("workspace".into()),
                     task_key: Set(String::new()),
@@ -849,12 +850,27 @@ async fn due(
     Ok(())
 }
 async fn finish(s: &AppState, id: i64, state: &str, output: &StoredText) -> Result<()> {
+    let owner = s
+        .cluster
+        .as_ref()
+        .filter(|c| c.transport_name() == "direct")
+        .map(|_| (s.scheduler.worker_id(), s.scheduler.boot()));
+    finish_owned(s, id, state, output, owner).await
+}
+
+async fn finish_owned(
+    s: &AppState,
+    id: i64,
+    state: &str,
+    output: &StoredText,
+    previous: Option<(i64, &str)>,
+) -> Result<()> {
     let mut text = output.clone();
     let policy = crate::accounts::resource_policy::load(&s.db).await?;
     if let Some(limit) = policy.log_output_bytes {
         text.truncate_raw(ferry_protocol::resources::byte_limit(Some(limit)));
     }
-    runs::Entity::update_many()
+    let mut update = runs::Entity::update_many()
         .col_expr(runs::Column::State, Expr::value(state))
         .col_expr(runs::Column::Output, Expr::value(text.stored()))
         .col_expr(
@@ -866,9 +882,15 @@ async fn finish(s: &AppState, id: i64, state: &str, output: &StoredText) -> Resu
             runs::Column::Version,
             Expr::col(runs::Column::Version).add(1),
         )
-        .filter(runs::Column::Id.eq(id))
-        .exec(&s.db)
-        .await?;
+        .filter(runs::Column::Id.eq(id));
+    if let Some((node, boot)) = previous {
+        update = update
+            .filter(runs::Column::State.eq("running"))
+            .filter(runs::Column::Node.eq(node))
+            .filter(runs::Column::NodeBoot.eq(boot));
+    }
+    s.require_live_cluster()?;
+    update.exec(&s.db).await?;
     Ok(())
 }
 
@@ -1244,8 +1266,8 @@ async fn recover_run(s: &AppState, row: runs::Model) -> Result<()> {
         Some("succeeded") => "succeeded",
         _ => "needs-review",
     };
-    finish(
-        &s,
+    finish_owned(
+        s,
         row.id,
         state,
         &StoredText::from_message(Message::new(if state == "needs-review" {
@@ -1253,6 +1275,10 @@ async fn recover_run(s: &AppState, row: runs::Model) -> Result<()> {
         } else {
             "cron.recoveryTracking"
         })),
+        s.cluster
+            .as_ref()
+            .filter(|c| c.transport_name() == "direct")
+            .map(|_| (row.node, row.node_boot.as_str())),
     )
     .await?;
     Ok(())
@@ -1270,7 +1296,13 @@ pub(crate) async fn recover_orphans(
         .await?
     {
         if crate::scheduler::nodes::owned_by(only, row.node, &row.node_boot)
-            && !crate::scheduler::nodes::is_live(live, row.node, &row.node_boot)
+            && !crate::scheduler::nodes::owner_alive(
+                s.cluster.as_deref(),
+                live,
+                row.node,
+                &row.node_boot,
+            )
+            .await?
         {
             recover_run(s, row).await?;
         }
@@ -1318,7 +1350,7 @@ pub async fn scheduler(
                 tracing::error!(%error,"定时任务执行器异常");
             }
         }
-        if !s.scheduler.claiming() {
+        if !s.scheduler.claiming() || s.require_live_cluster().is_err() {
             tokio::select! {_=stop.changed()=>{},_=drain.changed()=>{},_=tokio::time::sleep(Duration::from_millis(200))=>{}}
             continue;
         }
@@ -1354,6 +1386,9 @@ pub async fn scheduler(
             match queued.all(&s.db).await {
                 Ok(rows) => {
                     for row in rows {
+                        if s.require_live_cluster().is_err() {
+                            break;
+                        }
                         let claimed = runs::Entity::update_many()
                             .col_expr(runs::Column::State, Expr::value("running"))
                             .col_expr(runs::Column::StartedAt, Expr::value(db::now()))

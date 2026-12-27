@@ -55,7 +55,7 @@ mod workflows;
 
 use axum::{
     Router,
-    extract::{DefaultBodyLimit, Request},
+    extract::{DefaultBodyLimit, Request, State},
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -348,8 +348,12 @@ async fn main() -> anyhow::Result<()> {
         geoip: Default::default(),
         scheduler: scheduler::Handle::for_worker(
             worker.id(),
-            worker.boot().into(),
+            cluster
+                .as_ref()
+                .filter(|cluster| cluster.transport_name() == "direct")
+                .map_or_else(|| worker.boot().to_owned(), |cluster| cluster.node.clone()),
             worker.generator.clone(),
+            cluster.as_ref(),
         ),
         cluster,
         db,
@@ -689,6 +693,12 @@ async fn main() -> anyhow::Result<()> {
             }
         }))
         // Inside the layers that read no database for these two paths.
+        .layer(middleware::from_fn_with_state(s.clone(), |State(s): State<state::AppState>, req: Request, next: Next| async move {
+            if s.cluster.as_ref().is_some_and(|cluster| cluster.direct_lost()) {
+                return cluster::unavailable().into_response();
+            }
+            next.run(req).await
+        }))
         .layer(middleware::from_fn_with_state(s.clone(), lifecycle::probes))
         .layer(middleware::from_fn(i18n::middleware))
         .layer(middleware::from_fn_with_state(s.clone(),platform_monitor::middleware))
@@ -948,6 +958,7 @@ async fn admin(cfg: &Config, command: AdminCommand) -> anyhow::Result<()> {
             worker.id(),
             worker.boot().into(),
             worker.generator.clone(),
+            None,
         ),
         cluster: None,
         db: db.clone(),

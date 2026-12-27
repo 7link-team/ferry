@@ -129,7 +129,7 @@ impl Spec<'_> {
         if let Some(directory) = &role.database_socket {
             let mut text = OsString::from("type=bind,src=");
             text.push(sockets);
-            text.push(format!(",dst={directory}"));
+            text.push(format!(",dst={directory},readonly"));
             option("--mount", text);
         }
         // The plan says how readiness is judged, not the image.
@@ -166,7 +166,10 @@ mod tests {
         has("--stop-timeout", "30");
         has("--restart", "unless-stopped");
         has("--network", NETWORK);
-        has("--mount", "type=bind,src=sockets,dst=/run/ferry-database");
+        has(
+            "--mount",
+            "type=bind,src=sockets,dst=/run/ferry-database,readonly",
+        );
         has("--publish", "10.0.0.1:4290:4290/tcp");
         has("--publish", "[fd00::1]:4290:4290/tcp");
         has("--mount", "type=volume,src=data-1,dst=/data");

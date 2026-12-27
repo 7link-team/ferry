@@ -531,7 +531,7 @@ impl Cluster {
     pub(crate) async fn transport_overview(&self, instance_id: &str) -> Value {
         match &self.transport {
             Transport::Nats(broker) => broker.overview(instance_id).await,
-            Transport::Direct(direct) => direct.overview(instance_id),
+            Transport::Direct(direct) => direct.overview(&self.db, instance_id).await,
         }
     }
 
@@ -670,6 +670,7 @@ impl Cluster {
         request: Request,
         transport: &'static str,
     ) -> Result<Value> {
+        s.require_live_cluster()?;
         match request {
             Request::Open {
                 host,

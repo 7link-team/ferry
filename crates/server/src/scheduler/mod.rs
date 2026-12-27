@@ -87,7 +87,8 @@ pub async fn run(s: AppState, mut drain: watch::Receiver<bool>) {
                 }
             },
             _ = refresh.tick() => {
-                let read = nodes::live(&s.db, crate::db::now()).await;
+                if s.require_live_cluster().is_err() { break; }
+                let read = nodes::live_for(&s, crate::db::now()).await;
                 // A failed read keeps the previous state and decides nothing.
                 let Some(on) = gate_on(&read, handle.worker_id()) else {
                     tracing::warn!("scheduler could not read live nodes");
@@ -136,17 +137,33 @@ pub async fn run(s: AppState, mut drain: watch::Receiver<bool>) {
                     .await
                 {
                     for run in queued {
+                        let params = match run.sealed_params {
+                            None => serde_json::json!({}),
+                            Some(sealed) => match s.vault.open_secret(&sealed, &format!("scheduler-run:{}", run.id)) {
+                                Ok(value) => match serde_json::from_str(&value) {
+                                    Ok(params) => params,
+                                    Err(_) => {
+                                        tracing::warn!(run = run.id, "invalid stored scheduler run parameters");
+                                        continue;
+                                    }
+                                },
+                                Err(_) => {
+                                    tracing::warn!(run = run.id, "scheduler run parameters could not be opened");
+                                    continue;
+                                }
+                            }
+                        };
                         let _ = handle.sender().send(Dispatch {
                             key: run.task_key,
                             run_id: run.id,
                             shard: (run.shard_total > 0).then_some((run.shard_index as u32, run.shard_total as u32)),
-                            params: serde_json::json!({}),
+                            params,
                         });
                     }
                 }
             },
             Some(dispatch) = receiver.recv() => {
-                if handle.active() {
+                if handle.active() && !s.cluster.as_ref().is_some_and(|c| c.direct_lost()) {
                     let (s, handle) = (s.clone(), handle.clone());
                     let key = dispatch.key.clone();
                     let task = work.spawn(async move { executor::execute(&s, &handle, dispatch).await });
@@ -164,7 +181,7 @@ pub async fn run(s: AppState, mut drain: watch::Receiver<bool>) {
     if let Some(forward) = forward {
         forward.abort();
     }
-    if lease.is_some() {
+    if lease.is_some() && s.require_live_cluster().is_ok() {
         leader::release(&s.db, &handle).await;
     }
     if !running.is_empty() {
@@ -179,6 +196,9 @@ pub async fn run(s: AppState, mut drain: watch::Receiver<bool>) {
     work.shutdown().await;
     // Whatever is still running here will not finish: let another node know.
     // Runs not yet taken stay queued for the next node that can take them.
+    if s.require_live_cluster().is_err() {
+        return;
+    }
     let _ = runs::Entity::update_many()
         .col_expr(runs::Column::State, Expr::value("lost"))
         .col_expr(runs::Column::FinishedAt, Expr::value(crate::db::now()))

@@ -228,6 +228,7 @@ pub(super) struct Store {
     node: Mutex<Node>,
     tls: watch::Sender<Arc<Tls>>,
     members: watch::Sender<Arc<Members>>,
+    member_id: watch::Sender<String>,
 }
 
 impl Store {
@@ -252,6 +253,7 @@ impl Store {
             dir: dir.to_owned(),
             tls: watch::Sender::new(Arc::new(node.certificates.tls()?)),
             members: watch::Sender::new(Arc::new(node.members.clone())),
+            member_id: watch::Sender::new(node.id.clone()),
             node: Mutex::new(node),
         })
     }
@@ -297,6 +299,9 @@ impl Store {
         }
         if next.members != node.members {
             self.members.send_replace(Arc::new(next.members.clone()));
+        }
+        if next.id != node.id {
+            self.member_id.send_replace(next.id.clone());
         }
         *node = next;
         Ok(())
@@ -471,11 +476,17 @@ impl Node {
                 format!("{gateway}/{}", prefix(gateway)),
             ),
         ];
-        // Two servers at work have to talk to each other, which they cannot
-        // yet. Until then the one beside the database works and the others
-        // keep a place: they take no work and answer no page.
+        // Until file storage spans members, the server beside the database
+        // works and the others keep their place as standby servers.
         let works = self.role == MemberRole::Database;
         let (files, probe, expected) = if works {
+            // The initial server must serve /register before this node has an ID.
+            if !self.id.is_empty() {
+                env.extend([
+                    ("FERRY_CLUSTER_LINK", SOCKETS.into()),
+                    ("FERRY_CLUSTER_MEMBER", self.id.clone()),
+                ]);
+            }
             env.extend([
                 ("FERRY_SETUP_TOKEN_FILE", "/etc/ferry/setup-token".into()),
                 ("FERRY_HOST_TOKEN_FILE", "/etc/ferry/host-token".into()),
@@ -807,6 +818,7 @@ async fn deploy(
         return;
     }
     let mut retried = false;
+    let mut member_id = store.member_id.subscribe();
     loop {
         cluster.settled().await;
         let (status, _) = cluster.status().await;
@@ -846,7 +858,10 @@ async fn deploy(
             health.send_replace(Health::Ready);
         }
         retried = true;
-        redeploy.notified().await;
+        tokio::select! {
+            _ = redeploy.notified() => {}
+            result = member_id.changed() => if result.is_err() { return; },
+        }
     }
 }
 

@@ -92,8 +92,10 @@ async fn summary(db: &impl ConnectionTrait, workspace: Id, id: Id) -> Result<Sum
 /// Serialize scope mutations using the stable workspace row. Inserting a
 /// temporary lock into an empty index can deadlock concurrent MySQL requests.
 pub async fn transaction(s: &AppState, workspace: Id) -> Result<DatabaseTransaction> {
+    s.require_live_cluster()?;
     let tx = s.db.begin().await?;
     crate::accounts::workspace_admin::lock_workspace(&tx, workspace).await?;
+    s.require_live_cluster()?;
     Ok(tx)
 }
 

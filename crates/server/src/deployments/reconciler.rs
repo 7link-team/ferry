@@ -522,7 +522,7 @@ pub async fn run(s: AppState, mut drain: tokio::sync::watch::Receiver<bool>) {
             _ = timer.tick() => {
                 if *drain.borrow() { break; }
                 // Once the scheduler is active, `deployments.reconcile` runs this.
-                if s.scheduler.active() || !s.scheduler.claiming() { continue; }
+                if s.scheduler.active() || !s.scheduler.claiming() || s.require_live_cluster().is_err() { continue; }
                 match crate::lock::acquire(&s.db, LEASE_NAME, &s.instance_id, db::now(), LEASE_MS).await {
                     Ok(true) => {}, Ok(false) => continue,
                     Err(error) => { tracing::warn!(%error, "failover lease acquisition failed"); continue; }
@@ -542,6 +542,7 @@ pub async fn run(s: AppState, mut drain: tokio::sync::watch::Receiver<bool>) {
                     tokio::select! { biased;
                         _ = drain.changed() => { break; }
                         _ = renewal.tick() => {
+                            if s.require_live_cluster().is_err() { break; }
                             match renew(&s.db, &s.instance_id, db::now()).await {
                                 Ok(true) => {}, _ => { tracing::warn!("failover lease lost"); break; }
                             }
@@ -558,6 +559,7 @@ pub async fn run(s: AppState, mut drain: tokio::sync::watch::Receiver<bool>) {
 }
 
 pub(super) async fn dispatch(s: &AppState, job: sequence::Job) -> Result<()> {
+    s.require_live_cluster()?;
     // Probing a whole fleet can take time. A saved intention cannot override a
     // subsequent heartbeat, placement, revision owner or failover-mode change.
     let app = apps::Entity::find_by_id(i64::from(job.deployment))

@@ -3068,6 +3068,7 @@ pub mod scheduler_runs {
         pub message: String,
         pub ref_id: i64,
         pub triggered_by: i64,
+        pub sealed_params: Option<String>,
     }
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}

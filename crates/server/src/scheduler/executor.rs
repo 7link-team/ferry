@@ -14,6 +14,9 @@ use std::time::Duration;
 
 /// Run one dispatch with the task's registered handler.
 pub async fn execute(s: &AppState, handle: &Handle, dispatch: Dispatch) {
+    if s.require_live_cluster().is_err() {
+        return;
+    }
     let Some(handler) = registry::find(&dispatch.key).and_then(|def| def.handler) else {
         return no_handler(s, handle, &dispatch).await;
     };
@@ -57,13 +60,22 @@ fn error_text(error: &crate::error::ApiError) -> String {
 }
 
 async fn finish(s: &AppState, id: i64, state: &str, message: &str) -> crate::error::Result<()> {
-    runs::Entity::update_many()
+    s.require_live_cluster()?;
+    let mut update = runs::Entity::update_many()
         .col_expr(runs::Column::State, Expr::value(state))
         .col_expr(runs::Column::FinishedAt, Expr::value(crate::db::now()))
         .col_expr(runs::Column::Message, Expr::value(message))
-        .filter(runs::Column::Id.eq(id))
-        .exec(&s.db)
-        .await?;
+        .filter(runs::Column::Id.eq(id));
+    if s.cluster
+        .as_ref()
+        .is_some_and(|c| c.transport_name() == "direct")
+    {
+        update = update
+            .filter(runs::Column::Node.eq(s.scheduler.worker_id()))
+            .filter(runs::Column::NodeBoot.eq(s.scheduler.boot()))
+            .filter(runs::Column::State.is_in(["queued", "running"]));
+    }
+    update.exec(&s.db).await?;
     Ok(())
 }
 
@@ -90,6 +102,9 @@ pub async fn execute_with(s: &AppState, handle: &Handle, dispatch: Dispatch, han
         .as_ref()
         .map(|row| row.log_success != 0)
         .unwrap_or(false);
+    if s.require_live_cluster().is_err() {
+        return;
+    }
     if dispatch.run_id > 0 {
         // Only the node the run was given to takes it, and only once.
         let claimed = runs::Entity::update_many()
@@ -110,6 +125,9 @@ pub async fn execute_with(s: &AppState, handle: &Handle, dispatch: Dispatch, han
         // The previous unrecorded trigger is still running here.
         return;
     }
+    if s.require_live_cluster().is_err() {
+        return;
+    }
     let (_cancel, cancel) = tokio::sync::watch::channel(false);
     let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms as u64);
     let ctx = Ctx {
@@ -121,6 +139,9 @@ pub async fn execute_with(s: &AppState, handle: &Handle, dispatch: Dispatch, han
     };
     let started = std::time::Instant::now();
     let result = tokio::time::timeout_at(deadline, handler(s.clone(), ctx)).await;
+    if s.require_live_cluster().is_err() {
+        return;
+    }
     let elapsed = started.elapsed().as_millis() as i64;
     if dispatch.run_id == 0 {
         handle.end(def.key);

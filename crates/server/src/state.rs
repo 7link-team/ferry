@@ -56,6 +56,17 @@ pub struct State {
 pub type AppState = Arc<State>;
 
 impl State {
+    pub(crate) fn require_live_cluster(&self) -> crate::error::Result<()> {
+        if self
+            .cluster
+            .as_ref()
+            .is_some_and(|cluster| cluster.direct_lost())
+        {
+            return Err(crate::cluster::unavailable());
+        }
+        Ok(())
+    }
+
     /// Subscribe before the initial database read.
     pub fn subscribe_conversation(&self, id: i64) -> ConversationSubscription {
         ConversationSubscription {
@@ -83,6 +94,7 @@ impl State {
     }
 
     pub fn next_id(&self) -> crate::error::Result<crate::snowflake::Id> {
+        self.require_live_cluster()?;
         self.ids.next_id().map_err(|error| {
             tracing::error!(%error, "ID generation failed");
             crate::error::ApiError::localized(

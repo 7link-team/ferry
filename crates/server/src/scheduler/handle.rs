@@ -2,7 +2,7 @@
 use std::{
     collections::HashMap,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -40,6 +40,7 @@ struct Inner {
     handover: Mutex<Option<i64>>,
     busy: Mutex<std::collections::HashSet<&'static str>>,
     ids: Arc<crate::snowflake::Generator>,
+    cluster: Option<Weak<crate::cluster::Cluster>>,
     /// False once this server is stopping: it finishes what it has.
     claiming: tokio::sync::watch::Sender<bool>,
 }
@@ -64,10 +65,15 @@ impl Handle {
         let ids =
             crate::snowflake::Generator::new((worker_id & 1023) as u16, std::time::Instant::now())
                 .expect("worker id within range");
-        Self::for_worker(worker_id, boot, Arc::new(ids))
+        Self::for_worker(worker_id, boot, Arc::new(ids), None)
     }
     /// The process's handle: run records use the worker's own ID lease.
-    pub fn for_worker(worker_id: i64, boot: String, ids: Arc<crate::snowflake::Generator>) -> Self {
+    pub fn for_worker(
+        worker_id: i64,
+        boot: String,
+        ids: Arc<crate::snowflake::Generator>,
+        cluster: Option<&Arc<crate::cluster::Cluster>>,
+    ) -> Self {
         let (sender, receiver) = mpsc::unbounded_channel();
         Self(Arc::new(Inner {
             worker_id,
@@ -81,10 +87,22 @@ impl Handle {
             handover: Mutex::default(),
             busy: Mutex::default(),
             ids,
+            cluster: cluster
+                .filter(|c| c.transport_name() == "direct")
+                .map(Arc::downgrade),
             claiming: tokio::sync::watch::Sender::new(true),
         }))
     }
+    fn cluster_alive(&self) -> bool {
+        self.0
+            .cluster
+            .as_ref()
+            .is_none_or(|cluster| cluster.upgrade().is_some_and(|c| !c.direct_lost()))
+    }
     pub fn next_id(&self) -> crate::error::Result<i64> {
+        if !self.cluster_alive() {
+            return Err(crate::cluster::unavailable());
+        }
         self.0.ids.next_id().map(i64::from).map_err(|error| {
             tracing::error!(%error, "scheduler ID generation failed");
             crate::error::ApiError::localized(
@@ -100,7 +118,7 @@ impl Handle {
     }
     /// Whether this server may take new work; asked only where work is taken.
     pub fn claiming(&self) -> bool {
-        *self.0.claiming.borrow()
+        *self.0.claiming.borrow() && self.cluster_alive()
     }
     pub fn claiming_changes(&self) -> tokio::sync::watch::Receiver<bool> {
         self.0.claiming.subscribe()
@@ -149,6 +167,9 @@ impl Handle {
     /// Whether this node handles item `id` of resident task `key`. While the
     /// scheduler is off every node handles everything, as before.
     pub fn owns(&self, key: &str, id: i64) -> bool {
+        if !self.cluster_alive() {
+            return false;
+        }
         if !self.active() {
             return true;
         }
@@ -157,7 +178,7 @@ impl Handle {
     }
     /// Keeps the items of resident task `key` that belong to this node.
     pub fn retain_owned<T>(&self, key: &str, mut items: Vec<T>, id: impl Fn(&T) -> i64) -> Vec<T> {
-        if self.active() {
+        if self.active() || !self.cluster_alive() {
             items.retain(|item| self.owns(key, id(item)));
         }
         items

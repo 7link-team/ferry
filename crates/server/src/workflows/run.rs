@@ -1814,7 +1814,14 @@ pub(crate) async fn scheduler(
     mut stop: tokio::sync::watch::Receiver<bool>,
     mut drain: tokio::sync::watch::Receiver<bool>,
 ) {
-    let boot = format!("{}:{}", s.instance_id, uuid::Uuid::new_v4());
+    let boot = s
+        .cluster
+        .as_ref()
+        .filter(|c| c.transport_name() == "direct")
+        .map_or_else(
+            || format!("{}:{}", s.instance_id, uuid::Uuid::new_v4()),
+            |c| c.node.clone(),
+        );
     let mut tasks = tokio::task::JoinSet::new();
     loop {
         while tasks.try_join_next().is_some() {}
@@ -1883,6 +1890,16 @@ async fn claim(s: &AppState, boot: &str) -> Result<Option<Lease>> {
     // executions behind it. Lease::claim_in remains the authoritative CAS.
     while let Some(page) = candidates.fetch_and_next().await? {
         for candidate in page {
+            if matches!(candidate.state.as_str(), "running" | "cancelling")
+                && crate::scheduler::nodes::direct_owner_alive(
+                    s.cluster.as_deref(),
+                    &candidate.lease_owner,
+                )
+                .await?
+                    == Some(true)
+            {
+                continue;
+            }
             let tx = crate::variables::transaction(s, candidate.workspace_id.into()).await?;
             if let Some(lease) = Lease::claim_in(
                 &tx,

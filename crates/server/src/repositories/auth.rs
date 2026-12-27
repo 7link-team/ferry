@@ -49,6 +49,7 @@ pub use connection::{
     resolve_saved_connection, update_connection, validate_target,
 };
 use connection::{save_connection, validate_connection_name};
+pub(crate) use oauth::recover_refreshes;
 #[allow(unused_imports)]
 pub use oauth::{Callback, StartOptions};
 pub use oauth::{complete, connect_token, list, recover, start};

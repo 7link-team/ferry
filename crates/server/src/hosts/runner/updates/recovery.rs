@@ -40,6 +40,7 @@ pub(crate) async fn recover_updates(s: &AppState) -> Result<()> {
                     crate::i18n::Message::new("runner.invalidState"),
                 )
             })?;
+            s.require_live_cluster()?;
             if hosts::Entity::update_many()
                 .col_expr(hosts::Column::AgentUpdate, Expr::value(value))
                 .filter(hosts::Column::Id.eq(id))

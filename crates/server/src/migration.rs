@@ -65,6 +65,7 @@ pub(crate) mod room_agent_sponsors;
 pub(crate) mod room_threads;
 mod runner_timezones;
 mod scheduler;
+mod scheduler_run_parameters;
 mod session_policy;
 mod shared_channels;
 mod test_management;
@@ -312,6 +313,7 @@ impl MigratorTrait for Migrator {
             Box::new(ai_chat_queue::Migration),
             Box::new(cluster_members::Migration),
             Box::new(cluster_leases::Migration),
+            Box::new(scheduler_run_parameters::Migration),
         ]
     }
 }

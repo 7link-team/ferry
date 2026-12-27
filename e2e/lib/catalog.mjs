@@ -100,7 +100,8 @@ export function scripts() {
       path,
       category: path.split('/')[0],
       name: basename(path).replace(RUNNABLE, '').replace(/^(test|probe)-/, ''),
-      systems: SYSTEMS[path] ?? ['darwin', 'linux', 'win32'],
+      systems: path === 'cluster/test-cluster.mjs' && process.env.FERRY_TEST_CLUSTER_TRANSPORT === 'direct'
+        ? ['linux'] : SYSTEMS[path] ?? ['darwin', 'linux', 'win32'],
       byName: BY_NAME[path],
       needs: Object.keys(NEEDS).filter(tool => NEEDS[tool].includes(path)),
     }));

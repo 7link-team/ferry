@@ -855,6 +855,7 @@ async fn deliver(
         fields,
         generic,
     };
+    s.require_live_cluster()?;
     let result = if r.notification_channel_id != 0 {
         match crate::notifications::center::send_system_notice(
             s,
@@ -884,19 +885,30 @@ async fn deliver(
                     .redirect(reqwest::redirect::Policy::none())
                     .build()
                     .map_err(crate::error::internal_fault)?;
+                s.require_live_cluster()?;
                 crate::notifications::webhook::deliver(&client, &url, &notice).await
             }
             Err(_) => i18n::store_message(&Message::new("alerts.webhookDecryptFailed")),
         }
     };
-    events::Entity::update_many()
+    s.require_live_cluster()?;
+    let mut update = events::Entity::update_many()
         .col_expr(column, Expr::value(result))
-        .filter(events::Column::Id.eq(id))
-        .exec(&s.db)
-        .await?;
+        .filter(events::Column::Id.eq(id));
+    if s.cluster
+        .as_ref()
+        .is_some_and(|c| c.transport_name() == "direct")
+    {
+        update = update
+            .filter(events::Column::DeliveryNode.eq(s.scheduler.worker_id()))
+            .filter(events::Column::DeliveryBoot.eq(s.scheduler.boot()))
+            .filter(column.eq(i18n::store_message(&Message::new("alerts.delivering"))));
+    }
+    update.exec(&s.db).await?;
     Ok(())
 }
 async fn evaluate(s: &AppState, r: rules::Model) -> Result<()> {
+    s.require_live_cluster()?;
     let mut app_health = None;
     let observed = abnormal(s, &r, &mut app_health).await;
     let error = if observed.is_err() {
@@ -930,6 +942,18 @@ async fn evaluate(s: &AppState, r: rules::Model) -> Result<()> {
         .filter(events::Column::State.eq("firing"))
         .one(&tx)
         .await?;
+    if !firing
+        && s.cluster
+            .as_ref()
+            .is_some_and(|c| c.transport_name() == "direct")
+        && active.as_ref().is_some_and(|row| {
+            row.trigger_delivery == i18n::store_message(&Message::new("alerts.delivering"))
+        })
+    {
+        // Both deliveries share the owner fields. Let the trigger settle before
+        // assigning those fields to the recovery delivery.
+        return Ok(());
+    }
     let now = db::now();
     let delivery = if current.webhook.is_empty() && current.notification_channel_id == 0 {
         i18n::store_message(&Message::new("alerts.webhookMissing"))
@@ -1106,7 +1130,13 @@ pub(crate) async fn recover_orphans(
         .await?
     {
         if !crate::scheduler::nodes::owned_by(only, row.delivery_node, &row.delivery_boot)
-            || crate::scheduler::nodes::is_live(live, row.delivery_node, &row.delivery_boot)
+            || crate::scheduler::nodes::owner_alive(
+                s.cluster.as_deref(),
+                live,
+                row.delivery_node,
+                &row.delivery_boot,
+            )
+            .await?
         {
             continue;
         }
@@ -1115,12 +1145,19 @@ pub(crate) async fn recover_orphans(
             (events::Column::RecoveryDelivery, &row.recovery_delivery),
         ] {
             if delivering.contains(value) {
-                events::Entity::update_many()
+                let mut update = events::Entity::update_many()
                     .col_expr(column, Expr::value(interrupted.clone()))
                     .filter(events::Column::Id.eq(row.id))
-                    .filter(column.eq(value.clone()))
-                    .exec(&s.db)
-                    .await?;
+                    .filter(column.eq(value.clone()));
+                if s.cluster
+                    .as_ref()
+                    .is_some_and(|c| c.transport_name() == "direct")
+                {
+                    update = update
+                        .filter(events::Column::DeliveryNode.eq(row.delivery_node))
+                        .filter(events::Column::DeliveryBoot.eq(&row.delivery_boot));
+                }
+                update.exec(&s.db).await?;
             }
         }
     }

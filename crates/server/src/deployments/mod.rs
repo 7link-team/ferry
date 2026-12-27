@@ -1757,15 +1757,32 @@ pub async fn acknowledge(
 async fn finish(s: &AppState, rev: &revisions::Model, state: &str, output: &str) -> Result<()> {
     let now = db::now();
     let tx = s.db.begin().await?;
-    groups::settle(&tx, rev.id).await?;
-    revisions::Entity::update_many()
+    let direct = s
+        .cluster
+        .as_ref()
+        .filter(|c| c.transport_name() == "direct");
+    if direct.is_none() {
+        groups::settle(&tx, rev.id).await?;
+    }
+    let mut revision = revisions::Entity::update_many()
         .col_expr(revisions::Column::State, Expr::value(state))
         .col_expr(revisions::Column::Output, Expr::value(output))
         .col_expr(revisions::Column::FinishedAt, Expr::value(now))
         .col_expr(revisions::Column::UpdatedAt, Expr::value(now))
-        .filter(revisions::Column::Id.eq(rev.id))
-        .exec(&tx)
-        .await?;
+        .filter(revisions::Column::Id.eq(rev.id));
+    s.require_live_cluster()?;
+    if direct.is_some() {
+        revision = revision
+            .filter(revisions::Column::State.eq("running"))
+            .filter(revisions::Column::Node.eq(rev.node))
+            .filter(revisions::Column::NodeBoot.eq(&rev.node_boot));
+    }
+    if revision.exec(&tx).await?.rows_affected == 0 && direct.is_some() {
+        return Ok(());
+    }
+    if direct.is_some() {
+        groups::settle(&tx, rev.id).await?;
+    }
     let mut update = apps::Entity::update_many()
         .col_expr(apps::Column::State, Expr::value(state))
         .col_expr(
@@ -1797,7 +1814,13 @@ pub(crate) async fn recover_orphans(
         .await?
     {
         if crate::scheduler::nodes::owned_by(only, row.node, &row.node_boot)
-            && !crate::scheduler::nodes::is_live(live, row.node, &row.node_boot)
+            && !crate::scheduler::nodes::owner_alive(
+                s.cluster.as_deref(),
+                live,
+                row.node,
+                &row.node_boot,
+            )
+            .await?
         {
             finish(
                 s,
@@ -1866,7 +1889,8 @@ pub async fn scheduler(
     }
 }
 async fn dispatch(s: &AppState, stop: &mut tokio::sync::watch::Receiver<bool>) -> Result<()> {
-    let Some(rev) = revisions::Entity::find()
+    s.require_live_cluster()?;
+    let Some(mut rev) = revisions::Entity::find()
         .filter(revisions::Column::State.eq("queued"))
         .order_by_asc(revisions::Column::CreatedAt)
         .one(&s.db)
@@ -1890,6 +1914,9 @@ async fn dispatch(s: &AppState, stop: &mut tokio::sync::watch::Receiver<bool>) -
     if n == 0 {
         return Ok(());
     }
+    rev.node = s.scheduler.worker_id();
+    rev.node_boot = s.scheduler.boot().into();
+    s.require_live_cluster()?;
     apps::Entity::update_many()
         .col_expr(apps::Column::State, Expr::value("running"))
         .filter(apps::Column::Id.eq(rev.deployment_id))

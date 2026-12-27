@@ -371,6 +371,7 @@ use sea_orm::{
 use std::time::{Duration, Instant};
 
 async fn begin(s: &AppState) -> Result<DatabaseTransaction> {
+    s.require_live_cluster()?;
     use sea_orm::{DbBackend, IsolationLevel, SqliteTransactionMode, TransactionOptions};
     let mut options = TransactionOptions::default();
     match s.db.get_database_backend() {
@@ -594,6 +595,16 @@ async fn transition(
 }
 
 async fn claim(s: &AppState, t: &jobs::Model) -> Result<Option<jobs::Model>> {
+    if t.state == "leased"
+        && crate::scheduler::nodes::direct_owner_alive(
+            s.cluster.as_deref(),
+            t.lease_owner.as_deref().unwrap_or_default(),
+        )
+        .await?
+            == Some(true)
+    {
+        return Ok(None);
+    }
     let tx = begin(s).await?;
     let (cfg, _) = platform(&tx, s).await?;
     let clock = db::now_expr(tx.get_database_backend());
@@ -637,7 +648,11 @@ async fn claim(s: &AppState, t: &jobs::Model) -> Result<Option<jobs::Model>> {
         tx.rollback().await.map_err(database)?;
         return Ok(None);
     }
-    let owner = uuid::Uuid::new_v4().to_string();
+    let owner = s
+        .cluster
+        .as_ref()
+        .filter(|c| c.transport_name() == "direct")
+        .map_or_else(|| uuid::Uuid::new_v4().to_string(), |c| c.node.clone());
     let changed = jobs::Entity::update_many()
         .col_expr(jobs::Column::State, Expr::value("leased"))
         .col_expr(jobs::Column::LeaseOwner, Expr::value(owner))
