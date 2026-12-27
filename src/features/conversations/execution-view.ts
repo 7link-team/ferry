@@ -3,7 +3,7 @@ import kinds from "./fixtures/execution-view/kinds.json";
 type CountKind = "command" | "edit" | "read" | "search" | "web" | "mcp" | "platform" | "platform_request"
   | "agent_control" | "other" | "thinking" | "subagent" | "background_command";
 type Kind = Exclude<CountKind, "platform_request"> | "approval" | "question";
-type State = "waiting" | "running" | "failed" | "unknown" | "not_reported" | "loading" | "finished" | "undecided";
+type State = "waiting" | "running" | "failed" | "unknown" | "not_reported" | "loading" | "finished" | "stopped" | "undecided";
 type Group = "background" | "subagents" | "activity";
 type Counts = ReadonlyMap<CountKind, number>;
 
@@ -39,6 +39,8 @@ export interface ExecutionEvent {
     tool_kind?: string | null;
     workdir?: string | null;
     background?: { state?: string | null } | boolean | null;
+    waiting?: boolean;
+    count?: number;
     arguments?: unknown;
   };
 }
@@ -140,6 +142,7 @@ type RawRequest = {
 type Log = {
   first: Stamp | null;
   finished: Stamp | null;
+    waitingBackgroundCount: number;
   tools: Map<string, RawTool>;
   requests: Map<string, RawRequest>;
   texts: Map<string | null, Map<string, Transcript>>;
@@ -169,6 +172,8 @@ export interface ExecutionIndex {
   readonly subagents: readonly Subagent[];
   readonly elapsed: number | null;
   readonly running: boolean;
+  readonly backgroundWaiting: boolean;
+  readonly runningBackground: number;
 }
 
 const activeStates = new Set(["queued", "running", "stopping", "held", "waiting"]);
@@ -215,7 +220,7 @@ function stateOf(value: string | null): State {
 }
 
 function newLog(): Log {
-  return { first: null, finished: null, tools: new Map(), requests: new Map(), texts: new Map(), steers: new Map() };
+  return { first: null, finished: null, waitingBackgroundCount: 0, tools: new Map(), requests: new Map(), texts: new Map(), steers: new Map() };
 }
 
 function addTool(log: Log, item: ExecutionEvent, id: string) {
@@ -314,6 +319,9 @@ function addEvents(log: Log, items: readonly ExecutionEvent[]) {
       case "finished":
         log.finished ??= stamp(item);
         break;
+      case "background_waiting":
+        log.waitingBackgroundCount = event.waiting === true ? event.count ?? 0 : 0;
+        break;
     }
   }
 }
@@ -399,11 +407,11 @@ function projectTool(raw: RawTool): IndexedStep {
   step.workdir = raw.workdir;
   if (raw.backgroundStatus) {
     switch (raw.backgroundStatus.state) {
-      case "running": case "finished": case "failed": state = raw.backgroundStatus.state; break;
+      case "running": case "finished": case "failed": case "stopped": state = raw.backgroundStatus.state; break;
       default: state = "unknown";
     }
     step.raw_state = state === "unknown" ? raw.backgroundStatus.state : null;
-    end = state === "finished" || state === "failed" ? raw.backgroundStatus.stamp : null;
+    end = state === "finished" || state === "failed" || state === "stopped" ? raw.backgroundStatus.stamp : null;
   }
   step.state = state;
   step.finished_at = end?.at ?? null;
@@ -667,7 +675,9 @@ function project(input: ExecutionInput, log: Log, decisions: ReadonlyMap<string,
   const start = log.first?.at;
   const finished = log.finished?.at;
   const elapsed = partial || start == null || finished == null ? null : finished - start;
-  return { root, partial, nodes, names, active, subagents, elapsed, running };
+  const runningBackground = running ? log.waitingBackgroundCount : 0;
+  return { root, partial, nodes, names, active, subagents, elapsed, running,
+    runningBackground, backgroundWaiting: runningBackground > 0 };
 }
 
 function selectedEvents(input: ExecutionInput) {

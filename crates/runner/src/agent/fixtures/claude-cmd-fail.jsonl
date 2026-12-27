@@ -1,0 +1,13 @@
+{"t":841,"v":{"type":"system","subtype":"init","session_id":"fixture"}}
+{"t":19821,"v":{"type":"assistant","session_id":"fixture","message":{"id":"id-2","content":[{"type":"tool_use","id":"id-1","name":"Bash","input":{"run_in_background":true}}]}}}
+{"t":21020,"v":{"type":"system","subtype":"background_tasks_changed","session_id":"fixture","tasks":[{"task_type":"local_bash","task_id":"id-3","run_id":"id-4"}]}}
+{"t":21020,"v":{"type":"system","subtype":"task_started","session_id":"fixture","task_type":"local_bash","is_backgrounded":true,"task_id":"id-3","tool_use_id":"id-1","run_id":"id-4"}}
+{"t":21061,"v":{"type":"user","session_id":"fixture","message":{"content":[{"type":"tool_result","tool_use_id":"id-1","is_error":false,"content":"Tool response"}]}}}
+{"t":22114,"v":{"type":"assistant","session_id":"fixture","message":{"id":"id-5","content":[{"type":"text","text":"Answer 1"}]}}}
+{"t":22150,"v":{"type":"result","subtype":"success","session_id":"fixture","is_error":false,"result_index":0,"total_cost_usd":0.00139671,"num_turns":2,"usage":{"input_tokens":4,"output_tokens":282,"cache_read_input_tokens":7386,"cache_creation_input_tokens":7794},"model_usage_since_last_result":{"model":{"costUSD":0.00139671}}}}
+{"t":26162,"v":{"type":"system","subtype":"task_updated","session_id":"fixture","task_id":"id-3","run_id":"id-4","patch":{"status":"failed"}}}
+{"t":26162,"v":{"type":"system","subtype":"task_notification","session_id":"fixture","status":"failed","task_id":"id-3","tool_use_id":"id-1","run_id":"id-4"}}
+{"t":26162,"v":{"type":"system","subtype":"background_tasks_changed","session_id":"fixture","tasks":[]}}
+{"t":26186,"v":{"type":"system","subtype":"init","session_id":"fixture"}}
+{"t":28281,"v":{"type":"assistant","session_id":"fixture","message":{"id":"id-6","content":[{"type":"text","text":"Answer 2"}]}}}
+{"t":28331,"v":{"type":"result","subtype":"success","session_id":"fixture","is_error":false,"result_index":1,"total_cost_usd":0.001617675,"num_turns":1,"usage":{"input_tokens":4,"output_tokens":189,"cache_read_input_tokens":7794,"cache_creation_input_tokens":385},"model_usage_since_last_result":{"model":{"costUSD":0.000220965}}}}

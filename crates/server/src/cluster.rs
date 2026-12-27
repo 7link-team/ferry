@@ -148,6 +148,8 @@ pub struct RunnerInfo {
     pub supports_agent_steer: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_native_questions: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_claude_background: bool,
     #[serde(default)]
     pub supports_agent_reconnect: bool,
     pub managed: bool,
@@ -1735,6 +1737,7 @@ mod tests {
             timezone: None,
             write_workdir: false,
             native_questions: false,
+            claude_background: None,
         };
         let payload=r#"{"resource_policy":POLICY,"binding":null,"runtime":"codex","cwd":"/project","prompt":"hello","model":null,"native_session_id":null,"permission":"on_request","timeout_seconds":60,"platform_tools":false}"#.replace("POLICY",policy);
         assert_eq!(

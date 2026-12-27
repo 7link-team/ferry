@@ -993,6 +993,9 @@ export function Conversation({
       setBusy(false);
     }
   }
+  function stopTurn(id: string) {
+    void act(`/turns/${id}/cancellations`);
+  }
   async function retryIntroduction(turn: Turn) {
     const key = `${id}:${turn.id}`;
     const clientId = introductionRetryClients.current.get(key) ?? randomUUID();
@@ -2167,6 +2170,18 @@ export function Conversation({
           </InlineAlert>
         )}
         <BackgroundStrip key={endpoint} items={background} onOpen={openRun}
+          answered={data.turns.flatMap(turn => {
+            const index = indexes.get(turn.id);
+            if (!index?.backgroundWaiting) return [];
+            return [{
+              id: turn.id,
+              agent: data.kind === "group" ? knownNodes.get(index.root)?.agent_name : undefined,
+              count: index.runningBackground,
+              canStop: permissions.has("conversations.run") && turn.owner_id === data.viewer_id,
+              stopping: busy || turn.state === "stopping",
+            }];
+          })}
+          onStop={stopTurn}
           queued={!!localQueue || !!queueView?.items.length} />
         {queueOwner && serverQueue.error && <InlineAlert action={
           <button type="button" className="min-h-11 underline" onClick={() => void serverQueue.read().catch(() => {})}>
@@ -2231,7 +2246,7 @@ export function Conversation({
             agents={(data.agents ?? []).filter(agent => targets.includes(agent.id) || !blockedTargets([agent.id]))}
             people={[...new Map([...data.members, ...(data.shared_members ?? [])].map(member => [member.id, member])).values()].filter(member => member.id !== data.viewer_id)}
             onStop={() => {
-              if (current) void act(`/turns/${current.id}/cancellations`);
+              if (current) stopTurn(current.id);
             }}
           />
         </>)}

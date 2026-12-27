@@ -250,6 +250,16 @@ impl RunnerChannel {
         kind: wire::SessionKind,
         installation: Option<&str>,
     ) -> Result<Socket> {
+        self.checked_session_with_background_support(kind, installation)
+            .await
+            .map(|(socket, _)| socket)
+    }
+
+    async fn checked_session_with_background_support(
+        &self,
+        kind: wire::SessionKind,
+        installation: Option<&str>,
+    ) -> Result<(Socket, bool)> {
         if !self._lease.valid() {
             crate::cluster::diagnostic("reservation", "open", "lease_invalid");
             return Err(crate::cluster::unavailable());
@@ -329,7 +339,12 @@ impl RunnerChannel {
                 }
                 self.check_owner(&current, installation).await?;
             }
-            return Ok(socket);
+            return Ok((
+                socket,
+                owner
+                    .info
+                    .is_some_and(|info| info.supports_claude_background),
+            ));
         }
         let registration = live()
             .get(&self.host_id)
@@ -395,7 +410,7 @@ impl RunnerChannel {
                 if installation.is_some() {
                     self.check_local(&registration, kind, installation).await?;
                 }
-                Ok(socket)
+                Ok((socket, registration.supports_claude_background))
             }
             Ok(Ok(Err(error))) => {
                 crate::cluster::diagnostic("websocket", "wait", "session_rejected");
@@ -442,7 +457,7 @@ impl HostChannel for RunnerChannel {
 
     async fn agent(
         &self,
-        request: wire::agent::Request,
+        mut request: wire::agent::Request,
         reconnect: bool,
         events: tokio::sync::mpsc::Sender<wire::agent::Event>,
         mut inputs: tokio::sync::mpsc::Receiver<wire::agent::Input>,
@@ -488,8 +503,8 @@ impl HostChannel for RunnerChannel {
                 .recoverable_agent(request, events, inputs, cancel)
                 .await;
         }
-        let mut socket = channel
-            .checked_session(
+        let (mut socket, supports_claude_background) = channel
+            .checked_session_with_background_support(
                 wire::SessionKind::Agent,
                 request
                     .execution
@@ -497,6 +512,9 @@ impl HostChannel for RunnerChannel {
                     .map(|e| e.installation_id.as_str()),
             )
             .await?;
+        if !supports_claude_background {
+            request.claude_background = None;
+        }
         let within = request
             .resource_policy
             .as_ref()
@@ -982,6 +1000,7 @@ mod tests {
                 update_error: Mutex::new(None),
                 supports_agent_steer: false,
                 supports_native_questions: false,
+                supports_claude_background: false,
                 supports_agent_worktree: false,
                 supports_agent_worktree_recycle: false,
                 supports_agent_worktree_evidence: false,
@@ -1103,6 +1122,7 @@ mod tests {
             supports_resource_policy: true,
             supports_agent_steer: false,
             supports_native_questions: false,
+            supports_claude_background: false,
             supports_agent_reconnect: true,
             supports_native_sessions: false,
             supports_agent_worktree: true,
@@ -1241,6 +1261,7 @@ mod tests {
                 update_error: Mutex::new(None),
                 supports_agent_steer: false,
                 supports_native_questions: false,
+                supports_claude_background: false,
                 supports_agent_worktree: false,
                 supports_agent_worktree_recycle: false,
                 supports_agent_worktree_evidence: false,

@@ -1,0 +1,13 @@
+{"t":828,"v":{"type":"system","subtype":"init","session_id":"fixture"}}
+{"t":19088,"v":{"type":"assistant","session_id":"fixture","message":{"id":"id-2","content":[{"type":"tool_use","id":"id-1","name":"Bash","input":{"run_in_background":true}}]}}}
+{"t":20192,"v":{"type":"system","subtype":"background_tasks_changed","session_id":"fixture","tasks":[{"task_type":"local_bash","task_id":"id-3","run_id":"id-4"}]}}
+{"t":20192,"v":{"type":"system","subtype":"task_started","session_id":"fixture","task_type":"local_bash","is_backgrounded":true,"task_id":"id-3","tool_use_id":"id-1","run_id":"id-4"}}
+{"t":20243,"v":{"type":"user","session_id":"fixture","message":{"content":[{"type":"tool_result","tool_use_id":"id-1","is_error":false,"content":"Tool response"}]}}}
+{"t":21757,"v":{"type":"assistant","session_id":"fixture","message":{"id":"id-5","content":[{"type":"text","text":"Answer 1"}]}}}
+{"t":21801,"v":{"type":"result","subtype":"success","session_id":"fixture","is_error":false,"result_index":0,"total_cost_usd":0.0012538150000000001,"num_turns":2,"usage":{"input_tokens":4,"output_tokens":185,"cache_read_input_tokens":7379,"cache_creation_input_tokens":7621},"model_usage_since_last_result":{"model":{"costUSD":0.0012538150000000001}}}}
+{"t":80421,"v":{"type":"system","subtype":"task_updated","session_id":"fixture","task_id":"id-3","run_id":"id-4","patch":{"status":"completed"}}}
+{"t":80421,"v":{"type":"system","subtype":"task_notification","session_id":"fixture","status":"completed","task_id":"id-3","tool_use_id":"id-1","run_id":"id-4"}}
+{"t":80421,"v":{"type":"system","subtype":"background_tasks_changed","session_id":"fixture","tasks":[]}}
+{"t":80470,"v":{"type":"system","subtype":"init","session_id":"fixture"}}
+{"t":83056,"v":{"type":"assistant","session_id":"fixture","message":{"id":"id-6","content":[{"type":"text","text":"Answer 2"}]}}}
+{"t":83152,"v":{"type":"result","subtype":"success","session_id":"fixture","is_error":false,"result_index":1,"total_cost_usd":0.001523175,"num_turns":1,"usage":{"input_tokens":4,"output_tokens":274,"cache_read_input_tokens":7621,"cache_creation_input_tokens":446},"model_usage_since_last_result":{"model":{"costUSD":0.00026936}}}}

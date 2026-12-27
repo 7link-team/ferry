@@ -180,9 +180,19 @@ impl std::fmt::Debug for Provider {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaudeBackground {
+    Human,
+    Unattended,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
+    /// Sent only to Runners advertising support in the control handshake.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_background: Option<ClaudeBackground>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution: Option<crate::worktree::Execution>,
     /// Authoritative platform quotas. Missing values mean unlimited; legacy timeout is ignored.
@@ -412,6 +422,20 @@ pub struct Usage {
     pub context_window: Option<u64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundState {
+    Running,
+    Finished,
+    Failed,
+    Stopped,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct Background {
+    pub state: BackgroundState,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
@@ -444,6 +468,8 @@ pub enum Event {
         item_id: String,
         name: String,
         state: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        background: Option<Background>,
         /// Native tool arguments, when supplied by the runtime.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input: Option<Value>,
@@ -454,6 +480,12 @@ pub enum Event {
         output: Option<ToolOutput>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         duration_ms: Option<u64>,
+    },
+    /// An answer was delivered and the CLI is waiting for its background tasks.
+    /// Only sent when Request::claude_background is present.
+    BackgroundWaiting {
+        waiting: bool,
+        count: usize,
     },
     Approval {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -491,6 +523,7 @@ impl Event {
             parent_item_id,
             input: None,
             output: None,
+            background: None,
             duration_ms: None,
         }
     }
@@ -575,6 +608,7 @@ mod tests {
             Event::Tool {
                 parent_item_id: None,
                 output: None,
+                background: None,
                 duration_ms: None,
                 ..
             }

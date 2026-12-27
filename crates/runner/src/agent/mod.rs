@@ -632,13 +632,24 @@ async fn drive(
     let mut total = 0usize;
     loop {
         let waiting_since = tokio::time::Instant::now();
+        let background_deadline = driver.claude_background_deadline;
         let step = tokio::select! {
             _=tokio::time::sleep(handshake_wait.unwrap_or_default()), if handshake_wait.is_some()=>{
                 driver.cause = Some(FailureCause::HandshakeTimeout);
                 return Ok(Outcome::Failed);
             }
+            _=async {
+                if let Some(deadline) = background_deadline {
+                    tokio::time::sleep_until(deadline).await;
+                }
+            }, if background_deadline.is_some()=>{
+                return Ok(Outcome::Completed);
+            }
             value=read(&mut reader,&mut buffer,policy.agent_native_line_bytes)=>{
                 let Some(value) = value? else {
+                    if let Some(outcome) = driver.claude_eof() {
+                        return Ok(outcome);
+                    }
                     if driver.codex_prompt_pending() {
                         driver.cause = Some(FailureCause::PromptUnconfirmed);
                         return Ok(Outcome::Failed);
@@ -1033,13 +1044,21 @@ async fn run_bound_command(
     // All exits, including parse errors and consumer disconnects, reclaim children.
     drop(stdin);
     let mut outcome = result.as_ref().copied().unwrap_or(Outcome::Failed);
-    let graceful = if outcome == Outcome::Completed {
-        tokio::time::timeout(Duration::from_secs(2), child.wait())
-            .await
-            .ok()
-    } else {
-        None
-    };
+    let stopped_after_answer = outcome == Outcome::Cancelled && driver.answered_and_waiting();
+    let background_deadline_elapsed = driver
+        .claude_background_deadline
+        .is_some_and(|deadline| deadline <= tokio::time::Instant::now());
+    if stopped_after_answer {
+        outcome = Outcome::Completed;
+    }
+    let graceful =
+        if outcome == Outcome::Completed && !stopped_after_answer && !background_deadline_elapsed {
+            tokio::time::timeout(Duration::from_secs(2), child.wait())
+                .await
+                .ok()
+        } else {
+            None
+        };
     if let Some(Ok(status)) = graceful {
         if !status.success() {
             outcome = Outcome::Failed;
@@ -1056,6 +1075,16 @@ async fn run_bound_command(
     diagnostics.abort();
     cleanup?;
     let status = reaped.context("native runtime did not stop")??;
+    // Process-tree cleanup has completed. These updates precede the terminal frame.
+    for event in driver.stop_background() {
+        if tokio::time::timeout(Duration::from_secs(2), events.send(event))
+            .await
+            .ok()
+            .is_none_or(|sent| sent.is_err())
+        {
+            break;
+        }
+    }
     if let Some(t) = turn {
         t.finish()?;
     }

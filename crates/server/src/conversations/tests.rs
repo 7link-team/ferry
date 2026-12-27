@@ -569,6 +569,7 @@ async fn persisted_chat_is_independent_of_execution_logs_and_final_text_replaces
             name: "LOG_ONLY_SECRET_MARKER".into(),
             state: "finished".into(),
             input: None,
+            background: None,
             duration_ms: None,
             output: None,
             parent_item_id: None,
@@ -654,6 +655,7 @@ fn tool_with_output(id: &str, parent: Option<&str>, text: &str) -> Event {
             exit_code: Some(0),
             diff: None,
         }),
+        background: None,
         duration_ms: Some(5),
     }
 }
@@ -4224,6 +4226,7 @@ fn tool(item: &str, name: &str, state: &str, input: Value, parent: Option<&str>)
         input: Some(input),
         parent_item_id: parent.map(str::to_owned),
         output: None,
+        background: None,
         duration_ms: None,
     }
 }

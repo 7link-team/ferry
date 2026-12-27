@@ -111,6 +111,9 @@ pub struct Hello {
     pub supports_agent_steer: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_native_questions: bool,
+    /// Reports background tasks and keeps a turn open for them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_claude_background: bool,
     /// Accepts sequenced Agent sessions with reattachment after a transport loss.
     #[serde(default)]
     pub supports_agent_reconnect: bool,
@@ -558,6 +561,29 @@ mod tests {
     }
 
     #[test]
+    fn claude_background_control_hello_is_compatible_in_both_directions() {
+        let legacy = r#"{"version":1,"auth":{"type":"enroll","token":"fixture"},
+            "hostname":"host","os":"linux","arch":"x86_64","agent_version":"fixture"}"#;
+        let mut control: Hello = serde_json::from_str(legacy).unwrap();
+        assert!(!control.supports_claude_background);
+        assert!(
+            serde_json::to_value(&control)
+                .unwrap()
+                .get("supports_claude_background")
+                .is_none()
+        );
+        control.supports_claude_background = true;
+        let serialized = serde_json::to_value(&control).unwrap();
+        let accepted_by_old_server: Hello = serde_json::from_value(serialized.clone()).unwrap();
+        assert_eq!(accepted_by_old_server.hostname, "host");
+        assert!(
+            serde_json::from_value::<Hello>(serialized)
+                .unwrap()
+                .supports_claude_background
+        );
+    }
+
+    #[test]
     fn frames_survive_a_round_trip() {
         let hello = Hello {
             supports_agent_worktree: false,
@@ -586,6 +612,7 @@ mod tests {
             supports_agent_tree: false,
             supports_agent_steer: false,
             supports_native_questions: false,
+            supports_claude_background: false,
             supports_agent_reconnect: false,
             supports_native_sessions: false,
             timezone: "Asia/Shanghai".into(),
@@ -785,6 +812,7 @@ mod tests {
                     timezone: None,
                     write_workdir: false,
                     native_questions: false,
+                    claude_background: None,
                 },
             },
             Session::AgentInput {
@@ -893,11 +921,13 @@ mod tests {
             timezone: None,
             write_workdir: false,
             native_questions: false,
+            claude_background: None,
         };
         let text = serde_json::to_string(&request).unwrap();
         assert!(!text.contains("timezone"), "{text}");
         assert!(!text.contains("execution"), "{text}");
         assert!(!text.contains("native_questions"), "{text}");
+        assert!(!text.contains("claude_background"), "{text}");
         assert!(
             serde_json::from_str::<agent::Request>(&text)
                 .unwrap()

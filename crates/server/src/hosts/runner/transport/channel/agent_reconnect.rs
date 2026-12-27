@@ -36,7 +36,7 @@ impl RunnerChannel {
 
     async fn run_recoverable_agent(
         &self,
-        request: Request,
+        mut request: Request,
         events: mpsc::Sender<Event>,
         mut inputs: mpsc::Receiver<Input>,
         mut cancel: watch::Receiver<bool>,
@@ -46,9 +46,15 @@ impl RunnerChannel {
             .execution
             .as_ref()
             .map(|e| e.installation_id.clone());
-        let mut socket = self
-            .checked_session(wire::SessionKind::Agent, installation.as_deref())
+        let (mut socket, supports_claude_background) = self
+            .checked_session_with_background_support(
+                wire::SessionKind::Agent,
+                installation.as_deref(),
+            )
             .await?;
+        if !supports_claude_background {
+            request.claude_background = None;
+        }
         // This is the only start frame. Even ambiguous failures reattach using
         // its key. A rejected attachment can never launch another CLI.
         let start = send(
