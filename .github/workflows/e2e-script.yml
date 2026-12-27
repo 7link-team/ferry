@@ -15,11 +15,22 @@ on:
         type: choice
         default: ubuntu-24.04
         options: [ubuntu-24.04, windows-2022, macos-15-intel]
+      log:
+        description: "RUST_LOG of the programs; their output is in the artifact"
+        type: string
+        default: "info,sqlx=warn,sea_orm=warn"
       jobs:
         description: "How many at the same time"
         type: choice
         default: "1"
         options: ["1", "2", "3"]
+  # build.yml runs what every change must pass with the same steps.
+  workflow_call:
+    inputs:
+      names: { required: true, type: string }
+      system: { type: string, default: ubuntu-24.04 }
+      jobs: { type: string, default: "1" }
+      log: { type: string, default: "info,sqlx=warn,sea_orm=warn" }
 
 permissions:
   contents: read
@@ -46,7 +57,8 @@ jobs:
       - run: npm ci
       - run: npx playwright install ${{ runner.os == 'Linux' && '--with-deps' || '' }} chromium
       - run: npm run build
-      - run: cargo build --locked -p ferry-server -p ferry-runner -p ferry-sandbox
+      # The Runner of a release leaves worktrees out; the scripts about them need it.
+      - run: cargo build --locked -p ferry-server -p ferry-runner -p ferry-sandbox --features ferry-runner/worktrees
       - name: Allow the sandbox to create user namespaces
         if: runner.os == 'Linux'
         run: |
@@ -57,9 +69,11 @@ jobs:
           NAMES: ${{ inputs.names }}
           JOBS: ${{ inputs.jobs }}
           FERRY_E2E_OUTPUT: ${{ runner.temp }}/e2e
+          FERRY_E2E_LOGS: ${{ runner.temp }}/e2e/programs
+          RUST_LOG: ${{ inputs.log }}
           FERRY_REQUIRE_WORKTREES: ${{ runner.os == 'Linux' && '1' || '' }}
         run: |
-          mkdir -p "$FERRY_E2E_OUTPUT"
+          mkdir -p "$FERRY_E2E_LOGS"
           read -ra names <<< "$NAMES"
           npm run e2e -- "${names[@]}" --jobs "$JOBS"
       - uses: actions/upload-artifact@v4

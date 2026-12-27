@@ -41,6 +41,11 @@
   color: var(--muted-foreground);
   background: var(--muted);
 }
+.review-diff-chunk {
+  --row: 1.625rem;
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto calc(var(--rows) * var(--row));
+}
 .review-diff-row {
   display: grid;
   grid-template-columns: repeat(2, minmax(3rem, 10.5ch)) minmax(0, auto);
@@ -120,5 +125,6 @@
   .review-diff-gutter { flex-direction: column; }
   .review-diff-gutter > button { width: 44px; padding: 0.125rem 0.25rem; }
   .review-diff-row { grid-template-columns: repeat(2, 44px) minmax(0, auto); }
+  .review-diff-chunk { --row: 44px; }
   .review-diff-toolbar label input { margin-inline-end: 0.25rem; }
 }

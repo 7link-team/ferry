@@ -434,6 +434,7 @@ impl<'a> ResultGit<'a> {
         &self,
         index: &Path,
         files: impl Iterator<Item = &'b fs::File>,
+        store: bool,
     ) -> Result<String> {
         #[cfg(target_os = "linux")]
         {
@@ -441,7 +442,9 @@ impl<'a> ResultGit<'a> {
             // Git reads only inherited descriptors for already verified inodes.
             let fds: Vec<_> = files.map(AsRawFd::as_raw_fd).collect();
             let paths: Vec<_> = fds.iter().map(|fd| format!("/proc/self/fd/{fd}")).collect();
-            let mut args = vec!["hash-object", "-w", "--no-filters", "--"];
+            let mut args = vec!["hash-object"];
+            args.extend(store.then_some("-w"));
+            args.extend(["--no-filters", "--"]);
             args.extend(paths.iter().map(String::as_str));
             let mut command = self.command(index, &args, false)?;
             inherit_fds(&mut command, fds);
@@ -449,7 +452,7 @@ impl<'a> ResultGit<'a> {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (index, files);
+            let _ = (index, files, store);
             bail!("unsupported")
         }
     }
@@ -459,7 +462,8 @@ impl<'a> ResultGit<'a> {
         // Only the temporary index and object store are writable via these commands.
         ensure!(
             match args {
-                ["hash-object", "-w", "--no-filters", "--", paths @ ..] => {
+                ["hash-object", "-w", "--no-filters", "--", paths @ ..]
+                | ["hash-object", "--no-filters", "--", paths @ ..] => {
                     !paths.is_empty()
                         && paths.iter().all(|path| {
                             path.strip_prefix("/proc/self/fd/")
@@ -467,7 +471,7 @@ impl<'a> ResultGit<'a> {
                         })
                 }
                 ["update-index", "-z", "--index-info"]
-                | ["write-tree"]
+                | ["write-tree", "--missing-ok"]
                 | ["ls-files", ..]
                 | ["diff", ..]
                 | ["cat-file", ..]

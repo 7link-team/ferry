@@ -116,6 +116,27 @@ pub(in crate::conversations) async fn attach(
     request.execution.as_mut().ok_or_else(conflict)?.fingerprint = hash;
     Ok(())
 }
+/// Repeats `renew` while `work` runs, and keeps both going at the same time. A renewal awaited in
+/// a branch would pause the work; if that had just been given the only SQLite connection, both
+/// would wait for each other forever.
+pub(super) async fn beside<T, R: Future<Output = Result<()>>>(
+    work: impl Future<Output = T>,
+    every: Duration,
+    renew: impl Fn() -> R,
+) -> Result<T> {
+    tokio::pin!(work);
+    loop {
+        let renewal = async {
+            tokio::time::sleep(every).await;
+            renew().await
+        };
+        tokio::select! {
+            value = &mut work => return Ok(value),
+            result = renewal => result?,
+        }
+    }
+}
+
 pub(super) async fn exchange(
     s: &AppState,
     host: &hosts::Model,
@@ -458,16 +479,12 @@ pub(super) async fn process(
         tx.commit().await?;
         o.state = "issued".into();
     }
-    let response = {
-        let io = exchange(s, &host, req, (!recovering).then_some((&t, &o)));
-        tokio::pin!(io);
-        loop {
-            tokio::select! {
-                value=&mut io=>break value,
-                _=tokio::time::sleep(Duration::from_secs(10))=>renew(s,&o).await?
-            }
-        }
-    };
+    let response = beside(
+        exchange(s, &host, req, (!recovering).then_some((&t, &o))),
+        Duration::from_secs(10),
+        || renew(s, &o),
+    )
+    .await?;
     if let Ok(answer) = response {
         let result = match answer.status.as_str() {
             "ok" if recovering => evidence(&json!(answer)),
@@ -845,21 +862,31 @@ pub(in crate::conversations) async fn recover_turn(s: &AppState, row: &turns::Mo
     }
     let h = admission::host(&s.db, &t).await?;
     let req = request(&t, "inspect", Some((row.id, generation, "turn")), None)?;
-    let io = exchange(s, &h, req, None);
-    tokio::pin!(io);
-    let answer = loop {
-        tokio::select! {
-            response=&mut io=>break response?,
-            _=tokio::time::sleep(Duration::from_secs(10))=>{
-                let now=db::now_expr(s.db.get_database_backend());
-                if turns::Entity::update_many().col_expr(T::ExpiresAt,ExprTrait::add(now.clone(),LEASE))
-                    .col_expr(T::UpdatedAt,now.clone())
-                    .filter(T::Id.eq(row.id)).filter(T::Version.eq(generation)).filter(T::State.eq(&row.state))
-                    .filter(T::LeaseOwner.eq(&lease)).filter(ExprTrait::gt(Expr::col(T::ExpiresAt),now))
-                    .exec(&s.db).await?.rows_affected!=1{return Err(conflict());}
-            }
+    let renew_turn = || async {
+        let now = db::now_expr(s.db.get_database_backend());
+        if turns::Entity::update_many()
+            .col_expr(T::ExpiresAt, ExprTrait::add(now.clone(), LEASE))
+            .col_expr(T::UpdatedAt, now.clone())
+            .filter(T::Id.eq(row.id))
+            .filter(T::Version.eq(generation))
+            .filter(T::State.eq(&row.state))
+            .filter(T::LeaseOwner.eq(&lease))
+            .filter(ExprTrait::gt(Expr::col(T::ExpiresAt), now))
+            .exec(&s.db)
+            .await?
+            .rows_affected
+            != 1
+        {
+            return Err(conflict());
         }
+        Ok(())
     };
+    let answer = beside(
+        exchange(s, &h, req, None),
+        Duration::from_secs(10),
+        renew_turn,
+    )
+    .await??;
     let lost = answer.error_code.as_deref() == Some("binding_changed");
     if !lost
         && (answer.status != "ok"

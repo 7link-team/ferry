@@ -189,6 +189,7 @@ pub async fn run(
     };
     let outcome = dispatch_with_policy(&mut socket, request, state_dir, &policy, shared).await;
     if let Err(error) = &outcome {
+        tracing::warn!(?kind, error = %format!("{error:#}"), "会话以错误结束");
         // The operator sees this sentence in the browser, so say it rather
         // than closing the socket and leaving them to guess.
         let _ = crate::transport::send(

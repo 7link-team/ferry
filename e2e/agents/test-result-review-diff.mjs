@@ -59,16 +59,18 @@ function assertDiff(diff, base, files) {
   assert.deepEqual(diff.files.map(({ path, status }) => [path, status]).sort(), files.sort());
 }
 
-/** The records of the worktree itself must know its place; nothing else may. */
-const PLACES = new Set(['source_json', 'binding_json', 'intent_json'].flatMap(column =>
-  ['ai_chat_worktrees', 'conversation_worktree_operations'].map(table => `${table}.${column}`)));
+/** The worktree's own records and the settings a CLI starts with must know the place; nothing else may. */
+const PLACES = new Set(['ai_chat_worktrees.source_json', 'ai_chat_worktrees.binding_json', 'conversation_worktree_operations.intent_json',
+  'ai_conversations.config', 'ai_conversations.binding', 'ai_chat_agents.config', 'ai_chat_agents.binding']);
 
 function databasePaths(db, directories) {
   const quote = identifier => '"' + identifier.replaceAll('"', '""') + '"';
   const paths = directories.map(directory => Buffer.from(directory));
   const matches = [];
   for (const { name } of db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name").all()) {
-    for (const row of db.prepare(`SELECT * FROM ${quote(name)}`).iterate()) {
+    const rows = db.prepare(`SELECT * FROM ${quote(name)}`);
+    rows.setReadBigInts(true);
+    for (const row of rows.iterate()) {
       for (const [column, value] of Object.entries(row)) {
         if (typeof value !== 'string' && !(value instanceof Uint8Array)) continue;
         if (paths.some(path => Buffer.from(value).includes(path))) matches.push(`${name}.${column}`);
@@ -92,7 +94,7 @@ async function worktreeFiles(cwd) {
 async function run(source, base) {
   const { acceptance, wait } = await import('../lib/conversation-stream.mjs');
   const { finishTurn } = await import('../lib/result-review-browser.mjs');
-  await acceptance(async ({ root, origin, auth, host, runner, agent, db, work }) => {
+  await acceptance(async ({ root, origin, auth, host, runner, startRunner, agent, db, work }) => {
     assert(db, 'R10 requires its isolated SQLite database');
     let directories = [source];
     let noPaths = pathCheck(work, source);
@@ -177,7 +179,8 @@ async function run(source, base) {
     for (const [path, side, line, quote, body] of [
       [tracked, 'old', 5, oldLine, 'Replace the old Monday schedule.'],
       [tracked, 'new', 5, newLine, 'Move dispatch to Thursday.'],
-      [added, 'new', 3, addedLine, 'What hours can we publish for pickup?'],
+      // More than three lines from the top: a line added there moves the comment instead of losing it.
+      [added, 'new', 5, addedLine, 'What hours can we publish for pickup?'],
     ]) {
       const anchor = { path, side, start: line, end: line };
       const comment = await request(review + '/comments', 'POST', {
@@ -215,7 +218,7 @@ async function run(source, base) {
     assert(patchFor(second, added).includes('\n+Dispatch desk instructions\n'));
     assert.deepEqual(second, await read(diffPath));
     assert.deepEqual(await revision(1), diff);
-    for (const [index, state, line, quote] of [[0, 'exact', 5, oldLine], [1, 'changed', 5, fixedLine], [2, 'moved', 4, addedLine]]) {
+    for (const [index, state, line, quote] of [[0, 'exact', 5, oldLine], [1, 'changed', 5, fixedLine], [2, 'moved', 6, addedLine]]) {
       const before = comments[index];
       const after = revised.comments.find(comment => comment.id === before.id);
       assert.deepEqual(after.anchor, before.anchor);
@@ -299,12 +302,39 @@ async function run(source, base) {
     assert.deepEqual(await revision(1), diff);
     assert.deepEqual(await revision(4), limited);
     await verify('Load a new version with the Runner offline', async () => {
+      // An accepted review takes no new version, whatever the host does.
+      await load(409);
+      await read(review + '/decisions', 'POST', { version: (await view()).version, decision: 'reopen' });
       const offline = await load(503);
       assert.equal(offline.error, 'The worktree host is offline. Reconnect it to load a new review version.');
     });
     await verify('Delete the conversation and its review', async () => {
-      await request(conversation, 'DELETE');
+      // The work is protected: the worktree goes first, by the person's own hand, and its branch stays.
+      await request(conversation, 'DELETE', undefined, 409);
+      await startRunner();
+      await wait('Runner back online', async () => (await read(`${root}/nodes/${host.id}`)).state === 'online', 15000);
+      git('add', '-A');
+      git('commit', '-qm', 'Finish the dispatch changes');
       directories = [source];
+      const current = async query => (await request(trees + (query ?? ''))).items.find(item => item.id === tree.id);
+      const settled = (label, state) => wait(label, async () => {
+        const item = await current();
+        assert.notEqual(item.operation?.state, 'failed', `${label}: ${JSON.stringify(item.operation)}`);
+        return item.state === state && item;
+      }, 30000);
+      const change = async (path, method, query, extra = {}) => request(`${trees}/${tree.id}${path}`, method,
+        { request_id: randomUUID(), version: (await current(query)).version, confirm: true, ...extra }, 202);
+      await change('/recycle', 'POST', `?refresh_head=${tree.id}`);
+      const recycled = await settled('worktree to be recycled', 'recycled');
+      assert.equal(gitAt(source)('rev-parse', tree.branch), recycled.head_oid);
+      assert.deepEqual(await revision(4), limited, 'Old versions stay readable without the worktree');
+      const kept = gitAt(source)('worktree', 'list', '--porcelain', '-z').split('\0\0')
+        .find(field => field.split('\0').includes(`branch refs/heads/${tree.branch}`)).split('\0')[0].slice('worktree '.length);
+      gitAt(source)('worktree', 'remove', '--force', '--force', kept);
+      await change('', 'DELETE', undefined, { recheck_only: true });
+      await settled('worktree to be removed', 'removed');
+      await request(conversation, 'DELETE');
+      assert.equal(gitAt(source)('rev-parse', tree.branch), recycled.head_oid);
       await read(review, 'GET', undefined, 404);
       await read(`${review}/revisions/1`, 'GET', undefined, 404);
       assert.equal(Number(db.prepare('SELECT count(*) AS n FROM result_reviews WHERE id = CAST(? AS INTEGER)')

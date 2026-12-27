@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { renameSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, renameSync, writeFileSync } from 'node:fs';
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -252,8 +252,11 @@ export async function acceptance(run, plans = {}, {
   async function start(name, args, set, binary = builtBinary(name), cwd) {
     const taken = new Set(Object.keys(set).map(k => k.toUpperCase()));
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^FERRY_/i.test(key) && !taken.has(key.toUpperCase())));
+    // FERRY_E2E_LOGS names a folder that keeps what each program printed.
+    const log = !captureLogs && process.env.FERRY_E2E_LOGS ? openSync(join(process.env.FERRY_E2E_LOGS, `${name}-${process.pid}.log`), 'a') : undefined;
     const child = spawn(binary, args, { cwd, env: { ...env, ...set }, windowsHide: true,
-      stdio: captureLogs ? ['ignore', 'pipe', 'pipe'] : 'ignore' });
+      stdio: captureLogs ? ['ignore', 'pipe', 'pipe'] : log ? ['ignore', log, log] : 'ignore' });
+    if (log) closeSync(log);
     if (captureLogs) for (const pipe of [child.stdout, child.stderr]) {
       let tail = '';
       pipe.setEncoding('utf8').on('data', chunk => {
@@ -324,10 +327,12 @@ export async function acceptance(run, plans = {}, {
     const host = await api(root + '/nodes', { name: 'Stream Runner', connection: 'runner', runner_auto_update: 'off' });
     const { token } = await api(root + '/runner-tokens', { host_id: host.id });
     const system = windows ? [join(process.env.SystemRoot, 'System32')] : ['/usr/bin', '/bin'];
-    const runner = await start('ferry-runner', ['--server', origin, '--token', token, '--state-dir', join(work, 'runner')], {
+    // Without a token it connects with the key it was given the first time.
+    const startRunner = (enroll = []) => start('ferry-runner', ['--server', origin, ...enroll, '--state-dir', join(work, 'runner')], {
       PATH: [fake, dirname(process.execPath), ...system].join(delimiter), HOME: home, USERPROFILE: home,
       APPDATA: join(home, 'AppData/Roaming'), LOCALAPPDATA: join(home, 'AppData/Local'),
     }, runnerBinary);
+    const runner = await startRunner(['--token', token]);
     await wait('Runner online', async () => {
       assert.equal(runner.exitCode, null, 'Runner exited');
       return (await api(root + '/nodes/' + host.id)).state === 'online';
@@ -391,7 +396,7 @@ export async function acceptance(run, plans = {}, {
       catch (error) { if (error.code !== 'ENOENT') throw error; }
     }
     await run({ api, db, root, origin, agent, host, runner, server, room, stream, status, login, member, pageFor, send,
-      auth, startPeer, work, start, freeBind, record, addAgent, checkLogs,
+      auth, startPeer, startRunner, work, start, freeBind, record, addAgent, checkLogs,
       restartServer: () => startServer(bind, data, legacyServer) });
   } finally {
     clearTimeout(deadline);

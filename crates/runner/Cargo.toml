@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Conversation worktrees (T122). Off in releases until their Linux release tests have passed.
+worktrees = []
+
 [dependencies]
 ferry-protocol = { workspace = true, features = ["certificates"] }
 serde.workspace = true
