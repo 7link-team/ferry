@@ -327,10 +327,12 @@ export async function acceptance(run, plans = {}, {
     const host = await api(root + '/nodes', { name: 'Stream Runner', connection: 'runner', runner_auto_update: 'off' });
     const { token } = await api(root + '/runner-tokens', { host_id: host.id });
     const system = windows ? [join(process.env.SystemRoot, 'System32')] : ['/usr/bin', '/bin'];
-    const runner = await start('ferry-runner', ['--server', origin, '--token', token, '--state-dir', join(work, 'runner')], {
+    // Without a token it connects with the key it was given the first time.
+    const startRunner = (enroll = []) => start('ferry-runner', ['--server', origin, ...enroll, '--state-dir', join(work, 'runner')], {
       PATH: [fake, dirname(process.execPath), ...system].join(delimiter), HOME: home, USERPROFILE: home,
       APPDATA: join(home, 'AppData/Roaming'), LOCALAPPDATA: join(home, 'AppData/Local'),
     }, runnerBinary);
+    const runner = await startRunner(['--token', token]);
     await wait('Runner online', async () => {
       assert.equal(runner.exitCode, null, 'Runner exited');
       return (await api(root + '/nodes/' + host.id)).state === 'online';
@@ -394,7 +396,7 @@ export async function acceptance(run, plans = {}, {
       catch (error) { if (error.code !== 'ENOENT') throw error; }
     }
     await run({ api, db, root, origin, agent, host, runner, server, room, stream, status, login, member, pageFor, send,
-      auth, startPeer, work, start, freeBind, record, addAgent, checkLogs,
+      auth, startPeer, startRunner, work, start, freeBind, record, addAgent, checkLogs,
       restartServer: () => startServer(bind, data, legacyServer) });
   } finally {
     clearTimeout(deadline);

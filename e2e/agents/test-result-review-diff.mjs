@@ -68,7 +68,9 @@ function databasePaths(db, directories) {
   const paths = directories.map(directory => Buffer.from(directory));
   const matches = [];
   for (const { name } of db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name").all()) {
-    for (const row of db.prepare(`SELECT * FROM ${quote(name)}`).iterate()) {
+    const rows = db.prepare(`SELECT * FROM ${quote(name)}`);
+    rows.setReadBigInts(true);
+    for (const row of rows.iterate()) {
       for (const [column, value] of Object.entries(row)) {
         if (typeof value !== 'string' && !(value instanceof Uint8Array)) continue;
         if (paths.some(path => Buffer.from(value).includes(path))) matches.push(`${name}.${column}`);
@@ -92,7 +94,7 @@ async function worktreeFiles(cwd) {
 async function run(source, base) {
   const { acceptance, wait } = await import('../lib/conversation-stream.mjs');
   const { finishTurn } = await import('../lib/result-review-browser.mjs');
-  await acceptance(async ({ root, origin, auth, host, runner, agent, db, work }) => {
+  await acceptance(async ({ root, origin, auth, host, runner, startRunner, agent, db, work }) => {
     assert(db, 'R10 requires its isolated SQLite database');
     let directories = [source];
     let noPaths = pathCheck(work, source);
@@ -300,12 +302,37 @@ async function run(source, base) {
     assert.deepEqual(await revision(1), diff);
     assert.deepEqual(await revision(4), limited);
     await verify('Load a new version with the Runner offline', async () => {
+      // An accepted review takes no new version, whatever the host does.
+      await load(409);
+      await read(review + '/decisions', 'POST', { version: (await view()).version, decision: 'reopen' });
       const offline = await load(503);
       assert.equal(offline.error, 'The worktree host is offline. Reconnect it to load a new review version.');
     });
     await verify('Delete the conversation and its review', async () => {
-      await request(conversation, 'DELETE');
+      // The work is protected: the worktree goes first, and its branch only by the person's own hand.
+      await request(conversation, 'DELETE', undefined, 409);
+      await startRunner();
+      await wait('Runner back online', async () => (await read(`${root}/nodes/${host.id}`)).state === 'online', 15000);
+      git('add', '-A');
+      git('commit', '-qm', 'Finish the dispatch changes');
       directories = [source];
+      const current = async query => (await request(trees + (query ?? ''))).items.find(item => item.id === tree.id);
+      const settled = (label, state) => wait(label, async () => {
+        const item = await current();
+        assert.notEqual(item.operation?.state, 'failed', `${label}: ${JSON.stringify(item.operation)}`);
+        return item.state === state && item;
+      }, 30000);
+      const change = async (path, method, query, extra = {}) => request(`${trees}/${tree.id}${path}`, method,
+        { request_id: randomUUID(), version: (await current(query)).version, confirm: true, ...extra }, 202);
+      await change('/recycle', 'POST', `?refresh_head=${tree.id}`);
+      const recycled = await settled('worktree to be recycled', 'recycled');
+      assert.equal(gitAt(source)('rev-parse', tree.branch), recycled.head_oid);
+      assert.deepEqual(await revision(4), limited, 'Old versions stay readable without the worktree');
+      gitAt(source)('worktree', 'prune');
+      gitAt(source)('branch', '-qD', tree.branch);
+      await change('', 'DELETE', undefined, { recheck_only: true });
+      await settled('worktree to be removed', 'removed');
+      await request(conversation, 'DELETE');
       await read(review, 'GET', undefined, 404);
       await read(`${review}/revisions/1`, 'GET', undefined, 404);
       assert.equal(Number(db.prepare('SELECT count(*) AS n FROM result_reviews WHERE id = CAST(? AS INTEGER)')
