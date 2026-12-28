@@ -110,11 +110,12 @@ try {
     const box = await card.boundingBox();
     const formBox = await card.locator('..').boundingBox();
     assert(Math.abs(box.width - formBox.width) < 2, `subscription card fills form at ${width}`);
-    const edit = page.locator('[data-form-actions]').getByRole('link', { name: '编辑', exact: true });
+    const edit = page.locator('[data-resource-heading-actions]').getByRole('link', { name: '编辑', exact: true });
     await edit.scrollIntoViewIfNeeded();
     const editBox = await edit.boundingBox();
     assert(editBox.x >= 0 && editBox.x + editBox.width <= width, 'shared Edit action stays within viewport');
-    assert.equal(await edit.innerText(), '编辑');
+    assert.equal(await edit.textContent(), '编辑');
+    if (width < 768) assert(editBox.width >= 44 && editBox.height >= 44, 'icon-only Edit stays touch-sized');
     assert(new URL(await edit.getAttribute('href'), origin).pathname.endsWith('/42/edit'));
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `page overflow at ${width}`);
   }

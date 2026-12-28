@@ -6,6 +6,15 @@ on:
       release_android:
         type: boolean
         default: false
+    secrets:
+      MOBILE_ANDROID_KEYSTORE_BASE64:
+        required: false
+      MOBILE_ANDROID_STORE_PASSWORD:
+        required: false
+      MOBILE_ANDROID_KEY_ALIAS:
+        required: false
+      MOBILE_ANDROID_KEY_PASSWORD:
+        required: false
   workflow_dispatch:
   push:
     branches: ["main", "feat/**"]

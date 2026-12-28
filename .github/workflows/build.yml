@@ -879,6 +879,7 @@ jobs:
     uses: ./.github/workflows/mobile-app.yml
     with:
       release_android: true
+    secrets: inherit
 
   cluster-images:
     if: |

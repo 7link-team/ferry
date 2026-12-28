@@ -739,6 +739,8 @@ mod tests {
     const DETACHED: &str = "session::terminal::windows::tests::detached_fixture";
     const SLEEP: &str = "session::terminal::windows::tests::sleep_fixture";
     const CONPTY: &str = "session::terminal::windows::tests::conpty_fixture";
+    const CONPTY_READY: &str = "terminal-ready-fixture";
+    const CONPTY_RESIZED: &str = "terminal-resized-fixture";
 
     #[test]
     #[ignore = "spawned by the terminal resize/reply test"]
@@ -750,6 +752,8 @@ mod tests {
         let input = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
         let output = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
         checked(unsafe { SetConsoleMode(input, ENABLE_VIRTUAL_TERMINAL_INPUT) }).unwrap();
+        println!("{CONPTY_READY}");
+        std::io::stdout().flush().unwrap();
         let start = Instant::now();
         loop {
             let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
@@ -758,10 +762,15 @@ mod tests {
             if window.Right - window.Left + 1 == 80 && window.Bottom - window.Top + 1 == 20 {
                 break;
             }
-            assert!(start.elapsed() < Duration::from_secs(4));
+            assert!(
+                start.elapsed() < Duration::from_secs(4),
+                "ConPTY did not resize: window is {}x{}",
+                window.Right - window.Left + 1,
+                window.Bottom - window.Top + 1
+            );
             thread::sleep(Duration::from_millis(20));
         }
-        println!("terminal-resized-fixture");
+        println!("{CONPTY_RESIZED}");
         std::io::stdout().flush().unwrap();
         let mut reply = [0; 7];
         std::io::stdin().read_exact(&mut reply).unwrap();
@@ -777,6 +786,8 @@ mod tests {
         let mut vt = Vt::new();
         let output = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&output);
+        let (ready, child_ready) = mpsc::sync_channel(1);
+        let mut ready = Some(ready);
         let mut sent = false;
         let mut job = JobProcess::spawn_with_replies(
             key,
@@ -790,10 +801,20 @@ mod tests {
             &cwd,
             move |chunk| {
                 let mut replies = vt.advance(chunk, &mut Vec::new());
-                let marker = b"terminal-resized-fixture";
                 let mut output = recorded.lock().unwrap();
                 output.extend_from_slice(chunk);
-                if !sent && output.windows(marker.len()).any(|window| window == marker) {
+                if ready.is_some()
+                    && output
+                        .windows(CONPTY_READY.len())
+                        .any(|window| window == CONPTY_READY.as_bytes())
+                {
+                    let _ = ready.take().unwrap().send(());
+                }
+                if !sent
+                    && output
+                        .windows(CONPTY_RESIZED.len())
+                        .any(|window| window == CONPTY_RESIZED.as_bytes())
+                {
                     sent = true;
                     assert!(vt.advance(b"\x1b[", &mut Vec::new()).is_empty());
                     replies.extend(vt.advance(b"c", &mut Vec::new()));
@@ -802,6 +823,9 @@ mod tests {
             },
         )
         .unwrap();
+        child_ready
+            .recv_timeout(Duration::from_secs(4))
+            .expect("ConPTY fixture did not start reading its console");
         job.resize(80, 20).unwrap();
         assert!(job.root_exited(Duration::from_secs(8)).unwrap());
         assert!(!job.reply_failed());

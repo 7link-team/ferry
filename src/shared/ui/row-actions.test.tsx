@@ -100,9 +100,12 @@ it("exposes a toggle's state and keeps its action available from the phone menu"
   expect(run).toHaveBeenCalledOnce();
 });
 
-it("shows on the closed menu that one of its actions is running", async () => {
-  await render(items(5, index => ({ busy: index === 4 })));
+it("announces a running menu action and a locked toggle as disabled", async () => {
+  await render(items(5, index => index === 3 ? { pressed: true, disabled: true } : { busy: index === 4 }));
   expect(more()!.getAttribute("aria-busy")).toBe("true");
+  await open();
+  expect(menu()[0]?.getAttribute("aria-disabled")).toBe("true");
+  expect(document.querySelector('[role="menuitemcheckbox"]')?.getAttribute("aria-disabled")).toBe("true");
 });
 
 it("orders places by list, delete last, with opposites sharing one place", () => {

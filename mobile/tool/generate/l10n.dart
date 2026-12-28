@@ -43,6 +43,7 @@ void validate(String key, List<dynamic> values) {
 // Deployment-specific web setup and administration help is not shipped.
 const excluded = {
   'agents.permissionHelp',
+  'common-domain.auth.setupMachineShareWarning',
   'holes.targetSchemeHelp',
   'holes.targetTlsInsecureHelp',
   'models.cliNativeOnly',

@@ -101,8 +101,8 @@ try {
     const hit = await locator.evaluate(element => { const box = element.getBoundingClientRect(), hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2); return !!hit && (hit === element || element.contains(hit)); });
     assert(hit, `${label} must not be covered`);
   };
-  const scrollForm = async fraction => {
-    const scroll = await footer.evaluateHandle(element => { for(let parent = element.parentElement; parent; parent=parent.parentElement) if (/(auto|scroll)/.test(getComputedStyle(parent).overflowY) && parent.scrollHeight > parent.clientHeight) return parent; return null; });
+  const scrollForm = async (fraction, anchor = footer) => {
+    const scroll = await anchor.evaluateHandle(element => { for(let parent = element.parentElement; parent; parent=parent.parentElement) if (/(auto|scroll)/.test(getComputedStyle(parent).overflowY) && parent.scrollHeight > parent.clientHeight) return parent; return null; });
     assert(await scroll.evaluate(element => !!element), 'long form needs a real scroll container');
     await scroll.evaluate((element, part) => { element.scrollTop = (element.scrollHeight - element.clientHeight) * part; }, fraction);
     await page.waitForTimeout(80);
@@ -114,11 +114,17 @@ try {
     await page.goto(`${base}/1`);
     await page.getByLabel('选项 40 显示名称', { exact: true }).waitFor();
     const detailFrame=await formFrame('detail',width);
-    const edit = footer.getByRole('link', { name: '编辑', exact: true });
-    await fullWidthFooterActions(edit,`${width}px detail Edit`);
-    await scrollForm(0);
+    const heading = page.locator('form.resource-detail [data-resource-heading]');
+    const edit = heading.locator('[data-resource-heading-actions]').getByRole('link', { name: '编辑', exact: true });
+    const titleBox = await heading.getByRole('heading').boundingBox();
+    const editBox = await edit.boundingBox();
+    assert(titleBox && editBox && titleBox.x + titleBox.width <= editBox.x, `${width}px Edit shares the detail title row`);
+    assert(titleBox.y < editBox.y + editBox.height && editBox.y < titleBox.y + titleBox.height, `${width}px title and Edit share the same vertical space`);
+    if (width < 768) assert(editBox.width >= 44 && editBox.height >= 44, `${width}px detail Edit has a touch target`);
+    assert.equal(await footer.count(), 0, `${width}px detail does not reserve an action footer`);
+    await scrollForm(0, heading);
     await page.screenshot({path:resolve(output,`detail-top-${width}.png`)});
-    for(const fraction of [0, 0.5, 1]) { await scrollForm(fraction); await visibleInsideViewport(edit, `${width}px detail Edit at ${fraction}`); }
+    for(const fraction of [0, 0.5, 1]) { await scrollForm(fraction, heading); await visibleInsideViewport(edit, `${width}px detail Edit at ${fraction}`); }
     await page.screenshot({ path: resolve(output, `detail-${width}.png`) });
     await edit.click();
     await page.waitForURL(/\/dictionaries\/1\/edit$/);
@@ -151,7 +157,7 @@ try {
     await create.click();
     await page.waitForURL(/\/dictionaries$/);
     assert.equal(writes.at(-1).body.key, `created-${width}`);
-    checks.push(`${width}px centered equal-width detail/edit/create cards, full action footer, long-form sticky actions and saved field`);
+    checks.push(`${width}px centered equal-width detail/edit/create cards, sticky detail heading actions, full editor action footer and saved field`);
 
     await page.goto(`${base}?page_size=100`);
     if (width < 768) {
@@ -202,7 +208,7 @@ try {
   canEdit = false;
   await page.goto(`${base}/1`);
   await page.getByLabel('选项 40 显示名称', { exact: true }).waitFor();
-  assert.equal(await page.locator('[data-form-actions]').count(), 0, 'read-only detail must not expose Edit');
+  assert.equal(await page.getByRole('link', { name: '编辑', exact: true }).count(), 0, 'read-only detail must not expose Edit');
   assert.equal(await page.getByLabel('选项 1 显示名称', { exact: true }).isDisabled(), true);
   checks.push('read-only detail hides edit and protects fields');
   assert.deepEqual(errors, []);

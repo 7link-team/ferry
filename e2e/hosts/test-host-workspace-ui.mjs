@@ -171,7 +171,9 @@ try {
   assert.equal(await (await rowAction(firstRow, '测试连接')).isDisabled(), true);
   await page.keyboard.press('Escape');
   assert.equal(await firstRow.getByRole('link', { name: '查看', exact: true }).isEnabled(), true);
+  const secondCompleted = page.waitForResponse(response => response.url().endsWith('/h2/connection-tests') && response.ok());
   await (await rowAction(secondRow, '测试连接')).click();
+  await secondCompleted;
   await page.waitForFunction(() => document.querySelectorAll('[data-row-actions-more][aria-busy="true"]').length === 1);
   assert.equal(secondProbe, true);
   const completed = page.waitForResponse(response => response.url().endsWith('/h1/connection-tests'));

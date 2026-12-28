@@ -221,6 +221,7 @@ export async function acceptance(run, plans = {}, {
 } = {}) {
   const work = await mkdtemp(join(tmpdir(), 'conversation-stream-'));
   const fake = join(work, 'bin'), data = join(work, 'server'), home = join(work, 'home');
+  const codexHome = join(home, '.codex');
   const children = [], clients = [];
   const control = new AbortController();
   const { signal } = control;
@@ -274,7 +275,7 @@ export async function acceptance(run, plans = {}, {
   }
   try {
     const bind = await freeBind(), origin = 'http://' + bind;
-    for (const dir of [data, home, join(home, 'AppData/Roaming'), join(home, 'AppData/Local')]) await mkdir(dir, { recursive: true });
+    for (const dir of [data, codexHome, join(home, 'AppData/Roaming'), join(home, 'AppData/Local')]) await mkdir(dir, { recursive: true });
     const save = await install(fake, plans, codexFixture);
     // An empty PostgreSQL or MySQL database for the server; `db` is then not available.
     const external = process.env.FERRY_TEST_DATABASE_URL;
@@ -330,7 +331,7 @@ export async function acceptance(run, plans = {}, {
     const system = windows ? [join(process.env.SystemRoot, 'System32')] : ['/usr/bin', '/bin'];
     // Without a token it connects with the key it was given the first time.
     const startRunner = (enroll = [], binary = runnerBinary) => start('ferry-runner', ['--server', origin, ...enroll, '--state-dir', join(work, 'runner')], {
-      PATH: [fake, dirname(process.execPath), ...system].join(delimiter), HOME: home, USERPROFILE: home,
+      PATH: [fake, dirname(process.execPath), ...system].join(delimiter), HOME: home, USERPROFILE: home, CODEX_HOME: codexHome,
       APPDATA: join(home, 'AppData/Roaming'), LOCALAPPDATA: join(home, 'AppData/Local'),
     }, binary);
     const runner = await startRunner(['--token', token]);

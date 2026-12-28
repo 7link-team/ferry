@@ -141,7 +141,7 @@ void main() {
         final app = (await tester.runAsync(() async {
           final secrets = _SmokeSecrets();
           directory = await Directory.systemTemp.createTemp(
-            'ferry-terminal-smoke-',
+            'terminal-smoke-',
           );
           store = await DriftLocalStore.open(
             secrets,

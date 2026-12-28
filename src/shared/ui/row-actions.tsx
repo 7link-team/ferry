@@ -102,6 +102,7 @@ function ActionMenu({ items, phone, name }: { items: RowActionItem[]; phone: boo
           ...(item.destructive && !item.unavailable ? { variant: "destructive" as const } : {}),
         };
         const locked = item.disabled || item.busy;
+        const ariaDisabled = Boolean(locked || item.unavailable) || undefined;
         const select = (event: Event) => {
           if (item.unavailable) event.preventDefault(); else item.onSelect?.();
         };
@@ -114,8 +115,8 @@ function ActionMenu({ items, phone, name }: { items: RowActionItem[]; phone: boo
                 event.preventDefault(); setOpen(false); item.onSelect!();
               }}>{content}</a></DropdownMenuItem>
             : item.pressed !== undefined
-              ? <DropdownMenuCheckboxItem {...shared} checked={item.pressed} disabled={!!locked} aria-disabled={item.unavailable ? true : undefined} onSelect={select}>{content}</DropdownMenuCheckboxItem>
-              : <DropdownMenuItem {...shared} disabled={!!locked} aria-disabled={item.unavailable ? true : undefined} onSelect={select}>{content}</DropdownMenuItem>}
+              ? <DropdownMenuCheckboxItem {...shared} checked={item.pressed} disabled={!!locked} aria-disabled={ariaDisabled} onSelect={select}>{content}</DropdownMenuCheckboxItem>
+              : <DropdownMenuItem {...shared} disabled={!!locked} aria-disabled={ariaDisabled} onSelect={select}>{content}</DropdownMenuItem>}
         </div>;
       })}
     </DropdownMenuContent>

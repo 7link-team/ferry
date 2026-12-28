@@ -147,6 +147,7 @@ try {
   const token = await install(one);
   await join(two, one);
   const { cookies } = await two.ok('POST', '/api/setup', { ...person, token });
+  await two.working();
   await join(three, two);
   await Promise.all([one, two, three].map(machine => machine.working()));
   await waitForReplicas(one, [two, three], 180);

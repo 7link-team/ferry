@@ -8,7 +8,7 @@ import {spawn} from 'node:child_process';
 import {mkdtemp,mkdir,readFile,writeFile,rm,open} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
-import {randomBytes,createHash} from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import {createServer as httpServer,request as httpRequest} from 'node:http';
 import {createServer as netServer,createConnection} from 'node:net';
 
@@ -192,6 +192,12 @@ try {
   };
   const servers=[];
   const members=['101','102','103',...(process.env.FERRY_TEST_CLUSTER_EXECUTIONS==='1'?['104']:[])];
+  const memberKeys = direct ? members.map(() => {
+    const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const { x, y } = publicKey.export({ format: 'jwk' });
+    const point = Buffer.concat([Buffer.from([4]), Buffer.from(x, 'base64url'), Buffer.from(y, 'base64url')]);
+    return { privateKey, publicKey: point.toString('hex') };
+  }) : [];
   const serverEnv=n=>direct?{...env,FERRY_CLUSTER_LINK:links.directory(members[n]),FERRY_CLUSTER_MEMBER:members[n],FERRY_ARTIFACT_STORE:'cluster'}:env;
   const startServer=(n,{withLink=true,standby=false}={})=>launch(serverBinary,
     ['--data-dir',join(work,`server-${n}`),'--bind',`127.0.0.1:${ports[n]}`],
@@ -218,7 +224,7 @@ try {
     await database.query(`
       INSERT INTO cluster_info (id,cluster_id,ca_certificate,spec) VALUES (1,'${namespace}','','{}');
       INSERT INTO cluster_nodes (id,name,role,state,place,public_key,certificate,host_token,host_id,paths) VALUES
-      ${members.map((id,index)=>`(${id},'Member ${id}','${index===0?'database':'server'}','active','{}','${id}','','',-1,'[]')`).join(',')};
+      ${members.map((id,index)=>`(${id},'Member ${id}','${index===0?'database':'server'}','active','{}','${memberKeys[index].publicKey}','','',-1,'[]')`).join(',')};
     `);
     // directLinks replaces the node program, including its initial unprotected SQL route.
     const route = JSON.stringify({ protected: false, generation: namespace, primary: members[0] });
@@ -234,9 +240,14 @@ try {
   const activation=async(n,ready=null)=>{
     // The same domain-separated bearer as the node program's membership calls.
     const secret=createHash('sha256').update('ferry node program\0').update(env.FERRY_MASTER_KEY.trim()).digest('hex');
+    const id = members[n];
+    const sent_at = Date.now();
+    const payload = JSON.stringify({ id, ready, reason: null });
+    const message = Buffer.from(['ferry-node-call', '/activation', id, sent_at, payload].join('\n'));
+    const signature = sign('sha256', message, memberKeys[n].privateKey).toString('hex');
     const response=await fetch(A+'/api/internal/cluster/activation',{
       method:'POST',headers:{Authorization:`Bearer ${secret}`,'Content-Type':'application/json','X-Ferry-Request':'1'},
-      body:JSON.stringify({id:members[n],ready,reason:null}),signal:AbortSignal.timeout(40000),
+      body:JSON.stringify({id,sent_at,payload,signature}),signal:AbortSignal.timeout(40000),
     });
     const answer=await response.json();
     assert.equal(response.status,200,`activation for ${members[n]}: ${JSON.stringify(answer)}`);

@@ -9,7 +9,7 @@ import hostRepositoryMessages from "./locales/host-repository-domain.json";
 import insightMessages from "./locales/insight-domain.json";
 import insightZh from "./locales/insight-zh.json";
 import resourceMessages from "./locales/resource-domain.json";
-import ferrySystemMessages from "./locales/ferry-system.json";
+import ferrySystemMessages from "./locales/web/ferry-system.json";
 import themeMessages from "./locales/theme.json";
 import typedMessages from "./locales/typed-domain.json";
 import workflowMessages from "./locales/workflow-domain.json";
