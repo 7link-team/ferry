@@ -24,6 +24,18 @@ on:
         type: choice
         default: "1"
         options: ["1", "2", "3"]
+      previous_release:
+        description: "Exact published tag for conversation-worktree-release"
+        type: string
+        default: ""
+      candidate_run_id:
+        description: Successful Build and release dispatch run with worktree_acceptance enabled
+        type: string
+        default: ""
+      candidate_sha:
+        description: Exact 40-character commit SHA of that build
+        type: string
+        default: ""
   # build.yml runs what every change must pass with the same steps.
   workflow_call:
     inputs:
@@ -31,8 +43,11 @@ on:
       system: { type: string, default: ubuntu-24.04 }
       jobs: { type: string, default: "1" }
       log: { type: string, default: "info,sqlx=warn,sea_orm=warn" }
+      previous_release: { type: string, default: "" }
+      signed_release_artifact: { type: string, default: "" }
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
@@ -44,9 +59,56 @@ jobs:
       run:
         shell: bash
     steps:
+      - name: Resolve the exact signed Linux release assets
+        id: source
+        if: |
+          (github.event_name == 'push' && github.ref_type == 'tag' && inputs.names == 'conversation-worktree-release') ||
+          inputs.signed_release_artifact != '' || inputs.candidate_run_id != '' || inputs.candidate_sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          SIGNED_RELEASE_ARTIFACT: ${{ inputs.signed_release_artifact }}
+          NAMES: ${{ inputs.names }}
+          PREVIOUS_RELEASE: ${{ inputs.previous_release }}
+        run: |
+          [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 && "$NAMES" == conversation-worktree-release ]]
+          [[ -n "$PREVIOUS_RELEASE" ]]
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+            [[ "$SIGNED_RELEASE_ARTIFACT" =~ ^release-final-signed-[1-9][0-9]*$ ]]
+            [[ -z "$CANDIDATE_RUN_ID" && -z "$CANDIDATE_SHA" ]]
+            printf 'artifact=%s\nsha=%s\n' "$SIGNED_RELEASE_ARTIFACT" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF_TYPE" == branch &&
+                "$SIGNED_RELEASE_ARTIFACT" == release-worktree-acceptance ]]; then
+            [[ -z "$CANDIDATE_RUN_ID" && -z "$CANDIDATE_SHA" ]]
+            printf 'artifact=%s\nsha=%s\n' "$SIGNED_RELEASE_ARTIFACT" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ -z "$SIGNED_RELEASE_ARTIFACT" ]]
+          [[ "$CANDIDATE_RUN_ID" =~ ^[1-9][0-9]*$ && "$CANDIDATE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE_RUN_ID" |
+            jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$CANDIDATE_SHA" '
+              .event == "workflow_dispatch" and .status == "completed" and .conclusion == "success"
+              and .path == ".github/workflows/build.yml" and .head_repository.full_name == $repo
+              and .head_sha == $sha'
+          printf 'artifact=release-worktree-acceptance\nsha=%s\n' "$CANDIDATE_SHA" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.source.outputs.sha || github.sha }}
+      - uses: actions/download-artifact@v4
+        if: steps.source.outputs.sha != ''
+        with:
+          name: ${{ steps.source.outputs.artifact }}
+          path: ${{ runner.temp }}/candidate-ferry
+          run-id: ${{ inputs.candidate_run_id || github.run_id }}
+          github-token: ${{ inputs.candidate_run_id && github.token || '' }}
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.source.outputs.sha == ''
       - uses: Swatinem/rust-cache@v2
+        if: steps.source.outputs.sha == ''
         with:
           shared-key: e2e
           save-if: false
@@ -55,15 +117,49 @@ jobs:
           node-version: "24"
           cache: npm
       - run: npm ci
-      - run: npx playwright install ${{ runner.os == 'Linux' && '--with-deps' || '' }} chromium
-      - run: npm run build
+      - if: steps.source.outputs.sha == ''
+        run: npx playwright install ${{ runner.os == 'Linux' && '--with-deps' || '' }} chromium
+      - if: steps.source.outputs.sha == ''
+        run: npm run build
       # The Runner of a release leaves worktrees out; the scripts about them need it.
-      - run: cargo build --locked -p ferry-server -p ferry-runner -p ferry-sandbox --features ferry-runner/worktrees
+      - if: steps.source.outputs.sha == ''
+        run: cargo build --locked -p ferry-server -p ferry-runner -p ferry-sandbox --features ferry-runner/worktrees
       - name: Allow the sandbox to create user namespaces
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && steps.source.outputs.sha == ''
         run: |
           printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile ferry-ci-sandbox "%s/target/debug/ferry-sandbox" flags=(unconfined) {\n  userns,\n}\n' "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/sandbox.apparmor"
           sudo apparmor_parser -r "$RUNNER_TEMP/sandbox.apparmor"
+      - name: Prepare exact previous Linux release
+        if: inputs.previous_release != ''
+        env:
+          PREVIOUS_RELEASE: ${{ inputs.previous_release }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 && "$PREVIOUS_RELEASE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.]+)?$ ]]
+          previous="$RUNNER_TEMP/previous-ferry"
+          mkdir -p "$previous"
+          deb="Ferry_${PREVIOUS_RELEASE#v}_amd64.deb"
+          runner=ferry-runner-x86_64-unknown-linux-gnu
+          gh release download "$PREVIOUS_RELEASE" --dir "$previous" \
+            --pattern "$deb" --pattern "$deb.sig" --pattern "$runner" \
+            --pattern runner-update.json --pattern runner-update.json.sig --pattern SHA256SUMS.txt
+          FERRY_RELEASE_TAG="$PREVIOUS_RELEASE" bash e2e/agents/conversation-worktree-linux-packages.sh verify "$previous"
+          chmod +x "$previous/$runner"
+          dpkg-deb -x "$previous/$deb" "$previous/package"
+          mapfile -t servers < <(find "$previous/package" -type f -name ferry-server -executable)
+          [[ ${#servers[@]} -eq 1 ]]
+          printf 'FERRY_PREVIOUS_SERVER=%s\nFERRY_PREVIOUS_RUNNER=%s\n' "${servers[0]}" "$previous/$runner" >> "$GITHUB_ENV"
+      - name: Verify and install the exact signed Linux packages
+        if: steps.source.outputs.sha != ''
+        env:
+          PREVIOUS_RELEASE: ${{ inputs.previous_release }}
+        run: |
+          candidate="$RUNNER_TEMP/candidate-ferry"
+          version=$(node -p 'require("./package.json").version')
+          (cd "$candidate" && sha256sum --check --strict SHA256SUMS.txt)
+          node .github/scripts/runner-manifest.mjs "$candidate" "$version" "$GITHUB_REPOSITORY" --verify
+          FERRY_RELEASE_TAG="v$version" bash e2e/agents/conversation-worktree-linux-packages.sh verify "$candidate"
+          FERRY_RELEASE_TAG="v$version" bash e2e/agents/conversation-worktree-linux-packages.sh install "$candidate" "$RUNNER_TEMP/previous-ferry"
       - name: Run
         env:
           NAMES: ${{ inputs.names }}
@@ -72,13 +168,51 @@ jobs:
           FERRY_E2E_LOGS: ${{ runner.temp }}/e2e/programs
           RUST_LOG: ${{ inputs.log }}
           FERRY_REQUIRE_WORKTREES: ${{ runner.os == 'Linux' && '1' || '' }}
+          SIGNED_RELEASE_ARTIFACT: ${{ inputs.signed_release_artifact }}
         run: |
           mkdir -p "$FERRY_E2E_LOGS"
           read -ra names <<< "$NAMES"
-          npm run e2e -- "${names[@]}" --jobs "$JOBS"
+          if [[ -n "${FERRY_PREVIOUS_SERVER:-}" ]]; then
+            [[ "${names[*]}" == conversation-worktree-release ]]
+            export FERRY_BINARY="${FERRY_BINARY:-$GITHUB_WORKSPACE/target/debug/ferry-server}"
+            export FERRY_RUNNER_BINARY="${FERRY_RUNNER_BINARY:-$GITHUB_WORKSPACE/target/debug/ferry-runner}"
+            args=(--old-server "$FERRY_PREVIOUS_SERVER" --old-runner "$FERRY_PREVIOUS_RUNNER")
+            if [[ "$GITHUB_REF_TYPE" == tag && -n "$SIGNED_RELEASE_ARTIFACT" ]]; then
+              args+=(--require-default-enabled)
+            fi
+            npm run e2e -- conversation-worktree-release -- "${args[@]}"
+          else
+            npm run e2e -- "${names[@]}" --jobs "$JOBS"
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: e2e-${{ inputs.system }}-${{ github.run_attempt }}
+          name: ${{ inputs.signed_release_artifact != '' && 'e2e-release-worktree' || 'e2e' }}-${{ inputs.system }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/e2e
           if-no-files-found: ignore
+      - name: Record the accepted signed asset checksums
+        if: inputs.signed_release_artifact != ''
+        env:
+          SIGNED_RELEASE_ARTIFACT: ${{ inputs.signed_release_artifact }}
+        run: |
+          matrix="$RUNNER_TEMP/e2e/conversation-worktree-release/matrix.json"
+          default_enabled=$(jq -r '
+            if (.requireDefaultEnabled | type) == "boolean" then .requireDefaultEnabled
+            else error("missing worktree acceptance mode") end' "$matrix")
+          tag="v$(node -p 'require("./package.json").version')"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$tag" == "$GITHUB_REF_NAME" && "$default_enabled" == true ]]
+          fi
+          checksums_sha256=$(sha256sum "$RUNNER_TEMP/candidate-ferry/SHA256SUMS.txt" | cut -d ' ' -f 1)
+          jq -n --arg sha "$GITHUB_SHA" --arg tag "$tag" \
+            --arg artifact "$SIGNED_RELEASE_ARTIFACT" --arg checksums_sha256 "$checksums_sha256" \
+            --argjson default_enabled "$default_enabled" \
+            '{sha: $sha, tag: $tag, artifact: $artifact, checksums_sha256: $checksums_sha256, default_enabled: $default_enabled}' \
+            > "$RUNNER_TEMP/worktree-acceptance.json"
+      - uses: actions/upload-artifact@v4
+        if: inputs.signed_release_artifact != ''
+        with:
+          name: release-worktree-verified-${{ inputs.signed_release_artifact }}
+          path: ${{ runner.temp }}/worktree-acceptance.json
+          overwrite: ${{ github.event_name == 'workflow_dispatch' }}
+          if-no-files-found: error

@@ -21,6 +21,12 @@ import {
   Clock,
 } from "lucide-react";
 import { api, errorText } from "../../shared/api/api";
+import { sessionGeneration } from "../../shared/api/session";
+import { randomUUID } from "../../shared/uuid";
+import {
+  cancelConversationUpload, fileUploadPath, pendingUploads, readConversationUpload, rememberUpload,
+  uncertainUpload, uploadConversationFile,
+} from "./file-uploads";
 import { commonText } from "../../shared/i18n/i18n";
 import { AutoForm } from "../../shared/forms/auto-form";
 import { Button } from "../../shared/ui/button";
@@ -71,6 +77,7 @@ function remember(key: string, value: string) {
 export function Composer({
   endpoint,
   messageId = "conversation-message",
+  uploadOwner,
   draft,
   onChange,
   onSend,
@@ -106,6 +113,7 @@ export function Composer({
   onCancelReply?: () => void;
   endpoint: string;
   messageId?: string;
+  uploadOwner?: string | undefined;
   draft: ComposerDraft;
   onChange: (value: ComposerDraft) => void;
   onSend: () => Promise<void>;
@@ -124,8 +132,10 @@ export function Composer({
   const phone = usePhone();
   const [error, setError] = useState("");
   /** Files still uploading, by a key per file; each joins the draft as soon as it is in. */
-  const [uploads, setUploads] = useState<{ key: number; name: string }[]>([]);
-  const uploadKey = useRef(0);
+  const [uploads, setUploads] = useState<{ key: string; name: string }[]>([]);
+  const cancelledUploads = useRef(new Set<string>());
+  const startedUploads = useRef(new Map<string, AbortSignal>());
+  const journal = uploadOwner && !textOnly && !queueEditor ? `ui.chat.uploads:${uploadOwner}:${endpoint}` : undefined;
   const uploading = uploads.length > 0;
   const [mode, setMode] = useState(() => saved("ui.chat.sendKey", "enter"));
   const [workingKey, setWorkingKey] = useState<QueueAction>(() =>
@@ -206,6 +216,44 @@ export function Composer({
   const sendLabel = queueEditor ? t("queueSave") : workingQueue ? t(queues ? "queueAction" : "queueSteer") : steers ? t("steerSend") : queues
     ? t(mode === "enter" ? "queueWithEnter" : "queueWithCtrlEnter")
     : t(mode === "enter" ? "sendWithEnter" : "sendWithCtrlEnter");
+  const recoverUploads = useRef<() => void>(() => {});
+  recoverUploads.current = () => {
+    if (!journal) return;
+    const account = sessionGeneration(uploadOwner);
+    void Promise.allSettled(Object.entries(pendingUploads(journal)).map(async ([id, state]) => {
+      if (disposed.current || account.aborted || startedUploads.current.has(id)) return;
+      startedUploads.current.set(id, account);
+      const path = fileUploadPath(endpoint, id);
+      try {
+        if (state === "cancel") {
+          await cancelConversationUpload(path, account);
+        } else {
+          const receipt = await readConversationUpload(path, account);
+          if (disposed.current || account.aborted) return;
+          if (receipt.state === "uploaded") {
+            changeAttachments(files => files.some(file => file.file_id === receipt.attachment.file_id)
+              ? files : [...files, receipt.attachment]);
+          } else if (receipt.state === "missing") {
+            // The browser no longer has the selected bytes. Fence any request
+            // that was still finishing when this page was reloaded.
+            await cancelConversationUpload(path, account);
+          }
+        }
+        rememberUpload(journal, id);
+      } catch (cause) {
+        if (!disposed.current && !account.aborted) setError(errorText(cause));
+      } finally {
+        startedUploads.current.delete(id);
+      }
+    }));
+  };
+  useEffect(() => {
+    const recover = () => recoverUploads.current();
+    recover();
+    window.addEventListener("online", recover);
+    return () => window.removeEventListener("online", recover);
+  }, [journal]);
+
   async function attach(files: File[]) {
     if (textOnly || !files.length || locked || recording) return;
     setError("");
@@ -214,43 +262,72 @@ export function Composer({
   }
   /** Shows a file as uploading until `upload` finishes it. */
   function track(name: string) {
-    const key = ++uploadKey.current;
+    const key = randomUUID();
     setUploads((current) => [...current, { key, name }]);
     return key;
   }
+  function cancelUpload(key: string) {
+    cancelledUploads.current.add(key);
+    setUploads(current => current.filter(upload => upload.key !== key));
+    const signal = startedUploads.current.get(key);
+    if (signal) {
+      rememberUpload(journal, key, "cancel");
+      void cancelConversationUpload(fileUploadPath(endpoint, key), signal)
+        .then(() => rememberUpload(journal, key))
+        .catch(cause => { if (!disposed.current && !signal.aborted) setError(errorText(cause)); });
+    }
+  }
+  function deleteAttachment(fileId: string) {
+    return api(endpoint + "/files/" + encodeURIComponent(fileId), { method: "DELETE" });
+  }
   /** Uploads one file and adds it to the draft as soon as it is in. */
   async function upload(file: File, key = track(file.name)) {
+    const signal = sessionGeneration(uploadOwner);
+    const stopped = () => disposed.current || signal.aborted || cancelledUploads.current.has(key);
     try {
-      const body = new FormData();
-      body.append("file", file);
-      const a = await api<Attachment>(endpoint + "/files", { method: "POST", body });
-      // Read the latest draft: the person kept typing meanwhile.
-      if (!disposed.current)
-        onChange({
-          ...latest.current,
-          attachments: [...latest.current.attachments, a],
-        });
+      if (stopped()) return;
+      startedUploads.current.set(key, signal);
+      rememberUpload(journal, key, "upload");
+      const { attachment, legacy } = await uploadConversationFile(endpoint, key, file, stopped, signal);
+      if (stopped()) {
+        if (!signal.aborted) {
+          if (legacy && attachment.file_id) await deleteAttachment(attachment.file_id);
+          if (!legacy && !cancelledUploads.current.has(key)) {
+            rememberUpload(journal, key, "cancel");
+            await cancelConversationUpload(fileUploadPath(endpoint, key), signal);
+            rememberUpload(journal, key);
+          }
+        }
+        return;
+      }
+      changeAttachments(files => [...files, attachment]);
+      rememberUpload(journal, key);
     } catch (cause) {
-      if (!disposed.current) setError(errorText(cause));
+      if (!stopped()) {
+        if (!uncertainUpload(cause)) rememberUpload(journal, key);
+        setError(errorText(cause));
+      }
     } finally {
+      startedUploads.current.delete(key);
+      cancelledUploads.current.delete(key);
       if (!disposed.current) setUploads((current) => current.filter((u) => u.key !== key));
     }
+  }
+  function changeAttachments(update: (files: Attachment[]) => Attachment[]) {
+    const next = { ...latest.current, attachments: update(latest.current.attachments) };
+    latest.current = next;
+    onChange(next);
   }
   async function remove(index: number) {
     const a = draft.attachments[index];
     if (!a) return;
     setError("");
     try {
-      if (a.file_id && !queueEditor)
-        await api(endpoint + "/files/" + encodeURIComponent(a.file_id), {
-          method: "DELETE",
-        });
-      onChange({
-        ...draft,
-        attachments: draft.attachments.filter((_, i) => i !== index),
-      });
+      if (a.file_id && !queueEditor) await deleteAttachment(a.file_id);
+      if (!disposed.current) changeAttachments(files => files.filter(file =>
+        a.file_id ? file.file_id !== a.file_id : file !== a));
     } catch (cause) {
-      setError(errorText(cause));
+      if (!disposed.current) setError(errorText(cause));
     }
   }
   async function toggleRecording() {
@@ -975,13 +1052,28 @@ export function Composer({
           </Button>
         </div>
       )}
-      {(error || uploading || recording) && (
+      {(error || recording) && (
         <p
           role={error ? "alert" : "status"}
           className={`text-xs ${error ? "text-destructive" : "text-muted-foreground"}`}
         >
-          {error || (recording ? t("recording") : commonText("conversations:uploadingFiles", { names: uploads.map((u) => u.name).join(", ") }))}
+          {error || t("recording")}
         </p>
+      )}
+      {uploading && (
+        <ul className="flex flex-wrap gap-2 text-xs text-muted-foreground">
+          {uploads.map(upload => (
+            <li key={upload.key} className="flex max-w-full items-center gap-1">
+              <span role="status" className="truncate">
+                {commonText("conversations:uploadingFiles", { names: upload.name })}
+              </span>
+              <Button type="button" variant="ghost" className="size-11 shrink-0 p-0"
+                aria-label={`${t("cancel")} ${upload.name}`} onClick={() => cancelUpload(upload.key)}>
+                <X />
+              </Button>
+            </li>
+          ))}
+        </ul>
       )}
     </AutoForm>
   );

@@ -13,9 +13,11 @@ mod agent_models;
 mod ai_agents;
 mod ai_chat_drafts;
 mod ai_chat_queue;
+mod ai_chat_upload_receipts;
 mod ai_model_cli_options;
 mod ai_model_output;
 mod ai_models;
+mod ai_native_goals;
 mod ai_step_outputs;
 mod blueprint_deployments;
 mod chat;
@@ -324,6 +326,8 @@ impl MigratorTrait for Migrator {
             Box::new(scheduler_run_parameters::Migration),
             Box::new(cluster_files::Migration),
             Box::new(machine_job_origin::Migration),
+            Box::new(ai_native_goals::Migration),
+            Box::new(ai_chat_upload_receipts::Migration),
         ]
     }
 }

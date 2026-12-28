@@ -592,6 +592,7 @@ pub(crate) mod native {
                 crate::mobile_update::native::mobile_check_update,
                 #[cfg(target_os = "android")]
                 crate::mobile_update::native::mobile_open_release_page,
+                crate::mobile_update::native::mobile_open_update_feedback,
                 crate::mobile_update::native::mobile_install_update
             ])
             .run(context)

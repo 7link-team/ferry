@@ -6,7 +6,7 @@ import { HostMonitor } from "../../features/hosts/HostMonitor";
 import { api,errorText } from "../../shared/api/api";
 import { commonText,useCommonTranslation } from "../../shared/i18n/i18n";
 import { Button } from "../../shared/ui/button";
-import { ResourceHeading } from "../../shared/ui/resource-heading";
+import { ResourceHeading, ResourceHeadingLink } from "../../shared/ui/resource-heading";
 import { formConfigs,listConfigs } from "../resources";
 import { ResourceForm } from "../resources/ResourceForm";
 import { ResourceTable } from "../resources/ResourceTable";
@@ -56,10 +56,17 @@ export function HostDetail({
     return () => controller.abort();
   }, [workspace, hostId, permissions]);
   const canConnect = canEnroll && connection?.workspace === workspace && connection.hostId === hostId && connection.kind === "runner";
+  const canClone = connection?.kind === "ssh" && permissions.has("hosts.create");
+  const canEdit = permissions.has("hosts.update");
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
-    <ResourceHeading name={connection?.name || hostId} />
+    <ResourceHeading name={connection?.name || hostId} actions={(canClone || canEdit) && <>
+      {canClone && <ResourceHeadingLink href={href({ workspace, group: "ops", item: "hosts", mode: "new" }, { copy: hostId })}
+        label={commonText("common.clone")} icon={<CopyPlus aria-hidden="true" />} />}
+      {canEdit && <ResourceHeadingLink href={href({ workspace, group: "ops", item: "hosts", id: hostId, mode: "edit" }, {})}
+        label={commonText("common.edit")} icon={<Pencil aria-hidden="true" />} />}
+    </>} />
 
     <div className="flex flex-wrap items-center justify-between gap-2 border-b">
       <div role="tablist" aria-label={commonText("shell.hostDetail")} className="flex gap-1">
@@ -71,14 +78,28 @@ export function HostDetail({
       <div className="flex items-center gap-2">
       {permissions.has("hosts.terminal") && <a href={href({ workspace, group: "ops", item: "hosts", id: hostId, mode: "workspace" }, { tool: "terminal" })} target="_blank" rel="noopener noreferrer" className="inline-flex size-8 items-center justify-center rounded border hover:bg-accent" aria-label={commonText("shell.openTerminal")} title={commonText("shell.openTerminal")}><SquareTerminal className="size-4" /></a>}
       {permissions.has("hosts.files") && <a href={href({ workspace, group: "ops", item: "hosts", id: hostId, mode: "workspace" }, { tool: "files" })} target="_blank" rel="noopener noreferrer" className="inline-flex size-8 items-center justify-center rounded border hover:bg-accent" aria-label={commonText("shell.openFiles")} title={commonText("shell.openFiles")}><FolderOpen className="size-4" /></a>}
-      {connection?.kind === "ssh" && permissions.has("hosts.create") && <Button asChild variant="outline" size="sm"><a href={href({ workspace, group: "ops", item: "hosts", mode: "new" }, { copy: hostId })}><CopyPlus className="size-4" />{commonText("common.clone")}</a></Button>}
-      {permissions.has("hosts.update") && <Button asChild variant="outline" size="sm"><a href={href({ workspace, group: "ops", item: "hosts", id: hostId, mode: "edit" }, {})}><Pencil className="size-4" />{commonText("common.edit")}</a></Button>}
       </div>
     </div>
       <div role="tabpanel" aria-label={tab === "monitor" ? commonText("shell.monitor") : tab === "alerts" ? commonText("shell.alerts") : tab === "holes" ? commonText("holes:title") : commonText("common.basic")} className={cn("min-h-0 min-w-0 overflow-auto pt-5", (tab === "alerts" || tab === "holes") && "flex flex-1 flex-col")}>
         {tab === "monitor" ? <HostMonitor workspace={workspace} hostId={hostId} /> : tab === "holes" && holes && permissions.has("holes.read") ? <div className="flex min-h-[32rem] min-w-0 flex-1 flex-col gap-3">
-          {holeForm && permissions.has("holes.create") && <div className="flex justify-end"><Button asChild size="sm"><a href={href({workspace,group:"ops",item:"holes",mode:"new"},{host_id:hostId,return_to:location.pathname+location.search+location.hash})}><Plus className="size-4" />{commonText("holes:create")}</a></Button></div>}
-          <ResourceTable key={`${hostId}/holes`} config={{ ...holes, fixed: { host_id: hostId }, filters: (holes.filters ?? []).filter(filter => filter.key !== "host_id"), toolbar: { ...holes.toolbar, create: false }, actions: holes.actions?.map(action => action.to ? { ...action, to: (row: Parameters<NonNullable<typeof action.to>>[0]) => ({ group: "ops", item: "holes", ...action.to!(row) }) } : action) ?? [] }} workspace={workspace} permissions={permissions} />
+          <ResourceTable key={`${hostId}/holes`} config={{
+            ...holes,
+            fixed: { host_id: hostId },
+            filters: (holes.filters ?? []).filter(filter => filter.key !== "host_id"),
+            toolbar: {
+              ...holes.toolbar,
+              create: false,
+              ...(holeForm ? { content: {
+                permission: "holes.create",
+                render: () => <Button asChild size="sm" className="max-[1199px]:min-h-11!">
+                  <a href={href({ workspace, group: "ops", item: "holes", mode: "new" }, { host_id: hostId, return_to: location.pathname + location.search + location.hash })}>
+                    <Plus className="size-4" />{commonText("holes:create")}
+                  </a>
+                </Button>,
+              } } : {}),
+            },
+            actions: holes.actions?.map(action => action.to ? { ...action, to: (row: Parameters<NonNullable<typeof action.to>>[0]) => ({ group: "ops", item: "holes", ...action.to!(row) }) } : action) ?? [],
+          }} workspace={workspace} permissions={permissions} />
         </div> : tab === "alerts" && alerts && alertEvents ? <div className="flex min-h-0 flex-1 flex-col gap-3">
           <div className="flex items-center gap-2">
             <div role="tablist" aria-label={commonText("shell.hostAlerts")} className="flex gap-1">

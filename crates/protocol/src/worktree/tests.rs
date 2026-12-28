@@ -2,6 +2,11 @@ use super::*;
 use crate::{Session, SessionKind};
 use serde_json::json;
 
+fn round(v: &serde_json::Value) {
+    let frame = serde_json::from_value::<Session>(v.clone()).unwrap();
+    assert_eq!(json!(frame), *v);
+}
+
 #[test]
 fn worktree_probe_search_hello_is_optional_in_both_directions() {
     let old = json!({"version":1,"auth":{"type":"enroll","token":"t"},"hostname":"h",
@@ -50,10 +55,6 @@ fn worktree_probe_search_frames_keep_legacy_shape_and_validate_extra_fields() {
 #[test]
 fn worktree_evidence_frames_round_trip_and_reject_mixed_payloads() {
     let mut diff = json!({"type":"agent_worktree_result","operation":"diff","request_id":"r","installation_id":"i","status":"ok","head_oid":"o","index_token":"t","truncated":false,"files":[{"path":"a","kind":"staged","binary":false}]});
-    let round = |v: &serde_json::Value| {
-        let frame = serde_json::from_value::<Session>(v.clone()).unwrap();
-        assert_eq!(json!(frame), *v);
-    };
     let mut q = json!({"type":"agent_worktree","operation":"diff","request_id":"r","installation_id":"i","workspace_id":"1","host_id":"2","conversation_id":"3","agent_id":"4","chat_agent_id":"0","tree":{"worktree_id":"5","repo_identity":"r","relative_dir":"","branch":"worktree/c3-w5"},"runtime":"codex","start_oid":"o","binding":{"execution_user":"u","execution_identity":"i","canonical_directory":"/a","executable":"e"}});
     round(&q);
     q["evidence"] = json!(true);
@@ -78,6 +79,34 @@ fn worktree_evidence_frames_round_trip_and_reject_mixed_payloads() {
     round(&orphan);
     orphan["orphan_evidence"]["place"] = json!("probably_empty");
     assert!(serde_json::from_value::<Session>(orphan).is_err());
+}
+
+#[test]
+fn worktree_status_fallback_cannot_supply_commit_evidence() {
+    let old = json!({"version":1,"auth":{"type":"enroll","token":"t"},"hostname":"h",
+        "os":"linux","arch":"x86_64","agent_version":"0.1.0"});
+    let mut hello: crate::Hello = serde_json::from_value(old).unwrap();
+    assert!(!hello.supports_agent_worktree_status);
+    assert!(json!(hello).get("supports_agent_worktree_status").is_none());
+    hello.supports_agent_worktree_status = true;
+    assert_eq!(json!(hello)["supports_agent_worktree_status"], true);
+
+    let fallback = json!({"type":"agent_worktree_result","operation":"diff","request_id":"r",
+        "installation_id":"i","status":"ok","head_oid":"o","worktree_status":{
+            "conflicts":{"state":"complete","paths":["conflict.txt"]},
+            "staged":{"state":"unknown"},
+            "untracked":{"state":"truncated","paths":[]}}});
+    assert_eq!(
+        json!(serde_json::from_value::<Session>(fallback.clone()).unwrap()),
+        fallback
+    );
+    let mut mixed = fallback.clone();
+    mixed["index_token"] = json!("unexpected");
+    assert!(serde_json::from_value::<Session>(mixed).is_err());
+    let mut too_many = fallback;
+    too_many["worktree_status"]["conflicts"]["paths"] =
+        json!(vec!["too-many"; STATUS_PATH_LIMIT + 1]);
+    assert!(serde_json::from_value::<Session>(too_many).is_err());
 }
 
 #[test]
@@ -235,10 +264,6 @@ fn result_diff_frames_round_trip_without_changing_the_legacy_shape() {
         "agent_id":"4","chat_agent_id":"0","tree":{"worktree_id":"5","repo_identity":"r",
         "relative_dir":"","branch":"worktree/c3-w5"},"runtime":"codex","start_oid":"o",
         "binding":{"execution_user":"u","execution_identity":"i","canonical_directory":"/a","executable":"e"}});
-    let round = |v: &serde_json::Value| {
-        let frame = serde_json::from_value::<Session>(v.clone()).unwrap();
-        assert_eq!(json!(frame), *v);
-    };
     round(&request);
     request["result_view"] = json!(true);
     round(&request);
@@ -254,4 +279,65 @@ fn result_diff_frames_round_trip_without_changing_the_legacy_shape() {
     round(&answer);
     answer["result_diff"]["files"][0]["binary"] = json!(true);
     assert!(serde_json::from_value::<Session>(answer).is_err());
+}
+
+#[test]
+fn index_requests_bind_the_selected_path_and_use_typed_outcomes() {
+    let mut preview = json!({"type":"agent_worktree","operation":"index_preview","request_id":"r",
+        "installation_id":"i","workspace_id":"1","host_id":"2","conversation_id":"3",
+        "agent_id":"4","chat_agent_id":"0","runtime":"codex","start_oid":"o",
+        "tree":{"worktree_id":"5","repo_identity":"r","relative_dir":"","branch":"worktree/c3-w5"},
+        "binding":{"execution_user":"u","execution_identity":"i","canonical_directory":"/a","executable":"e"},
+        "expected_head":"head","index_token":"index","kind":"stage","path":"sub/-file [literal]"});
+    round(&preview);
+    let mut update = preview.clone();
+    update["operation"] = json!("index_update");
+    update["generation"] = json!(2);
+    update["operation_id"] = json!("7");
+    update["fingerprint"] = json!("fingerprint");
+    update["path_token"] = json!("path-selection");
+    round(&update);
+
+    let digest = |value: &serde_json::Value| {
+        let Session::AgentWorktree(request) = serde_json::from_value(value.clone()).unwrap() else {
+            panic!("expected worktree request");
+        };
+        request.fingerprint()
+    };
+    let before = digest(&update);
+    update["kind"] = json!("unstage");
+    assert_ne!(before, digest(&update));
+    update["kind"] = json!("stage");
+    update["path"] = json!("sub/another");
+    assert_ne!(before, digest(&update));
+    preview["kind"] = json!("commit");
+    assert!(serde_json::from_value::<Session>(preview).is_err());
+
+    let mut answer = json!({"type":"agent_worktree_result","operation":"index_preview",
+        "request_id":"r","installation_id":"i","status":"ok","path_token":"e".repeat(64)});
+    round(&answer);
+    answer["head_oid"] = json!("unexpected");
+    assert!(serde_json::from_value::<Session>(answer).is_err());
+
+    for (outcome, phase) in [
+        ("applied", "index_applied"),
+        ("not_applied", "index_not_applied"),
+    ] {
+        let answer = json!({"type":"agent_worktree_result","operation":"index_update",
+            "request_id":"r","installation_id":"i","status":"ok","operation_id":"7",
+            "generation":2,"index_outcome":outcome});
+        round(&answer);
+        let mut inspect = answer.clone();
+        inspect["operation"] = json!("inspect");
+        inspect["phase"] = json!(phase);
+        inspect["original"] = json!("index_update");
+        inspect["outcome"] = json!("ended");
+        round(&inspect);
+        inspect["phase"] = json!("index_publish");
+        assert!(serde_json::from_value::<Session>(inspect).is_err());
+
+        let mut answer = answer;
+        answer["commit_oid"] = json!("unexpected");
+        assert!(serde_json::from_value::<Session>(answer).is_err());
+    }
 }

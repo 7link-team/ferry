@@ -293,7 +293,6 @@
   "agentPreparing": ["Agent is getting ready","智能体正在准备","智慧體正在準備","エージェントが準備中です","에이전트가 준비 중입니다","Ejen sedang bersedia"],
   "mcpTool": ["MCP tool","MCP 工具","MCP 工具","MCP ツール","MCP 도구","Alat MCP"],
   "fileChange": ["File change","文件变更","檔案變更","ファイル変更","파일 변경","Perubahan fail"],
-  "webSearch": ["Web search","网页搜索","網頁搜尋","ウェブ検索","웹 검색","Carian web"],
   "worktree.removalPending": ["Agent removal pending","智能体移除尚未完成","智慧體移除尚未完成","エージェントの削除は未完了です","에이전트 제거 대기 중","Pengalihan keluar ejen belum selesai"],
   "worktree.continueRemoval": ["Continue removal","继续移除","繼續移除","削除を続ける","제거 계속","Teruskan pengalihan keluar"],
   "worktree.cancelRemoval": ["Cancel removal","撤销移除","撤銷移除","削除を取り消す","제거 취소","Batalkan pengalihan keluar"],

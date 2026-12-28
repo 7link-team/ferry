@@ -18,6 +18,8 @@ struct Settings {
     state_dir: PathBuf,
     service_name: String,
     user_service: bool,
+    #[serde(default)]
+    terminal_conversations: bool,
 }
 
 /// Whether two files have identical bytes (the installer and the installed service binary).
@@ -151,12 +153,17 @@ impl Settings {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
+        self.replace(path)?;
+        Ok(true)
+    }
+
+    fn replace(&self, path: &Path) -> anyhow::Result<()> {
         let mut pending =
             tempfile::NamedTempFile::new_in(path.parent().context("服务配置目录无效")?)?;
         pending.write_all(&serde_json::to_vec(self)?)?;
         pending.as_file().sync_all()?;
         pending.persist(path)?;
-        Ok(true)
+        Ok(())
     }
 }
 
@@ -197,6 +204,15 @@ enum Action {
         rebind: bool,
         #[arg(long)]
         state_dir: Option<PathBuf>,
+        /// Enable terminal conversations on a Windows x64 service installation.
+        #[arg(
+            long,
+            env = "FERRY_TERMINAL_CONVERSATIONS",
+            num_args = 0..=1,
+            default_missing_value = "true",
+            require_equals = true
+        )]
+        terminal_conversations: Option<bool>,
         /// Seconds an old service may take to stop before it is forced to.
         /// Default: 600 while its tasks are running, 60 otherwise (Windows
         /// current-user installation: 30).
@@ -280,6 +296,7 @@ pub fn dispatch() -> anyhow::Result<bool> {
             rebind,
             state_dir,
             stop_timeout,
+            terminal_conversations,
         } => {
             validate_name(&service.name)?;
             let state_dir = state_dir.unwrap_or(service.default_state_dir()?);
@@ -289,8 +306,9 @@ pub fn dispatch() -> anyhow::Result<bool> {
                 state_dir,
                 service_name: service.name.clone(),
                 user_service: service.user,
+                terminal_conversations: false,
             };
-            service.install(&settings, rebind, stop_timeout)?;
+            service.install(&settings, rebind, stop_timeout, terminal_conversations)?;
         }
         Action::VerifyUpdate {
             manifest,
@@ -333,6 +351,7 @@ pub fn dispatch() -> anyhow::Result<bool> {
                         server: settings.server,
                         token: settings.token,
                         state_dir: settings.state_dir,
+                        terminal_conversations: settings.terminal_conversations,
                         managed: true,
                         installation_scope: Some(
                             if settings.user_service {
@@ -534,12 +553,13 @@ pub(crate) fn install_system(
         state_dir,
         service_name: name.to_owned(),
         user_service: false,
+        terminal_conversations: false,
     };
     let service = Identity {
         name: name.to_owned(),
         user: false,
     };
-    service.install(&settings, false, None)
+    service.install(&settings, false, None, None)
 }
 
 impl Identity {
@@ -591,9 +611,14 @@ impl Identity {
         settings: &Settings,
         rebind: bool,
         stop_timeout: Option<u64>,
+        terminal_conversations: Option<bool>,
     ) -> anyhow::Result<()> {
         validate_name(&self.name)?;
         settings.validate()?;
+        anyhow::ensure!(
+            terminal_conversations != Some(true) || cfg!(all(windows, target_arch = "x86_64")),
+            "terminal conversations require a Windows x64 Runner"
+        );
         let root = &settings.state_dir;
         #[cfg(unix)]
         {
@@ -607,12 +632,20 @@ impl Identity {
         #[cfg(windows)]
         windows::secure_directory(root, self.user)?;
         let config = root.join("service.json");
+        let mut current = regular_file(&config)?
+            .then(|| Settings::load(&config))
+            .transpose()?;
+        let mut settings = settings.clone();
+        if let Some(enabled) = terminal_conversations {
+            settings.terminal_conversations = enabled;
+        } else if let Some(current) = &current {
+            settings.terminal_conversations = current.terminal_conversations;
+        }
         let mut progress = progress::Progress::stdout();
         progress.begin("停止旧 Runner 服务");
         let mut rebinding = false;
-        if rebind && regular_file(&config)? {
-            let old = Settings::load(&config)?;
-            settings.validate_rebind(&old)?;
+        if rebind && let Some(old) = &current {
+            settings.validate_rebind(old)?;
             rebinding = old.token != settings.token
                 || old.server.trim_end_matches('/') != settings.server.trim_end_matches('/');
         }
@@ -640,6 +673,9 @@ impl Identity {
         if !rebinding {
             settings.store(&config)?;
         }
+        let terminal_changed = current
+            .as_ref()
+            .is_some_and(|old| old.terminal_conversations != settings.terminal_conversations);
         supervisor::check_installed(root)?;
         // Reinstalling a different (normally newer) runner must replace the
         // service binary even when the connection settings are unchanged.
@@ -663,7 +699,7 @@ impl Identity {
         } else {
             None
         };
-        if rebinding || differs {
+        if rebinding || differs || terminal_changed {
             self.stop_old(&mut progress, stop_timeout, rebinding, &binary)?;
         } else {
             progress.finish("无需停止");
@@ -671,6 +707,9 @@ impl Identity {
         progress.begin("安装程序文件与配置");
         if rebinding {
             settings.rebind(&config)?;
+        } else if terminal_changed && let Some(old) = &mut current {
+            old.terminal_conversations = settings.terminal_conversations;
+            old.replace(&config)?;
         }
         if let Some(temporary) = staged {
             if rebinding || differs {
@@ -892,6 +931,41 @@ mod windows_user;
 mod tests {
     use super::*;
 
+    #[test]
+    fn terminal_service_opt_in_is_explicit_and_legacy_settings_default_to_off() {
+        let mut data = serde_json::json!({
+            "server": "https://ops.example.invalid",
+            "token": "fixture-token",
+            "state_dir": "/ferry",
+            "service_name": "fixture-agent",
+            "user_service": true
+        });
+        let legacy: Settings = serde_json::from_value(data.clone()).unwrap();
+        assert!(!legacy.terminal_conversations);
+        data["terminal_conversations"] = serde_json::json!(true);
+        let settings: Settings = serde_json::from_value(data).unwrap();
+        assert!(settings.terminal_conversations);
+        assert_eq!(
+            serde_json::to_value(settings).unwrap()["terminal_conversations"],
+            true
+        );
+        for (flag, expected) in [
+            ("--terminal-conversations", true),
+            ("--terminal-conversations=false", false),
+        ] {
+            let cli = Cli::parse_from([
+                "service",
+                "install",
+                "--server",
+                "https://ops.example.invalid",
+                flag,
+            ]);
+            assert!(
+                matches!(cli.action, Action::Install { terminal_conversations: Some(enabled), .. } if enabled == expected)
+            );
+        }
+    }
+
     fn scratch() -> std::path::PathBuf {
         tempfile::Builder::new()
             .prefix("runner-service-test-")
@@ -909,6 +983,7 @@ mod tests {
             state_dir: dir.clone(),
             service_name: "fixture-agent".into(),
             user_service: true,
+            terminal_conversations: false,
         };
         settings.store(&dir.join("service.json")).unwrap();
         std::fs::write(
@@ -939,6 +1014,7 @@ mod tests {
             state_dir: dir.clone(),
             service_name: "fixture-agent".into(),
             user_service: true,
+            terminal_conversations: false,
         };
         let path = dir.join("service.json");
         settings.store(&path).unwrap();
@@ -967,6 +1043,7 @@ mod tests {
             state_dir: dir.clone(),
             service_name: "fixture-agent".into(),
             user_service: true,
+            terminal_conversations: false,
         };
         let path = dir.join("service.json");
         original.store(&path).unwrap();
@@ -1021,6 +1098,7 @@ mod tests {
             state_dir: dir.clone(),
             service_name: "fixture-agent".into(),
             user_service: true,
+            terminal_conversations: false,
         };
         settings.store(&dir.join("service.json")).unwrap();
         let other = Settings {
@@ -1046,6 +1124,7 @@ mod tests {
             state_dir: dir.clone(),
             service_name: "fixture-agent".into(),
             user_service: true,
+            terminal_conversations: false,
         };
         let path = dir.join("service.json");
         settings.store(&path).unwrap();
@@ -1068,6 +1147,7 @@ mod tests {
             state_dir: dir.clone(),
             service_name: "first-agent".into(),
             user_service: true,
+            terminal_conversations: false,
         };
         first.store(&dir.join("service.json")).unwrap();
         let other = Settings {

@@ -7,7 +7,7 @@ import { Button } from "../../shared/ui/button";
 import { InlineAlert } from "../../shared/ui/inline-alert";
 import { Input } from "../../shared/ui/input";
 import { randomUUID } from "../../shared/uuid";
-import { AttachmentView, type Attachment } from "./AttachmentView";
+import type { Attachment } from "./AttachmentView";
 import { Composer, type ComposerDraft } from "./Composer";
 import { ConversationMessage } from "./ConversationMarkdown";
 import { conversationText as t } from "./resource-config";
@@ -138,7 +138,7 @@ interface History {
   state: string;
   viewer_id: string;
   members: { id: string; name: string }[];
-  messages: { id: string; prompt: string; sender_name: string; retracted_at?: number; unread?: boolean; attachments: Attachment[] }[];
+  messages: { id: string; prompt: string; sender_name: string; role: string; retracted_at?: number; unread?: boolean; attachments: Attachment[] }[];
 }
 const emptyDraft = { prompt:"", attachments:[] };
 
@@ -210,8 +210,10 @@ function SharedHistory({ endpoint, canSend }: { endpoint: string; canSend: boole
       <div ref={feed} className="dialog-body min-h-0 flex-1 space-y-2 overflow-auto p-1" aria-label={t("messages")}>
         {room.messages.map(message => <article key={message.id} className="min-w-0 rounded-md border p-3" aria-label={message.sender_name}>
           <p className="text-sm font-medium [overflow-wrap:anywhere]">{message.sender_name}</p>
-          <ConversationMessage endpoint={endpoint} streaming={false}>{message.retracted_at ? t("retracted") : message.prompt}</ConversationMessage>
-          {message.attachments.map((attachment, index) => <AttachmentView key={index} attachment={attachment} endpoint={endpoint} />)}
+          <ConversationMessage endpoint={endpoint} streaming={false} attachments={message.attachments}
+            inlineImages={message.role === "assistant" && !message.retracted_at}>
+            {message.retracted_at ? t("retracted") : message.prompt}
+          </ConversationMessage>
         </article>)}
         {outgoing && <article className="rounded-md border p-3 [overflow-wrap:anywhere]">
           <p>{outgoing.text}</p>
@@ -219,7 +221,7 @@ function SharedHistory({ endpoint, canSend }: { endpoint: string; canSend: boole
           {outgoing.failed && <Button type="button" className="min-h-11" onClick={() => void send()}>{t("resendMessage")}</Button>}
         </article>}
       </div>
-      {canSend && <Composer endpoint={endpoint} messageId="shared-channel-message" draft={draft} onChange={setDraft} onSend={send}
+      {canSend && <Composer key={endpoint} endpoint={endpoint} messageId="shared-channel-message" uploadOwner={room.viewer_id} draft={draft} onChange={setDraft} onSend={send}
         disabled={room.state !== "active" || !!outgoing} busy={false} onStop={() => {}} group agents={[]}
         people={room.members.filter(member => member.id !== room.viewer_id)} />}
     </>}

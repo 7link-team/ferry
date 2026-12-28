@@ -122,6 +122,7 @@ fn run_desktop() {
             updater::check_update,
             updater::release_page,
             updater::open_release_page,
+            updater::open_update_feedback,
             updater::install_update,
         ])
         .on_window_event(|window, event| {

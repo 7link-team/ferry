@@ -725,6 +725,42 @@ async fn enqueue(
     Path((_, id)): Path<(String, Id)>,
     Json(input): Json<Enqueue>,
 ) -> Result<Json<Value>> {
+    enqueue_message(s, scope, id, input, None).await
+}
+
+pub(super) async fn enqueue_proposal_feedback(
+    s: AppState,
+    scope: Scope,
+    room: Id,
+    card: Id,
+    source: Id,
+    prompt: String,
+    client_id: String,
+) -> Result<Json<Value>> {
+    enqueue_message(
+        s,
+        scope,
+        room,
+        Enqueue {
+            draft_version: None,
+            client_id,
+            prompt,
+            attachments: vec![],
+            reply_to: Some(source),
+            steer: false,
+        },
+        Some(card),
+    )
+    .await
+}
+
+async fn enqueue_message(
+    s: AppState,
+    scope: Scope,
+    id: Id,
+    input: Enqueue,
+    proposal: Option<Id>,
+) -> Result<Json<Value>> {
     let before = owned(&s.db, &scope, id).await?;
     if !enabled(&s).await? {
         return Err(rejected("conversations.queueUnavailable"));
@@ -755,6 +791,12 @@ async fn enqueue(
     };
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
     let c = owned(&tx, &scope, id).await?;
+    if let Some(card) = proposal {
+        let source = super::actions::feedback_source(&tx, &scope, id, card).await?;
+        if body.reply_to != Some(source.id.into()) {
+            return Err(conflict());
+        }
+    }
     if let Some(result) = previous(&tx, c.id, &body.client_id).await? {
         tx.rollback().await?;
         return Ok(Json(with_result(

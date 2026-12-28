@@ -32,7 +32,11 @@ extension _Controls on _ComposerState {
     final key = msg.clientId;
     final sending =
         msg.state == OutboxState.sending || operations.contains(key);
-    final retry = connected && !composing && !sending;
+    final retry =
+        connected &&
+        !composing &&
+        !sending &&
+        msg.state != OutboxState.discarding;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -115,7 +119,7 @@ extension _Controls on _ComposerState {
           button(
             'common.retry',
             Icons.refresh,
-            connected && !picking && !busy
+            connected && !picking && !busy && !item.removing
                 ? () async {
                     if (await save() && mounted) await upload(item);
                   }
@@ -130,11 +134,8 @@ extension _Controls on _ComposerState {
         button(
           'mobile.removeAttachment',
           Icons.close,
-          editable && progress == null
-              ? () {
-                  redraw(() => files.remove(item));
-                  save();
-                }
+          editable && !item.removing && (progress == null || connected)
+              ? () => removeAttachment(item)
               : null,
         ),
       ],

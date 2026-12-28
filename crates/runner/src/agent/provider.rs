@@ -449,8 +449,8 @@ mod tests {
     #[tokio::test]
     async fn custom_provider_filters_live_and_final_command_output_without_worktrees() {
         let home = tempfile::tempdir().unwrap();
-        let key = uuid::Uuid::new_v4().simple().to_string();
-        let header = uuid::Uuid::new_v4().simple().to_string();
+        let key = format!("k{}", uuid::Uuid::new_v4().simple());
+        let header = format!("h{}h", uuid::Uuid::new_v4().simple());
         let mut credentials = provider("openai_responses", json!({"headers":{"X-Test":header}}));
         credentials.api_key = key.clone();
         let launch = prepare(home.path(), Runtime::Codex, &credentials, Some("m2"))
@@ -461,13 +461,16 @@ mod tests {
         live.start("cmd");
         live.append("cmd", &format!("{}\r\n\n", &key[..8]), &secrets);
         live.append("cmd", &format!("{} {header}\n", &key[8..]), &secrets);
+        // The final h can begin a second header value across a terminal fold.
+        assert!(live.flush().is_none());
+        live.append("cmd", "!", &secrets);
         let Some(ferry_protocol::agent::Event::ToolOutputs { items }) = live.flush() else {
             panic!("expected live command text");
         };
         assert_eq!(items[0].text, "\u{2026} \u{2026}\n");
         assert_eq!(
-            super::super::live_output::final_text(&format!("{key} {header}\n"), &secrets),
-            "\u{2026} \u{2026}\n"
+            super::super::live_output::final_text(&format!("{key} {header}\n!"), &secrets),
+            "\u{2026} \u{2026}\n!"
         );
     }
 

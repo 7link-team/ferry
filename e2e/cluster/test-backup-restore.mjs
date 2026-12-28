@@ -144,6 +144,8 @@ ENTRYPOINT ["/usr/local/bin/ferry-server"]
   const before = await node();
   const browser = new Session(before.certificates.ca);
   await browser.ok('POST', '/api/setup', { ...person, token: installed.match(/#setup=(\w{64})/)[1] });
+  await until(async () => (await browser.ok('GET', '/api/ready')).ready === true,
+    'initial cluster accepts writes after setup');
   const workspace = (await browser.ok('POST', '/api/workspaces', { name: 'Backup workspace', slug: 'backup-workspace' })).id;
   const root = `/api/workspaces/${workspace}`;
   const graph = { engine: 'ferry-graph', schema: 1, nodes: [{ id: 'start', name: 'Start', type: 'core.trigger.manual', type_version: 1, params: { input_schema: { type: 'object', properties: {} } }, position: [0, 0] }], connections: [] };
@@ -243,11 +245,21 @@ exec "$BACKUP_TEST_DOCKER" "$@"
   stopCluster();
   await rm(state, { recursive: true, force: true });
   const restoreArgs = (backup, key) => [...startArgs, '--restore', backup, '--recovery', key, '--passphrase-file', pass];
-  for (const [backup, key] of [[damagedBackup, recovery], [join(incomplete, abandoned.name), recovery], [saved, wrong]]) {
-    assert.notEqual(run(executable, cli(...restoreArgs(backup, key))).status, 0, 'bad restore refused');
-    assert(!existsSync(nodeFile), 'bad restore does not publish node state');
-    assert.notEqual(run('docker', ['inspect', pg]).status, 0, 'bad restore does not start PostgreSQL');
-    for (const volume of volumes) assert.notEqual(run('docker', ['volume', 'inspect', volume]).status, 0);
+  assert.notEqual(run('docker', ['inspect', pg]).status, 0, 'fixture PostgreSQL was removed before restore');
+  for (const [name, backup, key] of [
+    ['damaged dump', damagedBackup, recovery],
+    ['incomplete backup', join(incomplete, abandoned.name), recovery],
+    ['wrong recovery key', saved, wrong],
+  ]) {
+    const rejected = run(executable, cli(...restoreArgs(backup, key)));
+    assert.ifError(rejected.error);
+    assert.notEqual(rejected.status, 0, `${name}: bad restore refused`);
+    const detail = rejected.stderr.trim().slice(-1500);
+    assert(!existsSync(nodeFile), `${name}: bad restore does not publish node state. ${detail}`);
+    assert.notEqual(run('docker', ['inspect', pg]).status, 0, `${name}: bad restore does not start PostgreSQL. ${detail}`);
+    for (const volume of volumes) {
+      assert.notEqual(run('docker', ['volume', 'inspect', volume]).status, 0, `${name}: bad restore does not create ${volume}. ${detail}`);
+    }
   }
 
   ferry(...restoreArgs(saved, recovery));

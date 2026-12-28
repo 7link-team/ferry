@@ -7,7 +7,11 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: Successful Build and release run containing release-dry-run assets
+        description: Completed tag build containing signed assets and their successful worktree acceptance receipt
+        required: true
+        type: string
+      signed_artifact:
+        description: Exact signed artifact name shown in the tag build
         required: true
         type: string
       title:
@@ -22,6 +26,7 @@ on:
 permissions:
   actions: read
   contents: write
+  packages: read
 
 concurrency:
   group: publish-verified-${{ inputs.run_id }}
@@ -34,23 +39,27 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       SOURCE_RUN_ID: ${{ inputs.run_id }}
+      SIGNED_ARTIFACT: ${{ inputs.signed_artifact }}
     steps:
-      - name: Require a successful release build from this repository
+      - name: Require a completed tag build from this repository
         id: source
         shell: bash
         run: |
           [[ "$SOURCE_RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$SIGNED_ARTIFACT" =~ ^release-final-signed-[1-9][0-9]*$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID" > run.json
           node --input-type=module <<'JS'
           import { readFileSync, appendFileSync } from 'node:fs';
           import assert from 'node:assert/strict';
           const run = JSON.parse(readFileSync('run.json', 'utf8'));
           assert.equal(run.status, 'completed');
-          assert.equal(run.conclusion, 'success');
+          assert.ok(['success', 'failure'].includes(run.conclusion));
+          assert.equal(run.event, 'push');
           assert.equal(run.path, '.github/workflows/build.yml');
           assert.equal(run.head_repository.full_name, process.env.GITHUB_REPOSITORY);
           assert.match(run.head_sha, /^[a-f0-9]{40}$/);
-          appendFileSync(process.env.GITHUB_OUTPUT, `sha=${run.head_sha}\n`);
+          assert.match(run.head_branch, /^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/);
+          appendFileSync(process.env.GITHUB_OUTPUT, `sha=${run.head_sha}\ntag=${run.head_branch}\n`);
           JS
       - uses: actions/checkout@v4
         with:
@@ -61,15 +70,48 @@ jobs:
           node-version: "24"
       - uses: actions/download-artifact@v4
         with:
-          name: release-dry-run
+          name: ${{ inputs.signed_artifact }}
           path: release-assets
           run-id: ${{ inputs.run_id }}
           github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-worktree-verified-${{ inputs.signed_artifact }}
+          path: release-acceptance
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-runner-verified-${{ inputs.signed_artifact }}
+          path: release-acceptance
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
       - name: Verify checksums, signatures and artifact manifests
+        env:
+          RELEASE_SHA: ${{ steps.source.outputs.sha }}
+          RELEASE_TAG: ${{ steps.source.outputs.tag }}
         shell: bash
         run: |
-          (cd release-assets && sha256sum --check SHA256SUMS.txt)
           version=$(node -p 'require("./package.json").version')
+          [[ "$RELEASE_TAG" == "v$version" ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)" == "$RELEASE_SHA" ]]
+          checksums_sha256=$(sha256sum release-assets/SHA256SUMS.txt | cut -d ' ' -f 1)
+          jq -e --arg sha "$RELEASE_SHA" --arg tag "$RELEASE_TAG" \
+            --arg artifact "$SIGNED_ARTIFACT" --arg checksums_sha256 "$checksums_sha256" \
+            '. == {sha: $sha, tag: $tag, artifact: $artifact, checksums_sha256: $checksums_sha256, default_enabled: true}' \
+            release-acceptance/worktree-acceptance.json
+          jq -e --arg sha "$RELEASE_SHA" --arg tag "$RELEASE_TAG" \
+            --arg artifact "$SIGNED_ARTIFACT" --arg checksums_sha256 "$checksums_sha256" \
+            '.previous_tag != $tag and (.previous_tag | test("^v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$"))
+              and (del(.previous_tag) == {sha: $sha, tag: $tag, artifact: $artifact, checksums_sha256: $checksums_sha256})' \
+            release-acceptance/runner-acceptance.json
+          (cd release-assets && sha256sum --check --strict SHA256SUMS.txt)
+          test -s release-assets/cluster-update.json
+          test -s release-assets/cluster-update.json.sig
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"
+          python3 .github/scripts/mobile-release.py verify --output release-assets
+          python3 .github/scripts/mobile-release.py verify-flutter-android --output release-assets \
+            --commit "$RELEASE_SHA" --release-tag "v$version"
           node .github/scripts/runner-manifest.mjs release-assets "$version" "$GITHUB_REPOSITORY" --verify
           cp release-assets/latest.json /tmp/verified-latest.json
           node .github/scripts/updater-manifest.mjs release-assets "$version" "$GITHUB_REPOSITORY"
@@ -83,17 +125,53 @@ jobs:
           }
           console.log('PASS every release signature');
           JS
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Require promoted cluster images from the signed catalog
+        env:
+          RELEASE_TAG: ${{ steps.source.outputs.tag }}
+        shell: bash
+        run: |
+          for role in server node; do
+            reference=$(jq -er --arg role "${role}_image" '.cluster[$role]' release-assets/cluster-update.json)
+            published=$(docker buildx imagetools inspect "${reference%@*}:$RELEASE_TAG" --format '{{json .Manifest}}' | jq -er .digest)
+            [[ "$published" == "${reference#*@}" ]]
+          done
       - name: Publish the verified files without rebuilding
         env:
           RELEASE_SHA: ${{ steps.source.outputs.sha }}
+          RELEASE_TAG: ${{ steps.source.outputs.tag }}
           RELEASE_TITLE: ${{ inputs.title }}
           RELEASE_NOTES: ${{ inputs.notes }}
         shell: bash
         run: |
           version=$(node -p 'require("./package.json").version')
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)" == "$RELEASE_SHA" ]]
           printf '%s\n' "$RELEASE_NOTES" > /tmp/release-notes.md
           flags=()
           if [[ "$version" == *-* ]]; then flags+=(--prerelease); fi
           gh release create "v$version" release-assets/* --repo "$GITHUB_REPOSITORY" \
-            --target "$RELEASE_SHA" --title "$RELEASE_TITLE" \
+            --verify-tag --title "$RELEASE_TITLE" \
             --notes-file /tmp/release-notes.md "${flags[@]}"
+      - name: Verify all published release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.source.outputs.tag }}
+        run: |
+          published="$RUNNER_TEMP/published-release"
+          mkdir -p "$published"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern '*' --dir "$published"
+          diff -u <(ls -1 release-assets) <(ls -1 "$published")
+          cmp release-assets/SHA256SUMS.txt "$published/SHA256SUMS.txt"
+          (cd "$published" && sha256sum --check --strict SHA256SUMS.txt)
+      - name: Verify published Flutter Android release assets
+        env:
+          RELEASE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          python3 .github/scripts/mobile-release.py verify-flutter-android --output release-assets \
+            --commit "$RELEASE_SHA" --published-tag "v$version"

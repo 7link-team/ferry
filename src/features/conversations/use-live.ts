@@ -71,7 +71,7 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
   const [history, setHistory] = useState({ endpoint, pending: true });
   const latest = useRef(options);
   latest.current = options;
-  const rendering = useRef<{ started: number; delay: number }>({ started: 0, delay: 100 });
+  const rendering = useRef({ started: 0, settledIn: 0 });
   useLayoutEffect(() => {
     const batch = rendering.current;
     if (batch.started) {
@@ -85,7 +85,7 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
         painted = requestAnimationFrame(() => {
           // Include the follow-up layout caused by asynchronous size observers.
           settled = requestAnimationFrame(() => {
-            batch.delay = Math.max(100, 3 * (performance.now() - started));
+            batch.settledIn = performance.now() - started;
           });
         });
       });
@@ -128,7 +128,7 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
     let stopped = new Set<string>();
 
 
-    function snapshots(items: StepOutput[]) {
+    function snapshots(items: StepOutput[], firstOnStream = false) {
       const subscribed = new Set<string>();
       const requested: [string, string[]][] = outputQuery ? JSON.parse(outputQuery) : [];
       for (const [turn, commands] of requested) {
@@ -136,7 +136,7 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
       }
       const present = new Set(items.map(item => outputKey(item.turn_id, item.item_id)));
       setOutput(previous => {
-        const next = new Map(previous?.endpoint === endpoint ? previous.items : undefined);
+        const next = new Map(!firstOnStream && previous?.endpoint === endpoint ? previous.items : undefined);
         for (const key of next.keys()) {
           if (!present.has(key) || !subscribed.has(key) || stopped.has(key)) next.delete(key);
         }
@@ -150,8 +150,12 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
     }
 
     function renderWait() {
-      const pause = latest.current.watching?.() === false ? 3 : 1;
-      return renderedAt + pause * rendering.current.delay - performance.now();
+      const { settledIn } = rendering.current;
+      // Keep the longer pause offscreen and adapt both intervals if rendering gets expensive.
+      const interval = latest.current.watching?.() === false
+        ? Math.max(300, 9 * settledIn)
+        : Math.max(75, 2 * settledIn);
+      return renderedAt + interval - performance.now();
     }
     function clearRender() {
       clearTimeout(renderTimer);
@@ -302,12 +306,6 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
         if (live.has_more) paging(true);
         const active = live.nodes ?? [];
         running = active.some(node => RUNNING.includes(node.state));
-        // An unchanged answer keeps the same array, so nothing re-renders.
-        const shape = JSON.stringify(active);
-        if (shape !== shown) {
-          shown = shape;
-          setNodes(active);
-        }
         setTruncated(!!live.truncated);
         if (live.revision !== revision) {
           flush();
@@ -316,6 +314,13 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
           revision = live.revision;
         }
         take(live.items ?? [], live.next);
+        // Publish final events before dropping live nodes, so the same pane can
+        // present the final output after a detail request crosses a render.
+        const shape = JSON.stringify(active);
+        if (shape !== shown) {
+          shown = shape;
+          setNodes(active);
+        }
         if (live.has_more) void fill();
         else if (!filling && latest.current.cursor.current >= live.next) paging(false);
         setConnection("");
@@ -349,11 +354,19 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
       stream = source;
       recovering = false;
       let ready = false;
+      let receivedOutput = false;
+      const acceptOutput = (items: StepOutput[]) => {
+        // A reconnect can reach a server with an earlier clock.
+        snapshots(items, !receivedOutput);
+        receivedOutput = true;
+      };
       const dropped = () => {
         if (stream !== source) return;
         flush();
         close();
-        setOutput(undefined);
+        // A selected stream can expire while its command is still running.
+        // Keep its last frame until reauthorization or the next snapshot.
+        if (!selected || !ready) setOutput(undefined);
         if (selected && !ready) {
           connect(true);
           return;
@@ -389,7 +402,7 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
       source.addEventListener("step_outputs", event => {
         if (stream !== source || !selected) return;
         arm();
-        snapshots(JSON.parse(event.data));
+        acceptOutput(JSON.parse(event.data));
       });
       source.addEventListener("events", event => {
         if (stream !== source) return;
@@ -415,7 +428,7 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
         } else if (page.reset) return;
         if (page.has_more) paging(true);
         const fresh = take(page.items, page.next, true);
-        if (selected && page.step_outputs) snapshots(page.step_outputs);
+        if (selected && page.step_outputs) acceptOutput(page.step_outputs);
         // The stream sends its next page while has_more is true. Only a gap needs an HTTP fill.
         if (!page.has_more && !filling && latest.current.cursor.current >= page.next) paging(false);
         if (tools === undefined && fresh.some(item => item.event.type !== "text")) {

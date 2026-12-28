@@ -97,6 +97,17 @@ pub(super) async fn reply_context(
     if parent.retracted_at.is_some() || budget < 256 {
         return Ok(String::new());
     }
+    // A continuation carries the definitively unsent prompt as the new message.
+    // Its reply link anchors that prompt without duplicating it in the context.
+    if parent.prompt == turn.prompt
+        && let Some(source) = turns::Entity::find_by_id(parent.id)
+            .filter(turns::Column::ConversationId.eq(turn.conversation_id))
+            .one(conn)
+            .await?
+        && super::continuations::native_session_missing(&source)
+    {
+        return Ok(String::new());
+    }
     // JSON escaping bounds the quoted material and distinguishes it from instructions.
     let mut text = parent.prompt;
     let limit = budget.saturating_sub(128) / 6;

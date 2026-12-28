@@ -31,7 +31,7 @@ const MAX_COMMENTS: usize = 200;
 pub(super) struct CreateComment {
     client_key: String,
     revision_id: Id,
-    anchor: CommentRange,
+    anchor: Option<CommentRange>,
     body: String,
 }
 
@@ -67,6 +67,11 @@ struct OriginalAnchor {
     #[serde(flatten)]
     anchor: Anchor,
     // The comment's current body can be edited independently of the create request.
+    body_hash: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ReviewAnchor {
     body_hash: String,
 }
 
@@ -113,19 +118,29 @@ async fn replay(
     let Some(row) = existing else {
         return Ok(None);
     };
-    if row.client_key != input.client_key
-        || row.anchor_revision_id != i64::from(input.revision_id)
-        || row.anchor_kind != "lines"
+    if row.client_key != input.client_key || row.anchor_revision_id != i64::from(input.revision_id)
     {
+        return Err(conflict());
+    }
+    let Some(range) = &input.anchor else {
+        let saved = serde_json::from_str::<ReviewAnchor>(&row.anchor_json).ok();
+        return match saved {
+            Some(saved) if row.anchor_kind == "review" && saved.body_hash == body_hash => {
+                Ok(Some(row))
+            }
+            _ => Err(conflict()),
+        };
+    };
+    if row.anchor_kind != "lines" {
         return Err(conflict());
     }
     let original = serde_json::from_str::<OriginalAnchor>(&row.anchor_json)
         .map_err(|_| internal_fault("invalid result review original comment anchor"))?;
     if original.body_hash != body_hash
-        || original.anchor.path != input.anchor.path
-        || original.anchor.side != input.anchor.side
-        || original.anchor.start != input.anchor.start
-        || original.anchor.end != input.anchor.end
+        || original.anchor.path != range.path
+        || original.anchor.side != range.side
+        || original.anchor.start != range.start
+        || original.anchor.end != range.end
     {
         return Err(conflict());
     }
@@ -182,9 +197,13 @@ pub(super) async fn create(
     } else {
         checked(body)?;
         let revision = latest_open_revision(&s.db, &review, input.revision_id).await?;
-        let backend = ArtifactStore::for_state(s).await?;
-        let text = snapshot::read_revision(s, &backend, &scope, review_id, &revision).await?;
-        let anchor = input.anchor.cut(&review.subject_kind, &text)?;
+        let anchor = if let Some(range) = &input.anchor {
+            let backend = ArtifactStore::for_state(s).await?;
+            let text = snapshot::read_revision(s, &backend, &scope, review_id, &revision).await?;
+            Some(range.cut(&review.subject_kind, &text)?)
+        } else {
+            None
+        };
         Some((revision, anchor))
     };
 
@@ -224,7 +243,19 @@ pub(super) async fn create(
     let number = numbers.first().copied().unwrap_or(0) + 1;
     let position_json = serde_json::to_string(&anchor)
         .map_err(|_| internal_fault("serialize result review comment position"))?;
-    let anchor_json = serde_json::to_string(&OriginalAnchor { anchor, body_hash })
+    let (anchor_kind, position_state, anchor_json) = match anchor {
+        Some(anchor) => (
+            "lines",
+            "exact",
+            serde_json::to_string(&OriginalAnchor { anchor, body_hash }),
+        ),
+        None => (
+            "review",
+            "none",
+            serde_json::to_string(&ReviewAnchor { body_hash }),
+        ),
+    };
+    let anchor_json = anchor_json
         .map_err(|_| internal_fault("serialize result review original comment anchor"))?;
     let now = db::now();
     let actor = i64::from(scope.user.id);
@@ -242,11 +273,11 @@ pub(super) async fn create(
         )
         .await?,
         body_by: actor,
-        anchor_kind: "lines".into(),
+        anchor_kind: anchor_kind.into(),
         anchor_revision_id: revision.id,
         anchor_json,
         position_revision_id: revision.id,
-        position_state: "exact".into(),
+        position_state: position_state.into(),
         position_json,
         version: 1,
         created_at: now,

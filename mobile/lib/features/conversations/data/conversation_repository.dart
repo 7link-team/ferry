@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:path/path.dart' as path;
 import 'package:uuid/uuid.dart';
 import '../../../contracts/api.dart';
 import '../../../contracts/conversations.dart';
@@ -40,6 +41,69 @@ class LiveConversationRepository implements ConversationRepository {
   String get _base =>
       '/workspaces/${Uri.encodeComponent(scope.workspaceId)}/conversations';
   String _room(String id) => '$_base/${Uri.encodeComponent(id)}';
+  String _uploadPath(String room, DraftAttachment attachment) =>
+      '${_room(room)}/file-uploads/${path.basenameWithoutExtension(attachment.localPath)}';
+
+  /// Staging assigns a unique UUID to each encrypted copy before it is persisted.
+  /// The same UUID survives draft to outbox handoff and app restarts.
+  Future<Json> uploadAttachment(
+    String room,
+    DraftAttachment file,
+    void Function(int, int)? onProgress,
+  ) async {
+    final epoch = _epoch;
+    final receiptPath = _uploadPath(room, file);
+    var endpoint = receiptPath;
+    try {
+      final receipt = await api.get(receiptPath, userInitiated: true);
+      _check(epoch);
+      switch (receipt['state']) {
+        case 'uploaded':
+          final attachment = asJson(receipt['attachment']);
+          if (attachment['file_id'] == null)
+            throw const FormatException('Missing file id');
+          return attachment;
+        case 'cancelled':
+          throw const ApiException(ApiErrorKind.cancelled);
+        case 'missing':
+          break;
+        default:
+          throw const FormatException('Invalid upload receipt');
+      }
+    } on ApiException catch (error) {
+      if (error.status != 404 && error.status != 405) rethrow;
+      endpoint = '${_room(room)}/files';
+    }
+    _check(epoch);
+    return drafts.staging.withUploadFile(file, (filePath) {
+      _check(epoch);
+      return api.upload(
+        endpoint,
+        filePath: filePath,
+        fileName: file.name,
+        onProgress: onProgress,
+      );
+    });
+  }
+
+  Future<void> cancelAttachment(String room, DraftAttachment file) async {
+    final epoch = _epoch;
+    try {
+      await api.send('DELETE', _uploadPath(room, file));
+    } on ApiException catch (error) {
+      if (error.status != 404 && error.status != 405) rethrow;
+      _check(epoch);
+      final id = file.uploaded?['file_id'];
+      if (id != null) {
+        await api.send(
+          'DELETE',
+          '${_room(room)}/files/${Uri.encodeComponent(id.toString())}',
+        );
+      }
+    }
+    _check(epoch);
+  }
+
   int get _epoch => store is DriftLocalStore
       ? (store as DriftLocalStore).epoch(scope.key)
       : 0;
@@ -175,9 +239,11 @@ class LiveConversationRepository implements ConversationRepository {
             draft: decodeDraft(item),
             state: _sending.contains(item['client_id'])
                 ? OutboxState.sending
-                : item['state'] == 'failed'
-                ? OutboxState.failed
-                : OutboxState.maybeDelivered,
+                : switch (item['state']) {
+                    'failed' => OutboxState.failed,
+                    'discarding' => OutboxState.discarding,
+                    _ => OutboxState.maybeDelivered,
+                  },
             error: item['error'] as String?,
           ),
       ],
@@ -261,13 +327,31 @@ class LiveConversationRepository implements ConversationRepository {
       _retry(conversationId, clientId);
   @override
   Future<void> discard(String conversationId, String clientId) async {
-    if (_sending.contains(clientId)) {
+    if (!_sending.add(clientId)) {
       throw const ApiException(ApiErrorKind.conflict);
     }
-    final row = await _find(conversationId, clientId);
-    if (row != null) {
+    final epoch = _epoch;
+    try {
+      final row = await _find(conversationId, clientId);
+      if (row == null) return;
+      final files = decodeDraft(
+        row,
+      ).attachments.where((file) => file.localPath.endsWith('.stage'));
+      if (files.isNotEmpty &&
+          (row['state'] == 'failed' || row['state'] == 'discarding')) {
+        row['state'] = 'discarding';
+        _check(epoch);
+        await store.writeDocument(scope.key, 'outbox', clientId, row);
+        for (final file in files) {
+          _check(epoch);
+          await cancelAttachment(conversationId, file);
+        }
+      }
+      _check(epoch);
       await _remove(row);
-      await _publish(conversationId);
+    } finally {
+      _sending.remove(clientId);
+      if (!_disposed && epoch == _epoch) await _publish(conversationId);
     }
   }
 
@@ -291,12 +375,15 @@ class LiveConversationRepository implements ConversationRepository {
     Json? body, {
     String method = 'POST',
     String? key,
+    Future<void> Function(int epoch)? beforeSend,
   }) async {
     final epoch = _epoch;
     final lock = key ?? '$id/$path';
     if (!_actions.add(lock)) throw const ApiException(ApiErrorKind.conflict);
     try {
-      _check(_epoch);
+      _check(epoch);
+      if (beforeSend != null) await beforeSend(epoch);
+      _check(epoch);
       await api.send(method, '${_room(id)}/$path', body: body);
     } finally {
       try {
@@ -322,16 +409,126 @@ class LiveConversationRepository implements ConversationRepository {
     String turnId,
     String requestId, {
     required bool allow,
-  }) async {
-    if (allow && beforeAllow != null && !await beforeAllow!()) {
-      throw const ApiException(ApiErrorKind.cancelled);
+    String instruction = '',
+  }) => _once(
+    conversationId,
+    'turns/$turnId/decisions',
+    {'request_id': requestId, 'allow': allow},
+    key: '$conversationId/$turnId/$requestId',
+    beforeSend: allow && beforeAllow != null || instruction.isNotEmpty
+        ? (epoch) async {
+            if (!validApprovalInstruction(instruction)) {
+              throw const ApiException(ApiErrorKind.invalid);
+            }
+            if (allow && beforeAllow != null && !await beforeAllow!()) {
+              throw const ApiException(ApiErrorKind.cancelled);
+            }
+            final text = instruction.trim();
+            if (text.isEmpty) return;
+            try {
+              await _sendApprovalInstruction(
+                conversationId,
+                turnId,
+                requestId,
+                text,
+                epoch,
+              );
+            } on ApiException catch (error) {
+              // The decision has not been sent. The receipt resolves the
+              // instruction's delivery state on an explicit retry.
+              throw ApiException(
+                error.kind,
+                status: error.status,
+                code: error.code,
+                message: error.message,
+              );
+            }
+          }
+        : null,
+  );
+
+  Future<void> _sendApprovalInstruction(
+    String id,
+    String turnId,
+    String requestId,
+    String text,
+    int epoch,
+  ) async {
+    final base = _room(id);
+    // Same FNV-1a key as the web client, so changing clients can still find
+    // an instruction already accepted on another route.
+    var hash = BigInt.parse('6c62272e07bb014262b821756295c58d', radix: 16);
+    final prime = BigInt.parse('1000000000000000000013b', radix: 16);
+    for (final byte in utf8.encode(jsonEncode([turnId, requestId, text]))) {
+      hash = ((hash ^ BigInt.from(byte)) * prime).toUnsigned(128);
     }
-    await _once(
-      conversationId,
-      'turns/$turnId/decisions',
-      {'request_id': requestId, 'allow': allow},
-      key: '$conversationId/$turnId/$requestId',
-    );
+    final clientId = 'approval-${hash.toRadixString(16).padLeft(32, '0')}';
+
+    _check(epoch);
+    final receipt = await api.get('$base/send-receipts/$clientId');
+    _check(epoch);
+    if (receipt['client_id'] != clientId || !receipt.containsKey('id')) {
+      throw const ApiException(ApiErrorKind.unavailable);
+    }
+    if (receipt['id'] case final String id when id.isNotEmpty) return;
+    if (receipt['id'] != null) {
+      throw const ApiException(ApiErrorKind.unavailable);
+    }
+
+    final room = ConversationDetail(await api.get(base));
+    final turn = room.turns.where((turn) => turn.id == turnId).firstOrNull;
+    if (turn == null ||
+        turn.state != 'running' ||
+        turn.ownerId != scope.userId) {
+      throw const ApiException(ApiErrorKind.conflict, code: 'approval_expired');
+    }
+    if (!turn.decisions.any(
+      (decision) =>
+          decision.requestId == requestId &&
+          decision.allowed == null &&
+          decision.resolved == null &&
+          !decision.endedUndecided &&
+          !decision.flag('dispatching') &&
+          !decision.isQuestion,
+    )) {
+      throw const ApiException(ApiErrorKind.conflict, code: 'approval_expired');
+    }
+    _check(epoch);
+    final live = await api.get('$base/live', query: {'after': '0'});
+    if (asJsonList(
+      live['nodes'],
+    ).map(RunNode.new).any((node) => node.turnId == turnId && node.canSteer)) {
+      try {
+        _check(epoch);
+        await api.send(
+          'POST',
+          '$base/turns/${Uri.encodeComponent(turnId)}/steers',
+          body: {'text': text, 'client_id': clientId},
+        );
+        return;
+      } on ApiException catch (error) {
+        if (error.status != 409 || error.maybeDelivered) rethrow;
+      }
+    }
+
+    final body = {'client_id': clientId, 'prompt': text, 'attachments': []};
+    _check(epoch);
+    if (room.str('kind') == 'group') {
+      final agent = turn.str('agent_id');
+      await api.send(
+        'POST',
+        '$base/messages',
+        body: {
+          ...body,
+          'agents': [if (agent.isNotEmpty) agent],
+          'mentions': [],
+        },
+      );
+      return;
+    }
+    // The server checks whether all live nodes can consume the queue. If it
+    // refuses, keep the explanation in the UI and leave the approval open.
+    await api.send('POST', '$base/queue', body: body);
   }
 
   @override
@@ -369,6 +566,13 @@ class LiveConversationRepository implements ConversationRepository {
     {'request_id': requestId, 'action': action},
     key: '$conversationId/$turnId/$requestId',
   );
+  Future<void> continueMissingSession(String conversationId, String turnId) =>
+      _once(
+        conversationId,
+        'turns/${Uri.encodeComponent(turnId)}/continuations',
+        {'client_id': 'native-continuation-$turnId'},
+      );
+
   Future<void> continueDecision(
     String id,
     String turnId,

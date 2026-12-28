@@ -1132,6 +1132,7 @@ async fn on_runner(
     let request = |prompt: String, native_session_id: Option<String>| Request {
         live_output: false,
         live_output_secrets: Default::default(),
+        codex_goal: false,
         claude_background: (runtime == Runtime::Claude).then_some(ClaudeBackground::Unattended),
         binding: Some(binding.clone()),
         runtime: runtime,

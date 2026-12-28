@@ -1551,10 +1551,24 @@ mod tests {
         mixed["info"]["supports_agent_worktree"] = serde_json::json!(false);
         mixed["info"]["registration"] = serde_json::json!("must-not-leak");
         mixed["info"]["installation_id"] = serde_json::json!("prior");
+        let mut legacy_worktree = mixed.clone();
+        legacy_worktree["info"]["supports_agent_worktree"] = serde_json::json!(true);
+        let legacy_owner: Owner = serde_json::from_value(legacy_worktree).unwrap();
+        assert_eq!(legacy_owner.info.unwrap().registration(), "must-not-leak");
+        let mut ordinary = serde_json::to_value(&owner).unwrap();
+        ordinary["info"]["runner_registration"] = serde_json::json!("fixture-fingerprint");
+        let ordinary_owner: Owner = serde_json::from_value(ordinary.clone()).unwrap();
+        assert_eq!(
+            ordinary_owner.info.as_ref().unwrap().registration(),
+            "fixture-fingerprint"
+        );
+        assert_eq!(serde_json::to_value(ordinary_owner).unwrap(), ordinary);
+
         let route = SessionRoute {
             host: "7".into(),
             owner: serde_json::from_value(mixed).unwrap(),
         };
+        assert!(route.owner.info.as_ref().unwrap().registration().is_empty());
         assert_eq!(
             serde_json::to_string(&route).unwrap(),
             format!(r#"{{"host":"7","owner":{owner_bytes}}}"#)
@@ -1609,6 +1623,7 @@ mod tests {
             claude_background: None,
             live_output: false,
             live_output_secrets: Default::default(),
+            codex_goal: false,
         };
         let payload=r#"{"resource_policy":POLICY,"binding":null,"runtime":"codex","cwd":"/project","prompt":"hello","model":null,"native_session_id":null,"permission":"on_request","timeout_seconds":60,"platform_tools":false}"#.replace("POLICY",policy);
         assert_eq!(

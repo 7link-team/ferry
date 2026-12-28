@@ -50,6 +50,8 @@ pub(crate) struct Owners {
     active_fence: std::sync::atomic::AtomicU64,
     #[cfg(all(windows, target_arch = "x86_64"))]
     registry: Mutex<Registry>,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    installation: Mutex<Option<(File, String)>>,
 }
 
 impl Owners {
@@ -66,7 +68,78 @@ impl Owners {
             active_fence: std::sync::atomic::AtomicU64::new(0),
             #[cfg(all(windows, target_arch = "x86_64"))]
             registry: Mutex::new(Registry::default()),
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            installation: Mutex::new(None),
         }
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn has_installation(&self) -> Result<bool> {
+        Ok(self.root.join("installation.id").try_exists()?)
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn installation_id(&self) -> Result<String> {
+        use anyhow::Context;
+        use std::{
+            io::{Read, Write},
+            os::windows::fs::{MetadataExt, OpenOptionsExt},
+        };
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+
+        let mut installation = lock(&self.installation)?;
+        if let Some((_, id)) = installation.as_ref() {
+            return Ok(id.clone());
+        }
+
+        std::fs::create_dir_all(&self.root)?;
+        let metadata = std::fs::symlink_metadata(&self.root)?;
+        ensure!(
+            metadata.is_dir() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+            "invalid terminal installation directory"
+        );
+        let guard = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(self.root.join("installation.lock"))?;
+        ensure!(
+            guard.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+            "invalid terminal installation lock"
+        );
+        guard
+            .try_lock()
+            .context("terminal installation is already in use")?;
+
+        let path = self.root.join("installation.id");
+        if !path.try_exists()? {
+            let (mut file, temp) = tempfile::NamedTempFile::new_in(&self.root)?.into_parts();
+            file.write_all(uuid::Uuid::new_v4().to_string().as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            crate::update::durable_rename(&temp, &path, false)?;
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        ensure!(
+            file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+            "invalid terminal installation identity"
+        );
+        let mut id = String::new();
+        file.take(37).read_to_string(&mut id)?;
+        let uuid = uuid::Uuid::parse_str(&id).context("invalid terminal installation identity")?;
+        ensure!(
+            uuid.get_version() == Some(uuid::Version::Random) && uuid.to_string() == id,
+            "invalid terminal installation identity"
+        );
+        *installation = Some((guard, id.clone()));
+        Ok(id)
     }
 
     pub(crate) fn before_update(&self) -> Result<OwnedRwLockWriteGuard<()>> {
@@ -1626,6 +1699,18 @@ impl Owners {
                     receipt: ChatReceipt { send_id, result },
                 });
             }
+            ViewerAction::ChatDismiss { send_id } => {
+                if stop.load(Ordering::Acquire)
+                    || state.status() != Status::Attached
+                    || !state.rights_current()
+                {
+                    return Ok(ViewerEvent::Closed);
+                }
+                let result = state.chat.dismiss(&send_id);
+                return Ok(ViewerEvent::Chat {
+                    receipt: ChatReceipt { send_id, result },
+                });
+            }
             ViewerAction::ChatPoll { send_id } => {
                 if let Some(challenge) = state.chat.poll(&send_id, &connection, now) {
                     return Ok(ViewerEvent::ChatCheck { challenge });
@@ -1996,6 +2081,18 @@ impl Owners {
 
 #[cfg(all(test, windows, target_arch = "x86_64"))]
 mod tests {
+    #[test]
+    fn terminal_installation_is_exclusive_and_survives_restart() {
+        let state = tempfile::tempdir().unwrap();
+        let owner = Owners::new(state.path());
+        let id = owner.installation_id().unwrap();
+        assert_eq!(owner.installation_id().unwrap(), id);
+        let restarted = Owners::new(state.path());
+        assert!(restarted.installation_id().is_err());
+        drop(owner);
+        assert_eq!(restarted.installation_id().unwrap(), id);
+    }
+
     use super::*;
 
     #[test]

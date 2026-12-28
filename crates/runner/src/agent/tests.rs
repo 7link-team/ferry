@@ -128,6 +128,7 @@ pub(super) fn request(runtime: Runtime) -> Request {
         claude_background: None,
         live_output: false,
         live_output_secrets: Default::default(),
+        codex_goal: false,
     }
 }
 
@@ -1012,6 +1013,157 @@ fn codex_tool_arguments_preserve_native_values_and_absence() {
 }
 
 #[test]
+fn codex_mcp_tool_details_keep_the_step_identity_and_redact_output() {
+    let mut req = request(Runtime::Codex);
+    req.platform_tools = true;
+    req.live_output_secrets.0.push("private-root".into());
+    let mut p = codex_with_request(req);
+    let mut item = json!({
+        "id":"tool-a", "type":"mcpToolCall", "server":"docs", "tool":"read",
+        "arguments":{"path":"README.md"}, "status":"inProgress"
+    });
+    let mut receive = |method, item: &Value| {
+        p.receive(json!({"method":method,"params":{
+            "threadId":"thread-a","turnId":"turn-a","item":item
+        }}))
+        .unwrap()
+        .events
+    };
+    assert!(
+        matches!(receive("item/started", &item).as_slice(), [Event::Tool {
+        item_id, name, state, output: None, ..
+    }] if item_id == "tool-a" && name == "mcp__docs__read" && state == "running")
+    );
+
+    item["status"] = json!("completed");
+    item["durationMs"] = json!(45);
+    item["result"] = json!({"content":[
+        {"type":"text","text":"first"},
+        {"type":"image","data":"ignored-binary"},
+        {"type":"text","text":"private-root/README.md"}
+    ]});
+    assert!(
+        matches!(receive("item/completed", &item).as_slice(), [Event::Tool {
+        item_id, name, state, duration_ms: Some(45), output: Some(output), ..
+    }] if item_id == "tool-a" && name == "mcp__docs__read" && state == "finished"
+        && output.text.starts_with("first\n") && output.text.ends_with("/README.md")
+        && !output.text.contains("private-root") && !output.text.contains("ignored-binary"))
+    );
+
+    item["id"] = json!("tool-b");
+    item["error"] = json!({"message":"tool unavailable"});
+    assert!(
+        matches!(receive("item/completed", &item).as_slice(), [Event::Tool {
+        item_id, state, output: Some(output), ..
+    }] if item_id == "tool-b" && state == "failed" && output.text == "tool unavailable")
+    );
+
+    item["server"] = json!("ferry");
+    item["tool"] = json!("ferry_request");
+    assert!(matches!(
+        receive("item/completed", &item).as_slice(),
+        [Event::Tool { name, output: None, .. }] if name == "mcpToolCall"
+    ));
+}
+
+#[test]
+fn codex_dynamic_tool_reports_the_same_step_with_safe_text_and_failure() {
+    let mut req = request(Runtime::Codex);
+    req.live_output_secrets.0.push("private-root".into());
+    let mut p = codex_with_request(req);
+    let mut item = json!({
+        "id":"lookup-a", "type":"dynamicToolCall", "namespace":"docs",
+        "tool":"lookup", "arguments":{"query":"README"}, "status":"inProgress"
+    });
+    let mut receive = |method, item: &Value| {
+        p.receive(json!({"method":method,"params":{
+            "threadId":"thread-a","turnId":"turn-a","item":item
+        }}))
+        .unwrap()
+        .events
+    };
+    assert!(matches!(
+        receive("item/started", &item).as_slice(),
+        [Event::Tool { item_id, name, state, input: Some(input), output: None, .. }]
+            if item_id == "lookup-a" && name == "dynamic/docs/lookup"
+                && state == "running" && input["query"] == "README"
+    ));
+    item["status"] = json!("completed");
+    item["success"] = json!(false);
+    item["durationMs"] = json!(27);
+    item["contentItems"] = json!([
+        {"type":"inputImage","imageUrl":"data:image/png;base64,omitted"},
+        {"type":"inputText","text":"File unavailable at private-root/README.md"}
+    ]);
+    assert!(matches!(
+        receive("item/completed", &item).as_slice(),
+        [Event::Tool { item_id, name, state, duration_ms: Some(27), output: Some(output), .. }]
+            if item_id == "lookup-a" && name == "dynamic/docs/lookup"
+                && state == "failed" && output.text.ends_with("/README.md")
+                && !output.text.contains("private-root") && !output.text.contains("base64")
+    ));
+}
+
+#[test]
+fn codex_plan_uses_the_nonempty_final_document() {
+    let mut p = codex_with_request(request(Runtime::Codex));
+    let mut receive = |method, text| {
+        p.receive(json!({"method":method,"params":{
+            "threadId":"thread-a","turnId":"turn-a",
+            "item":{"id":"plan-a","type":"plan","text":text}
+        }}))
+        .unwrap()
+        .events
+    };
+    assert!(receive("item/started", "Draft").is_empty());
+    assert!(receive("item/completed", "  ").is_empty());
+    assert!(matches!(
+        receive("item/completed", "1. Review the config\n2. Run tests").as_slice(),
+        [Event::Tool { item_id, name, state, output: Some(output), .. }]
+            if item_id == "plan-a" && name == "plan" && state == "finished"
+                && output.text == "1. Review the config\n2. Run tests"
+    ));
+}
+
+#[test]
+fn codex_web_search_keeps_one_step_and_reports_the_action() {
+    let mut p = codex_with_request(request(Runtime::Codex));
+    let mut receive = |method, query, action| {
+        p.receive(json!({"method":method,"params":{
+            "threadId":"thread-a","turnId":"turn-a",
+            "item":{"type":"webSearch","id":"search-a","query":query,"action":action}
+        }}))
+        .unwrap()
+        .events
+    };
+    let started = receive("item/started", "", Value::Null);
+    assert!(
+        matches!(started.as_slice(), [Event::Tool { item_id, name, state, input: None, .. }]
+        if item_id == "search-a" && name == "WebSearch" && state == "running")
+    );
+    for (action, expected) in [
+        (
+            json!({"type":"search","query":"release notes"}),
+            json!({"query":"release notes","action":{"type":"search"}}),
+        ),
+        (
+            json!({"type":"openPage","url":"https://example.test/releases"}),
+            json!({"url":"https://example.test/releases","action":{"type":"openPage"}}),
+        ),
+        (
+            json!({"type":"findInPage","url":"https://example.test/releases","pattern":"package"}),
+            json!({"url":"https://example.test/releases","pattern":"package","action":{"type":"findInPage"}}),
+        ),
+    ] {
+        let completed = receive("item/completed", "", action);
+        assert!(
+            matches!(completed.as_slice(), [Event::Tool { item_id, name, state, input: Some(input), .. }]
+            if item_id == "search-a" && name == "WebSearch" && state == "finished" && *input == expected)
+        );
+    }
+}
+
+#[test]
 fn claude_tool_arguments_preserve_the_tool_input() {
     let mut p = protocol::Protocol::new(request(Runtime::Claude), "args".into());
     p.receive(json!({"type":"control_response","response":{"request_id":"initialize","subtype":"success"}})).unwrap();
@@ -1196,6 +1348,132 @@ fn native_resume_is_explicit_and_different_identity_is_rejected() {
             );
         }
     }
+}
+
+#[test]
+fn codex_missing_native_session_requires_the_exact_resume_response() {
+    const ID: &str = "52c73eed-f4e6-4c4c-9b09-102455d319d05";
+    let message = format!("no rollout found for thread id {ID}");
+    for (resuming, code, text, extra, expected) in [
+        (
+            true,
+            -32600,
+            message.clone(),
+            Value::Null,
+            FailureCause::NativeSessionMissing,
+        ),
+        (
+            false,
+            -32600,
+            message.clone(),
+            Value::Null,
+            FailureCause::BadRequest,
+        ),
+        (
+            true,
+            -32602,
+            message.clone(),
+            Value::Null,
+            FailureCause::BadRequest,
+        ),
+        (
+            true,
+            -32600,
+            format!("{message} "),
+            Value::Null,
+            FailureCause::BadRequest,
+        ),
+        (
+            true,
+            -32600,
+            "no rollout found for thread id someone-else".into(),
+            Value::Null,
+            FailureCause::BadRequest,
+        ),
+        (
+            true,
+            -32600,
+            message.clone(),
+            json!({"action":"relogin"}),
+            FailureCause::SignInRequired,
+        ),
+    ] {
+        let mut req = request(Runtime::Codex);
+        req.native_session_id = resuming.then(|| ID.into());
+        let mut p = protocol::Protocol::new(req, "resume".into());
+        p.receive(json!({"id":0,"result":{}})).unwrap();
+        let step = p
+            .receive(json!({"id":1,"error":{"code":code,"message":text,"data":extra}}))
+            .unwrap();
+        assert_eq!(step.done, Some(Outcome::Failed));
+        assert_eq!(p.cause, Some(expected));
+        assert!(step.writes.is_empty());
+        assert!(step.events.is_empty());
+    }
+    let mut req = request(Runtime::Codex);
+    req.native_session_id = Some(ID.into());
+    let mut p = protocol::Protocol::new(req, "after-input".into());
+    p.receive(json!({"id":0,"result":{}})).unwrap();
+    let bound = p
+        .receive(json!({"id":1,"result":{"thread":{"id":ID}}}))
+        .unwrap();
+    assert_eq!(bound.writes[0]["method"], "turn/start");
+    p.receive(json!({"id":2,"error":{"code":-32600,"message":message}}))
+        .unwrap();
+    assert_eq!(p.cause, Some(FailureCause::BadRequest));
+}
+
+#[test]
+fn claude_missing_native_session_is_rejected_before_binding_or_prompt() {
+    const ID: &str = "f101e781-7f58-44ee-b7f6-63a1a4373c63";
+    let mut req = request(Runtime::Claude);
+    req.native_session_id = Some(ID.into());
+    let frame = json!({
+        "type":"result", "subtype":"error_during_execution", "is_error":true,
+        "session_id":ID, "errors":[format!("No conversation found with session ID: {ID}")]
+    });
+    let mut p = protocol::Protocol::new(req.clone(), "resume".into());
+    let step = p.receive(frame.clone()).unwrap();
+    assert_eq!(step.done, Some(Outcome::Failed));
+    assert_eq!(p.cause, Some(FailureCause::NativeSessionMissing));
+    assert!(step.events.is_empty());
+    assert!(step.writes.is_empty());
+
+    for (field, invalid) in [
+        (
+            "errors",
+            json!(["No conversation found with session ID: another"]),
+        ),
+        ("errors", json!([frame["errors"][0], "other failure"])),
+        ("subtype", json!("other_failure")),
+    ] {
+        let mut p = protocol::Protocol::new(req.clone(), "ambiguous".into());
+        let mut value = frame.clone();
+        value[field] = invalid;
+        assert_eq!(
+            p.receive(value).err().unwrap().to_string(),
+            "Claude completed without valid session or with unresolved approval"
+        );
+        assert_ne!(p.cause, Some(FailureCause::NativeSessionMissing), "{field}");
+    }
+
+    let mut p = protocol::Protocol::new(req.clone(), "subagent-result".into());
+    let mut subagent = frame.clone();
+    subagent["parent_tool_use_id"] = json!("subagent");
+    assert!(p.receive(subagent).unwrap().done.is_none());
+    assert_ne!(p.cause, Some(FailureCause::NativeSessionMissing));
+
+    let mut p = protocol::Protocol::new(req.clone(), "different-session".into());
+    let mut other = frame.clone();
+    other["session_id"] = json!("another");
+    assert!(p.receive(other).is_err());
+    assert_ne!(p.cause, Some(FailureCause::NativeSessionMissing));
+
+    let mut p = protocol::Protocol::new(req, "after-handshake".into());
+    let prompt = p.receive(json!({"type":"control_response","response":{"request_id":"initialize","subtype":"success"}})).unwrap();
+    assert_eq!(prompt.writes[0]["type"], "user");
+    p.receive(frame).unwrap();
+    assert_ne!(p.cause, Some(FailureCause::NativeSessionMissing));
 }
 
 #[test]
@@ -2635,6 +2913,7 @@ fn p2_claude_recorded_partials_match_whole_frames() {
             vec![("main", "Delegating."), ("reply", "Finished.")],
         ),
     ] {
+        let reports_thinking = fixture.contains("thinking_delta");
         let replay = |partials: bool| {
             let mut driver = claude_partials_driver();
             driver
@@ -2642,6 +2921,7 @@ fn p2_claude_recorded_partials_match_whole_frames() {
                 .unwrap();
             let mut deltas = Vec::new();
             let mut complete = Vec::new();
+            let mut thinking = Vec::new();
             for line in fixture.lines() {
                 let value: serde_json::Value = serde_json::from_str(line).unwrap();
                 if !partials && value["type"] == "stream_event" {
@@ -2658,15 +2938,37 @@ fn p2_claude_recorded_partials_match_whole_frames() {
                         } => {
                             deltas.push((item_id, text));
                         }
+                        Event::Tool {
+                            item_id,
+                            name,
+                            state,
+                            input: None,
+                            output: None,
+                            parent_item_id: None,
+                            ..
+                        } if name == "thinking" && state == "running" => {
+                            thinking.push(item_id);
+                        }
                         event => complete.push(serde_json::to_value(event).unwrap()),
                     }
                 }
             }
-            (deltas, complete)
+            (deltas, complete, thinking)
         };
-        let (no_deltas, whole) = replay(false);
-        let (deltas, streamed) = replay(true);
-        assert!(no_deltas.is_empty());
+        let (no_deltas, whole, no_thinking) = replay(false);
+        let (deltas, streamed, thinking) = replay(true);
+        assert!(no_deltas.is_empty() && no_thinking.is_empty());
+        if reports_thinking {
+            assert_eq!(thinking, ["thought:thinking:1"]);
+            let summary = streamed
+                .iter()
+                .find(|event| event["item_id"] == thinking[0])
+                .unwrap();
+            assert_eq!(summary["output"]["text"], "Summary");
+            assert_eq!(summary["state"], "finished");
+        } else {
+            assert!(thinking.is_empty());
+        }
         assert_eq!(
             deltas
                 .iter()
@@ -2676,6 +2978,148 @@ fn p2_claude_recorded_partials_match_whole_frames() {
         );
         assert_eq!(streamed, whole);
     }
+}
+
+#[test]
+fn claude_thinking_status_is_replay_safe_and_never_publishes_partial_content() {
+    let mut driver = claude_partials_driver();
+    driver
+        .receive(json!({"type":"system","session_id":"session"}))
+        .unwrap();
+    let stream = |uuid, parent, event| json!({"type":"stream_event","session_id":"session","uuid":uuid,"parent_tool_use_id":parent,"event":event});
+    let start = |uuid, parent, id| {
+        stream(
+            uuid,
+            parent,
+            json!({"type":"message_start","message":{"id":id}}),
+        )
+    };
+    let block = |uuid, parent| {
+        stream(
+            uuid,
+            parent,
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"raw at start"}}),
+        )
+    };
+    let final_thought = |uuid, parent, id, text| json!({"type":"assistant","session_id":"session","uuid":uuid,"parent_tool_use_id":parent,"message":{"id":id,"content":[{"type":"thinking","thinking":text,"signature":"final signature"}]}});
+    assert!(
+        driver
+            .receive(start("main-start", None, "main"))
+            .unwrap()
+            .events
+            .is_empty()
+    );
+    let opened = driver.receive(block("main-block", None)).unwrap().events;
+    let [
+        Event::Tool {
+            item_id,
+            name,
+            state,
+            input: None,
+            output: None,
+            parent_item_id: None,
+            ..
+        },
+    ] = opened.as_slice()
+    else {
+        panic!("expected only the status of an open thought");
+    };
+    assert_eq!((name.as_str(), state.as_str()), ("thinking", "running"));
+    for frame in [
+        start("main-start", None, "main"),
+        block("main-block", None),
+        start("child-start", Some("spawn"), "main"),
+        block("child-block", Some("spawn")),
+        stream(
+            "raw",
+            None,
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"raw delta"}}),
+        ),
+        stream(
+            "signed",
+            None,
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"stream signature"}}),
+        ),
+    ] {
+        assert!(driver.receive(frame).unwrap().events.is_empty());
+    }
+    let child = driver
+        .receive(final_thought(
+            "child-final",
+            Some("spawn"),
+            "main",
+            "Child summary",
+        ))
+        .unwrap()
+        .events;
+    assert!(
+        matches!(&child[..], [Event::Tool { item_id: child_id, parent_item_id: Some(parent), output: Some(output), .. }]
+        if child_id != item_id && parent == "spawn" && output.text == "Child summary")
+    );
+    let final_frame = final_thought("main-final", None, "main", "Main summary");
+    let completed = driver.receive(final_frame.clone()).unwrap();
+    assert_eq!(
+        thought(&completed.events),
+        [(item_id.clone(), "Main summary".into())]
+    );
+    assert!(driver.receive(final_frame).unwrap().events.is_empty());
+
+    driver
+        .receive(start("closing-start", None, "closing"))
+        .unwrap();
+    let closing = driver.receive(block("closing-block", None)).unwrap().events;
+    let [
+        Event::Tool {
+            item_id: closing_id,
+            ..
+        },
+    ] = closing.as_slice()
+    else {
+        panic!("expected an open thought before its block stop");
+    };
+    let stop = stream(
+        "block-stop",
+        None,
+        json!({"type":"content_block_stop","index":0}),
+    );
+    let settled = driver.receive(stop.clone()).unwrap().events;
+    assert!(
+        matches!(&settled[..], [Event::Tool { item_id, state, output: None, .. }]
+        if item_id == closing_id && state == "finished")
+    );
+    assert!(driver.receive(stop).unwrap().events.is_empty());
+    let late = driver
+        .receive(final_thought(
+            "closing-final",
+            None,
+            "closing",
+            "Late summary",
+        ))
+        .unwrap();
+    assert_eq!(
+        thought(&late.events),
+        [(closing_id.clone(), "Late summary".into())]
+    );
+
+    driver.receive(start("next-start", None, "next")).unwrap();
+    let next = driver.receive(block("next-block", None)).unwrap().events;
+    let [
+        Event::Tool {
+            item_id: next_id,
+            output: None,
+            ..
+        },
+    ] = next.as_slice()
+    else {
+        panic!("expected the next open thought");
+    };
+    let closed = driver
+        .receive(
+            json!({"type":"result","session_id":"session","subtype":"success","is_error":false}),
+        )
+        .unwrap();
+    assert!(matches!(&closed.events[..],
+        [Event::Tool { item_id, state, input: None, output: None, .. }] if item_id == next_id && state == "finished"));
 }
 
 #[test]
@@ -3111,7 +3555,34 @@ fn codex_file_change_carries_diff() {
     let (state, output, _, _) = last_tool(&events, "patch-1");
     assert_eq!(state, "finished");
     let diff = output.unwrap().diff.unwrap();
-    assert!(diff.contains("src/session.ts") && diff.contains("+const ttl = 3;"));
+    assert_eq!(
+        diff,
+        "--- a/src/session.ts\n+++ b/src/session.ts\n@@ -1 +1 @@\n-const ttl = 2;\n+const ttl = 3;\n"
+    );
+}
+
+#[test]
+fn codex_file_change_keeps_each_update_under_its_own_path() {
+    let (mut protocol, _) = codex_fixture();
+    let step = protocol
+        .receive(json!({"method":"item/completed","params":{
+            "threadId":"thread-a", "turnId":"turn-a", "item":{
+                "id":"patch-2", "type":"fileChange", "status":"completed",
+                "changes":[
+                    {"path":"src/first.ts", "kind":{"type":"update"}, "diff":"@@ -1 +1 @@\n-a\n+b"},
+                    {"path":"src/second file.ts", "kind":{"type":"update"}, "diff":"@@ -1 +1 @@\n-c\n+d"}
+                ]
+            }
+        }}))
+        .unwrap();
+    let (_, output, _, _) = last_tool(&step.events, "patch-2");
+    assert_eq!(
+        output.unwrap().diff.as_deref(),
+        Some(concat!(
+            "--- a/src/first.ts\n+++ b/src/first.ts\n@@ -1 +1 @@\n-a\n+b\n",
+            "--- a/src/second file.ts\n+++ b/src/second file.ts\n@@ -1 +1 @@\n-c\n+d"
+        ))
+    );
 }
 
 #[test]
@@ -3408,6 +3879,148 @@ fn effort_reaches_claude_and_codex_only_when_chosen() {
     };
     assert!(start(None).get("effort").is_none());
     assert_eq!(start(Some("max"))["effort"], "max");
+}
+
+fn codex_goal_fixture(thread: &str) -> serde_json::Value {
+    json!({
+        "threadId": thread,
+        "objective": "Finish the remaining work",
+        "status": "budgetLimited",
+        "tokensUsed": 1024,
+        "tokenBudget": 1024,
+        "timeUsedSeconds": 18,
+    })
+}
+
+#[test]
+fn codex_goal_requires_negotiation_and_reads_after_binding() {
+    for enabled in [false, true] {
+        let mut request = request(Runtime::Codex);
+        request.codex_goal = enabled;
+        let mut driver = protocol::Protocol::new(request, "goal-read".into());
+        let startup = driver.receive(json!({"id":0,"result":{}})).unwrap();
+        assert!(
+            startup
+                .writes
+                .iter()
+                .all(|rpc| rpc["method"] != "thread/goal/get")
+        );
+        let bound = driver
+            .receive(json!({"id":1,"result":{"thread":{"id":"thread-a"}}}))
+            .unwrap();
+        assert_eq!(bound.writes[0]["method"], "turn/start");
+        assert_eq!(bound.writes.len(), if enabled { 2 } else { 1 });
+        if enabled {
+            assert_eq!(
+                bound.writes[1],
+                json!({"id":3,"method":"thread/goal/get","params":{"threadId":"thread-a"}})
+            );
+            let snapshot = driver
+                .receive(json!({"id":3,"result":{"goal":codex_goal_fixture("thread-a")}}))
+                .unwrap();
+            assert!(matches!(
+                snapshot.events.as_slice(),
+                [Event::NativeGoal { native_session_id, goal: Some(goal) }]
+                if native_session_id == "thread-a"
+                    && goal.objective == "Finish the remaining work"
+                    && goal.status == NativeGoalStatus::BudgetLimited
+                    && goal.tokens_used == 1024
+                    && goal.token_budget == Some(1024)
+                    && goal.time_used_seconds == 18
+            ));
+        } else {
+            let unsolicited = driver
+                .receive(json!({"method":"thread/goal/cleared","params":{"threadId":"thread-a"}}))
+                .unwrap();
+            assert!(unsolicited.events.is_empty());
+        }
+    }
+}
+
+#[test]
+fn codex_goal_response_is_optional_and_only_successful_empty_snapshots_clear() {
+    let mut request = request(Runtime::Codex);
+    request.codex_goal = true;
+    for (message, clears) in [
+        (
+            json!({"id":3,"error":{"code":-32601,"message":"Method not found"}}),
+            false,
+        ),
+        (json!({"id":3,"result":null}), false),
+        (
+            json!({"id":3,"result":{"goal":codex_goal_fixture("foreign-thread")}}),
+            false,
+        ),
+        (json!({"id":3,"result":{"goal":null}}), true),
+        (json!({"id":3,"result":{}}), true),
+    ] {
+        let mut driver = codex_with_request(request.clone());
+        let step = driver.receive(message).unwrap();
+        assert!(step.done.is_none());
+        if clears {
+            assert!(matches!(
+                step.events.as_slice(),
+                [Event::NativeGoal { native_session_id, goal: None }]
+                    if native_session_id == "thread-a"
+            ));
+        } else {
+            assert!(step.events.is_empty());
+        }
+    }
+}
+
+#[test]
+fn codex_goal_notifications_scope_updates_and_supersede_the_initial_read() {
+    let mut request = request(Runtime::Codex);
+    request.codex_goal = true;
+    let mut driver = codex_with_request(request);
+    for line in include_str!("fixtures/codex-subagent.jsonl")
+        .lines()
+        .take(3)
+    {
+        driver.receive(serde_json::from_str(line).unwrap()).unwrap();
+    }
+
+    let goal = codex_goal_fixture("thread-a");
+    let mut invalid_counter = goal.clone();
+    invalid_counter["tokensUsed"] = json!(-1);
+    let mut large_goal = goal.clone();
+    large_goal["objective"] = json!("x".repeat(16 * 1024 + 1));
+    for params in [
+        json!({"threadId":"child","turnId":"turn-b","goal":codex_goal_fixture("child")}),
+        json!({"threadId":"thread-a","goal":codex_goal_fixture("child")}),
+        json!({"threadId":"thread-a","turnId":"wrong-turn","goal":goal}),
+        json!({"threadId":"thread-a","turnId":4,"goal":goal}),
+        json!({"threadId":"thread-a","goal":invalid_counter}),
+        json!({"threadId":"thread-a","goal":large_goal}),
+    ] {
+        let step = driver
+            .receive(json!({"method":"thread/goal/updated","params":params}))
+            .unwrap();
+        assert!(step.events.is_empty());
+    }
+
+    let updated = driver
+        .receive(json!({"method":"thread/goal/updated","params":{
+            "threadId":"thread-a","turnId":"turn-a","goal":goal
+        }}))
+        .unwrap();
+    assert!(matches!(
+        updated.events.as_slice(),
+        [Event::NativeGoal { goal: Some(_), .. }]
+    ));
+    let stale = driver
+        .receive(json!({"id":3,"result":{"goal":null}}))
+        .unwrap();
+    assert!(stale.events.is_empty());
+
+    let cleared = driver
+        .receive(json!({"method":"thread/goal/cleared","params":{"threadId":"thread-a"}}))
+        .unwrap();
+    assert!(matches!(
+        cleared.events.as_slice(),
+        [Event::NativeGoal { goal: None, .. }]
+    ));
 }
 
 #[test]

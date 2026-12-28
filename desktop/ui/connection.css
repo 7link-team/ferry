@@ -42,6 +42,21 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflo
 .updates select:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
 .updates { overflow-wrap: anywhere; }
 .updates #notice-action { background: var(--primary); color: var(--primary-foreground); }
+.update-feedback { margin-top: 12px; }
+.update-feedback summary { cursor: pointer; padding-block: 10px; }
+.update-feedback label { display: block; }
+.update-feedback textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px;
+  resize: vertical;
+  background: var(--card);
+  color: var(--card-foreground);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font: inherit;
+}
+.update-feedback textarea:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
 @media (max-width: 767px) {
   .notice-controls { align-items: stretch; flex-direction: column; }
   .updates button { width: 100%; margin-inline: 0; }

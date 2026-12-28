@@ -227,6 +227,7 @@ async fn execute(
         binding,
         evidence,
         result_view,
+        status_fallback,
         ..
     } = &q
     {
@@ -236,13 +237,17 @@ async fn execute(
         let mut r = book.record(&owner)?;
         r.check_binding(binding)?;
         r.verify_environment()?;
-        let p = if *result_view {
-            ensure!(!evidence, "mismatch");
-            diff::result_preview(&r, || {})?
+        let preview = if *result_view {
+            ensure!(!evidence && !status_fallback, "mismatch");
+            diff::result_preview(&r, || {})
         } else if *evidence {
-            diff::evidence_preview(&r)?
+            diff::evidence_preview(&r)
         } else {
-            diff::preview(&r)?
+            diff::preview(&r)
+        };
+        let p = match preview {
+            Err(error) if *status_fallback => diff::status(&r).or(Err(error))?,
+            result => result?,
         };
         r.head = p.head_oid.clone().context("unknown")?;
         journal::update(state, |b| {
@@ -250,6 +255,27 @@ async fn execute(
             Ok(())
         })?;
         return Ok(p);
+    }
+    if let Request::IndexPreview {
+        binding,
+        expected_head,
+        index_token,
+        kind,
+        path,
+        ..
+    } = &q
+    {
+        let _lock = identity::lock(state, &owner.key())?;
+        let book = journal::load(state)?;
+        book.idle(&owner)?;
+        let r = book.record(&owner)?;
+        r.check_binding(binding)?;
+        r.verify_environment()?;
+        let proof = index::path_token(&r, *kind, path, expected_head, index_token)?;
+        return Ok(Response {
+            path_token: Some(proof),
+            ..Default::default()
+        });
     }
     let fingerprint = q.fingerprint();
     ensure!(v["fingerprint"] == fingerprint, "mismatch");
@@ -262,10 +288,52 @@ async fn execute(
     ) {
         permit(socket, &owner, id, generation, &fingerprint).await?;
     }
-    if let Some(result) = journal::replay(state, &owner, action, id, generation, &fingerprint)? {
-        return Ok(evidence(result));
+    if let Some((result, index_outcome)) =
+        journal::replay(state, &owner, action, id, generation, &fingerprint)?
+    {
+        let mut response = evidence(result);
+        response.index_outcome = index_outcome;
+        return Ok(response);
     }
     let j = Job::begin(state, &owner, action, id, generation, &fingerprint)?;
+    if let Request::IndexUpdate {
+        binding,
+        expected_head,
+        index_token,
+        kind,
+        path,
+        path_token,
+        ..
+    } = &q
+    {
+        let result = (|| {
+            let book = journal::load(state)?;
+            let r = book.record(&owner)?;
+            r.check_binding(binding)?;
+            r.verify_environment()?;
+            index::apply(
+                &j,
+                &r,
+                index::Selection {
+                    action: *kind,
+                    path,
+                    head_oid: expected_head,
+                    index_token,
+                    path_token,
+                },
+            )
+        })();
+        return match result {
+            Ok(outcome) => {
+                j.end_index(outcome)?;
+                Ok(Response {
+                    index_outcome: Some(outcome),
+                    ..Default::default()
+                })
+            }
+            Err(error) => complete(&j, Err(error)),
+        };
+    }
     let result: Result<Evidence> = async {
         let book = journal::load(state)?;
         match q {

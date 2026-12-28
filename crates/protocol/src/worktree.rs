@@ -191,6 +191,54 @@ pub struct OrphanEvidence {
     pub place: OrphanPlace,
 }
 
+pub const STATUS_PATH_LIMIT: usize = 200;
+pub const STATUS_BYTE_LIMIT: usize = 128 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum StatusPaths {
+    Complete { paths: Vec<String> },
+    Truncated { paths: Vec<String> },
+    Unknown,
+}
+
+impl StatusPaths {
+    fn valid(&self) -> bool {
+        match self {
+            Self::Complete { paths } | Self::Truncated { paths } => {
+                paths.len() <= STATUS_PATH_LIMIT
+                    && paths.iter().map(String::len).sum::<usize>() <= STATUS_BYTE_LIMIT
+                    && paths.iter().all(|p| {
+                        !p.is_empty() && p.len() <= 4096 && !p.chars().any(char::is_control)
+                    })
+            }
+            Self::Unknown => true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorktreeStatus {
+    pub conflicts: StatusPaths,
+    pub staged: StatusPaths,
+    pub untracked: StatusPaths,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IndexKind {
+    Stage,
+    Unstage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IndexOutcome {
+    Applied,
+    NotApplied,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Response {
@@ -263,6 +311,18 @@ pub struct Response {
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
+    pub path_token: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub index_outcome: Option<IndexOutcome>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub files: Option<Vec<FileChange>>,
     #[serde(
         default,
@@ -282,6 +342,12 @@ pub struct Response {
         skip_serializing_if = "Option::is_none"
     )]
     pub result_diff: Option<ResultDiff>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub worktree_status: Option<WorktreeStatus>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -465,6 +531,8 @@ pub enum Request {
         evidence: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         result_view: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        status_fallback: bool,
     },
     OrphanEvidence {
         request_id: String,
@@ -483,6 +551,44 @@ pub enum Request {
             skip_serializing_if = "Option::is_none"
         )]
         recorded_head: Option<String>,
+    },
+    IndexPreview {
+        request_id: String,
+        installation_id: String,
+        workspace_id: String,
+        host_id: String,
+        conversation_id: String,
+        chat_agent_id: String,
+        agent_id: String,
+        runtime: Runtime,
+        tree: Tree,
+        start_oid: String,
+        binding: Binding,
+        expected_head: String,
+        index_token: String,
+        kind: IndexKind,
+        path: String,
+    },
+    IndexUpdate {
+        request_id: String,
+        installation_id: String,
+        workspace_id: String,
+        host_id: String,
+        conversation_id: String,
+        chat_agent_id: String,
+        agent_id: String,
+        runtime: Runtime,
+        tree: Tree,
+        start_oid: String,
+        binding: Binding,
+        expected_head: String,
+        index_token: String,
+        kind: IndexKind,
+        path: String,
+        operation_id: String,
+        generation: i64,
+        fingerprint: String,
+        path_token: String,
     },
     Commit {
         request_id: String,
@@ -551,7 +657,7 @@ fn original_action<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::
     let action = String::deserialize(d)?;
     if matches!(
         action.as_str(),
-        "create" | "commit" | "remove" | "turn" | "recycle" | "restore"
+        "create" | "commit" | "remove" | "turn" | "recycle" | "restore" | "index_update"
     ) {
         Ok(action)
     } else {
@@ -596,6 +702,10 @@ pub(crate) fn response<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Respons
                 (original, phase),
                 ("create", "reserve" | "branch" | "register" | "checkout")
                     | ("commit", "object" | "ref")
+                    | (
+                        "index_update",
+                        "index_publish" | "index_applied" | "index_not_applied"
+                    )
                     | ("remove", "remove")
                     | ("turn", "started" | "finished")
                     | (
@@ -615,7 +725,7 @@ pub(crate) fn response<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Respons
     let action = r.operation.as_str();
     let leased = matches!(
         action,
-        "create" | "commit" | "remove" | "inspect" | "recycle" | "restore"
+        "create" | "commit" | "remove" | "inspect" | "recycle" | "restore" | "index_update"
     );
     let valid_id = leased == r.operation_id.is_some()
         && leased == r.generation.is_some()
@@ -628,10 +738,13 @@ pub(crate) fn response<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Respons
         r.base_info.is_some(),
         r.binding.is_some(),
         r.index_token.is_some(),
+        r.path_token.is_some(),
+        r.index_outcome.is_some(),
         r.files.is_some(),
         r.truncated.is_some(),
         r.staged_complete.is_some(),
         r.result_diff.is_some(),
+        r.worktree_status.is_some(),
         r.orphan_evidence.is_some(),
         r.commit_oid.is_some(),
         r.branch_kept.is_some(),
@@ -677,6 +790,12 @@ pub(crate) fn response<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Respons
                                     file.omitted.is_some()
                                 }
                             })
+                    } else if let Some(status) = &r.worktree_status {
+                        count == 2
+                            && r.head_oid.is_some()
+                            && status.conflicts.valid()
+                            && status.staged.valid()
+                            && status.untracked.valid()
                     } else {
                         count == 4 + usize::from(r.staged_complete.is_some())
                             && r.head_oid.is_some()
@@ -703,6 +822,16 @@ pub(crate) fn response<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Respons
                 "orphan_evidence" => count == 1 && r.orphan_evidence.is_some(),
                 "create" => count == 2 && r.binding.is_some() && r.head_oid.is_some(),
                 "commit" => count == 1 && r.commit_oid.is_some(),
+                "index_preview" => {
+                    count == 1
+                        && r.path_token.as_deref().is_some_and(|token| {
+                            token.len() == 64
+                                && token.bytes().all(|byte| {
+                                    byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()
+                                })
+                        })
+                }
+                "index_update" => count == 1 && r.index_outcome.is_some(),
                 "remove" => {
                     r.branch_kept == Some(r.head_oid.is_some())
                         && count == 1 + usize::from(r.head_oid.is_some())
@@ -710,9 +839,31 @@ pub(crate) fn response<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Respons
                 "inspect" => {
                     matches!(
                         r.original.as_deref(),
-                        Some("create" | "commit" | "remove" | "turn" | "recycle" | "restore")
+                        Some(
+                            "create"
+                                | "commit"
+                                | "remove"
+                                | "turn"
+                                | "recycle"
+                                | "restore"
+                                | "index_update"
+                        )
                     ) && r.phase.is_some()
                         && match r.outcome.as_deref() {
+                            Some("ended")
+                                if r.original.as_deref() == Some("index_update")
+                                    && r.index_outcome.is_some() =>
+                            {
+                                count == 4
+                                    && matches!(
+                                        (r.phase.as_deref(), r.index_outcome),
+                                        (Some("index_applied"), Some(IndexOutcome::Applied))
+                                            | (
+                                                Some("index_not_applied"),
+                                                Some(IndexOutcome::NotApplied)
+                                            )
+                                    )
+                            }
                             Some("ended") => {
                                 count == 4
                                     && r.result.as_ref().is_some_and(|e| {
@@ -733,7 +884,11 @@ pub(crate) fn response<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Respons
     };
     if valid
         && valid_id
-        && (leased || matches!(action, "probe" | "diff" | "head" | "orphan_evidence"))
+        && (leased
+            || matches!(
+                action,
+                "probe" | "diff" | "head" | "orphan_evidence" | "index_preview"
+            ))
     {
         Ok(r)
     } else {

@@ -93,6 +93,11 @@ pub(super) fn beneath(anchor: &Path, path: &Path) -> Result<File> {
         bail!("unsupported")
     }
 }
+#[cfg(target_os = "linux")]
+pub(super) fn open_relative(directory: &File, relative: &Path) -> Result<File> {
+    walk(directory, relative, true, None)
+}
+
 pub(super) fn upload(path: &Path, mode: u32) -> Result<File> {
     #[cfg(target_os = "linux")]
     {

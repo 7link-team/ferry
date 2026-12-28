@@ -9,20 +9,21 @@ import {previewFetch as fetch, previewResolverRules} from '../lib/preview-test-n
 // worker for this host (scripts/build-actions-workers.sh) and `npm run build`.
 // Binaries: FERRY_BINARY, FERRY_RUNNER_BINARY, ACTIONS_WORKER_DIR (defaults:
 // target/debug and the server's sibling actions-workers directory).
-// Evidence lands in data/maintenance/preview-automation-<stamp>/.
+// Set FERRY_PREVIEW_WORK_DIR to a fresh fixture directory. CI keeps its default artifacts.
 import assert from 'node:assert/strict';
 import { spawn, execFile } from 'node:child_process';
 import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { openSync } from 'node:fs';
 import { createServer, connect } from 'node:net';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 const exe = process.platform === 'win32' ? '.exe' : '';
 const serverBinary = resolve(process.env.FERRY_BINARY || `target/debug/ferry-server${exe}`);
 const runnerBinary = resolve(process.env.FERRY_RUNNER_BINARY || `target/debug/ferry-runner${exe}`);
 const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '').replace('T', '-');
-const work = resolve(`data/maintenance/preview-automation-${stamp}`);
-await mkdir(work, { recursive: true });
+const work = resolve(process.env.FERRY_PREVIEW_WORK_DIR || `data/maintenance/preview-automation-${stamp}`);
+await mkdir(dirname(work), { recursive: true });
+await mkdir(work);
 
 const processes = [];
 const result = { started: new Date().toISOString(), checks: {}, screenshots: [], result: 'FAIL' };
@@ -178,7 +179,7 @@ await writeFile(serviceLauncher, `
 const {spawn} = require('node:child_process');
 const fs = require('node:fs');
 const log = fs.openSync(process.env.SERVICE_LOG, 'a');
-const child = spawn(process.env.SERVICE_NODE, [process.env.SERVICE_SCRIPT, process.env.SERVICE_PORT, 'pipeline'], {detached:true, stdio:['ignore',log,log]});
+const child = spawn(process.env.SERVICE_NODE, [process.env.SERVICE_SCRIPT, process.env.SERVICE_PORT, 'pipeline'], {detached:process.platform!=='win32', windowsHide:true, stdio:['ignore',log,log]});
 fs.writeFileSync(process.env.SERVICE_PID_FILE, String(child.pid));
 child.unref();
 (async()=>{

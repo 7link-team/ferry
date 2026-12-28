@@ -1,4 +1,7 @@
-/** Browser acceptance with the real Server, Runner and a stand-in Codex CLI. */
+/**
+ * Browser acceptance with the real Server, Runner and a stand-in Codex CLI.
+ * npm run e2e -- live-output-ui -- --live-output-seconds 600
+ */
 import assert from 'node:assert/strict';
 import { access, readFile, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
@@ -12,10 +15,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   void import('./probe-conversation-latency.mjs');
 }
 
-export async function verifyLiveOutput({ origin, context, api, root, agent, records }, wait) {
+export async function verifyLiveOutput({ origin, context, api, root, agent, records }, wait, seconds) {
+  const samples = seconds * 10;
+  const maxDelayMs = 2500;
   const { id } = await api(root + '/conversations', { agent_id: agent.id, title: 'Live command output' });
   const room = root + '/conversations/' + id;
-  await writeFile(join(records, 'plan.json'), JSON.stringify({ 1: { lead_ms: 0, live_output: true } }));
+  await writeFile(join(records, 'plan.json'), JSON.stringify({ 1: { lead_ms: 0, live_output_samples: samples, live_output_delay_ms: maxDelayMs } }));
   const page = await context.newPage();
   const connections = [];
   const outputReads = [];
@@ -56,7 +61,7 @@ export async function verifyLiveOutput({ origin, context, api, root, agent, reco
         probe.pane ??= pane;
         if (probe.held) {
           if (pane.scrollTop !== probe.held.top || pane.textContent !== probe.held.text) probe.moved++;
-        } else {
+        } else if (pane.hasAttribute('data-live-output')) {
           for (const [marker] of pane.textContent.matchAll(/live-sample-\d{4}/g)) {
             probe.painted[marker] ??= Date.now();
           }
@@ -112,13 +117,15 @@ export async function verifyLiveOutput({ origin, context, api, root, agent, reco
       window.commandOutputProbe.held = null;
       return Date.now();
     });
-    await page.waitForFunction(() => document.querySelector('[data-step][data-execution-step="t:live-command"] [data-step-output]')?.textContent.includes('final command output'), undefined, { timeout: 75_000 });
+    await page.waitForFunction(() => document.querySelector('[data-step][data-execution-step="t:live-command"] [data-step-output]')?.textContent.includes('final command output'), undefined, { timeout: (seconds + 15) * 1000 });
     const seen = await pane.evaluate(element => {
       const { received, painted, pane, blank, moved, maxStreams } = window.commandOutputProbe;
       return { received, painted, same: element === pane, blank, moved, maxStreams, text: element.textContent,
         live: element.hasAttribute('data-live-output'), distanceFromEnd: element.scrollHeight - element.clientHeight - element.scrollTop };
     });
-    assert(seen.same && !seen.blank && !seen.live);
+    assert(seen.same, 'the final output replaced the scrolling element');
+    assert.equal(seen.blank, 0, 'the output pane disappeared after it was first shown');
+    assert.equal(seen.live, false, 'the finished output is still marked live');
     assert.equal(seen.moved, 0, 'the reading place moved while live output continued');
     assert(seen.distanceFromEnd <= 2, 'the reader jumped away from the end when final output arrived');
     assert.equal(seen.maxStreams, 1);
@@ -127,23 +134,35 @@ export async function verifyLiveOutput({ origin, context, api, root, agent, reco
     const record = await wait('CLI record', async () => {
       try { return JSON.parse(await readFile(join(records, '1.json'), 'utf8')); } catch { return undefined; }
     });
-    assert.equal(record.items.length, 600);
+    assert.equal(record.items.length, samples);
     const elapsed = record.items.at(-1)[1] - record.items[0][1];
-    assert(elapsed >= 59_000 && elapsed <= 61_000, 'the CLI did not deliver 60 MB in one minute');
+    assert(Math.abs(elapsed - seconds * 1000) <= 1000, 'the CLI missed 1 MB/s over the measurement window');
     const windowStart = record.items[place.at - 1][1] - 1000;
     const delays = record.items.map(([marker, sent]) => {
       const painted = sent < windowStart || sent > resumed + 600;
       const appeared = painted ? seen.painted[marker] : seen.received[marker];
-      assert(Number.isFinite(appeared), marker + ' was never ' + (painted ? 'painted' : 'delivered'));
+      assert(Number.isFinite(appeared), `${marker} was never ${painted ? 'painted' : 'delivered'} ` +
+        `(SSE received: ${Number.isFinite(seen.received[marker])}, sent ${record.items.at(-1)[1] - sent} ms before last sample)`);
       return appeared - sent;
     }).sort((a, b) => a - b);
     const p95 = delays[Math.ceil(delays.length * .95) - 1], max = delays.at(-1);
-    assert(p95 <= 1200 && max <= 2500, JSON.stringify({ p95, max }));
+    if (p95 > 1200 || max > maxDelayMs) {
+      const deliveryDelays = record.items
+        .map(([marker, sent]) => seen.received[marker] - sent)
+        .filter(Number.isFinite)
+        .sort((a, b) => a - b);
+      const deliveryP95 = deliveryDelays[Math.ceil(deliveryDelays.length * .95) - 1];
+      assert.fail(JSON.stringify({ p95, max, deliveryP95, delivered: deliveryDelays.length }));
+    }
     const history = await api(room + '/events?after=0');
     const events = history.items.filter(row => row.event.item_id === 'live-command');
     assert.deepEqual(events.map(row => row.event.state), ['running', 'finished']);
     assert(!events[0].event.output);
     assert(!JSON.stringify(history).includes('LATE_OUTPUT'));
+    const completion = await api(room + '/events/' + events[1].sequence);
+    assert(completion.event.output.text.endsWith('end of command output\n'));
+    assert(completion.event.output.text.includes(record.items.at(-1)[0]));
+    assert(!completion.event.output.text.includes('LATE_OUTPUT'));
     assert.deepEqual(errors, []);
     return { samples: delays.length, p95, max };
   } finally {

@@ -2,6 +2,98 @@ part of 'rendering.dart';
 
 typedef MarkdownImageLoader = Widget Function(Uri source, String alt);
 
+/// A generated image is eligible only when an assistant answer names its
+/// own persisted attachment through this conversation's file route.
+Map<String, String> _generatedImageSources(
+  ChatMessage message,
+  String endpoint,
+) {
+  if (message.role != 'assistant' ||
+      message.retracted ||
+      message.turnId == null) {
+    return const {};
+  }
+  return {
+    for (final file in message.attachments)
+      if (_previewableAttachment(file) &&
+          _attachmentId.hasMatch(_string(file['file_id'])))
+        '/api$endpoint/files/${file['file_id']}': _string(file['file_id']),
+  };
+}
+
+bool _hasInlineImage(List<md.Node> nodes, Map<String, String> sources) =>
+    nodes.whereType<md.Element>().any(
+      (node) =>
+          (node.tag == 'img' && sources.containsKey(node.attributes['src'])) ||
+          _hasInlineImage(node.children ?? const [], sources),
+    );
+
+({Map<String, String> sources, List<md.Node> nodes})? _inlineImageContent(
+  ChatMessage message,
+  String endpoint,
+) {
+  final sources = _generatedImageSources(message, endpoint);
+  if (!sources.keys.any(message.text.contains)) return null;
+  final nodes = _markdownNodes(message.text);
+  if (nodes == null || !_hasInlineImage(nodes, sources)) return null;
+  return (sources: sources, nodes: nodes);
+}
+
+bool hasInlineGeneratedImage(ChatMessage message, String endpoint) =>
+    _inlineImageContent(message, endpoint) != null;
+
+class ChatMessageContent extends StatelessWidget {
+  const ChatMessageContent({
+    super.key,
+    required this.message,
+    required this.endpoint,
+    required this.imageLoader,
+    this.onLink,
+    this.onOpen,
+  });
+
+  final ChatMessage message;
+  final String endpoint;
+  final Widget Function(String id, String name) imageLoader;
+  final ValueChanged<Uri>? onLink;
+  final ValueChanged<Json>? onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final inline = _inlineImageContent(message, endpoint);
+    final placed = <String>{};
+    final body = inline != null
+        ? _Block(
+            message.text,
+            onLink,
+            null,
+            inlineImage: (source, alt) {
+              final id = inline.sources[source];
+              if (id == null) return null;
+              if (!placed.add(id)) return const TextSpan();
+              return _imageSpan(imageLoader(id, alt), alt);
+            },
+          ).content(context, inline.nodes)
+        : message.text.isEmpty
+        ? null
+        : ChatMarkdown(message.text, onLink: onLink);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 6,
+      children: [
+        ?body,
+        for (final file in message.attachments)
+          AttachmentPreview(
+            attachment: file,
+            imageLoader: imageLoader,
+            imageInline: placed.contains(file['file_id']),
+            onOpen: onOpen,
+          ),
+      ],
+    );
+  }
+}
+
 class ChatMarkdown extends StatefulWidget {
   const ChatMarkdown(this.text, {super.key, this.onLink, this.imageLoader});
   final String text;
@@ -92,11 +184,52 @@ Uri? _web(String? raw) {
   return uri;
 }
 
+List<md.Node>? _markdownNodes(String text) {
+  // Bound recursive constructs before parsing, including repeated list
+  // markers on a single line. Oversized input remains inert plain text.
+  if (text.length > 32768 ||
+      RegExp(
+        r'^[ \t]{16}|^(?:[ \t]*(?:>|[-*+] |\d+\. )){9}',
+        multiLine: true,
+      ).hasMatch(text) ||
+      RegExp(r'[\[\]*_~<>]').allMatches(text).length > 512 ||
+      RegExp(r'\|').allMatches(text).length > 2048 ||
+      RegExp(
+            r'^\s*(?:[-*+]|\d+[.)])\s',
+            multiLine: true,
+          ).allMatches(text).length >
+          512) {
+    return null;
+  }
+  return md.Document(
+    extensionSet: md.ExtensionSet.gitHubWeb,
+    encodeHtml: false,
+  ).parseLines(text.split('\n'));
+}
+
+Widget _codeBlock(String source, String lang) => switch (lang.toLowerCase()) {
+  'mermaid' => MermaidBlock(source),
+  'diff' || 'patch' => UnifiedDiff(source),
+  _ => CodeBlock(source, language: lang),
+};
+
+InlineSpan _imageSpan(Widget image, String alt) => WidgetSpan(
+  child: Semantics(
+    image: true,
+    label: alt,
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(maxHeight: 256),
+      child: image,
+    ),
+  ),
+);
+
 class _Block extends StatelessWidget {
-  const _Block(this.text, this.onLink, this.imageLoader);
+  const _Block(this.text, this.onLink, this.imageLoader, {this.inlineImage});
   final String text;
   final ValueChanged<Uri>? onLink;
   final MarkdownImageLoader? imageLoader;
+  final InlineSpan? Function(String? source, String alt)? inlineImage;
 
   @override
   Widget build(BuildContext context) {
@@ -110,36 +243,15 @@ class _Block extends StatelessWidget {
         lines.removeLast();
       }
       final source = lines.join('\n');
-      return switch (lang.toLowerCase()) {
-        'mermaid' => MermaidBlock(source),
-        'diff' || 'patch' => UnifiedDiff(source),
-        _ => CodeBlock(source, language: lang),
-      };
+      return _codeBlock(source, lang);
     }
-    // Bound recursive constructs before parsing, including repeated list
-    // markers on a single line. Oversized input remains inert plain text.
-    if (text.length > 32768 ||
-        RegExp(
-          r'^[ \t]{16}|^(?:[ \t]*(?:>|[-*+] |\d+\. )){9}',
-          multiLine: true,
-        ).hasMatch(text) ||
-        RegExp(r'[\[\]*_~<>]').allMatches(text).length > 512 ||
-        RegExp(r'\|').allMatches(text).length > 2048 ||
-        RegExp(
-              r'^\s*(?:[-*+]|\d+[.)])\s',
-              multiLine: true,
-            ).allMatches(text).length >
-            512) {
-      return Text(text, style: AppType.chat);
-    }
-    final nodes = md.Document(
-      extensionSet: md.ExtensionSet.gitHubWeb,
-      encodeHtml: false,
-    ).parseLines(text.split('\n'));
-    return _content(context, nodes, 0);
+    final nodes = _markdownNodes(text);
+    return nodes == null
+        ? Text(text, style: AppType.chat)
+        : content(context, nodes);
   }
 
-  Widget _content(BuildContext context, List<md.Node> nodes, int depth) {
+  Widget content(BuildContext context, List<md.Node> nodes, [int depth = 0]) {
     final p = AppTokens.of(context);
     if (depth > 10) return const Text('…');
     final children = <Widget>[];
@@ -161,7 +273,7 @@ class _Block extends StatelessWidget {
       switch (node.tag) {
         case 'p':
           flush();
-          children.add(_content(context, body, depth + 1));
+          children.add(content(context, body, depth + 1));
         case 'blockquote':
           flush();
           children.add(
@@ -170,7 +282,7 @@ class _Block extends StatelessWidget {
               decoration: BoxDecoration(
                 border: Border(left: BorderSide(color: p.border, width: 3)),
               ),
-              child: _content(context, body, depth + 1),
+              child: content(context, body, depth + 1),
             ),
           );
         case 'ul':
@@ -191,7 +303,7 @@ class _Block extends StatelessWidget {
                       node.tag == 'ul' ? '• ' : '$index. ',
                       style: AppType.chat,
                     ),
-                  Expanded(child: _content(context, parts, depth + 1)),
+                  Expanded(child: content(context, parts, depth + 1)),
                 ],
               ),
             );
@@ -199,7 +311,22 @@ class _Block extends StatelessWidget {
           }
         case 'pre':
           flush();
-          children.add(CodeBlock(node.textContent));
+          final code = body.firstOrNull;
+          final lang = code is md.Element
+              ? (code.attributes['class'] ?? '').split(' ').first
+              : '';
+          final language = lang.startsWith('language-')
+              ? lang.substring(9)
+              : '';
+          final source = node.textContent;
+          children.add(
+            _codeBlock(
+              source.endsWith('\n')
+                  ? source.substring(0, source.length - 1)
+                  : source,
+              language,
+            ),
+          );
         case 'table':
           flush();
           final rows = body
@@ -230,7 +357,7 @@ class _Block extends StatelessWidget {
                         for (var i = 0; i < columns; i++)
                           Padding(
                             padding: const EdgeInsets.all(6),
-                            child: _content(context, switch (row.children
+                            child: content(context, switch (row.children
                                 ?.elementAtOrNull(i)) {
                               md.Element(:final children) =>
                                 children ?? const <md.Node>[],
@@ -299,19 +426,13 @@ class _Block extends StatelessWidget {
           ),
         );
       case 'img':
-        final uri = _web(node.attributes['src']);
+        final source = node.attributes['src'];
         final alt = node.attributes['alt'] ?? '';
+        final inline = inlineImage?.call(source, alt);
+        if (inline != null) return inline;
+        final uri = _web(source);
         if (uri == null || imageLoader == null) return TextSpan(text: alt);
-        return WidgetSpan(
-          child: Semantics(
-            image: true,
-            label: alt,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 256),
-              child: imageLoader!(uri, alt),
-            ),
-          ),
-        );
+        return _imageSpan(imageLoader!(uri, alt), alt);
     }
     final style = switch (node.tag) {
       'strong' ||

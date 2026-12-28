@@ -227,6 +227,7 @@
   "workflow.agentCause.cli_request_failed": "the CLI refused a protocol request",
   "workflow.agentCause.prompt_unconfirmed": "the CLI did not acknowledge the prompt. Check the session before sending it again",
   "workflow.agentCause.handshake_timeout": "the CLI did not answer its initial handshake",
+  "workflow.agentCause.native_session_missing": "the CLI could not find the saved session",
   "workflow.agentCause.context_too_long": "the input is longer than the model accepts",
   "workflow.agentCause.usage_limit": "the account reached its usage limit",
   "workflow.agentCause.rate_limited": "the model service is limiting requests",

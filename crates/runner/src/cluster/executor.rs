@@ -101,7 +101,8 @@ impl<H: Host> Executor<H> {
                 Command::Plan(plan, allow_rollback, reply) => {
                     let asked = (plan.cluster_id.clone(), plan.generation);
                     let result = async {
-                        let _guard = self.ordinary()?;
+                        #[cfg(target_os = "linux")]
+                        let _guard = super::upgrade::ordinary_action(&self.dir).await?;
                         self.refresh()?;
                         self.accept(*plan, allow_rollback).await
                     }

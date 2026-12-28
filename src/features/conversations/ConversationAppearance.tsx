@@ -15,7 +15,9 @@ import { api, errorText } from "../../shared/api/api";
 import { Button } from "../../shared/ui/button";
 import { Input } from "../../shared/ui/input";
 import { conversationText as t } from "./resource-config";
-import type { Attachment } from "./AttachmentView";
+import { sessionGeneration } from "../../shared/api/session";
+import { randomUUID } from "../../shared/uuid";
+import { uploadConversationFile } from "./file-uploads";
 import everydayWallpaper from "./wallpapers/everyday.svg";
 import cosmosWallpaper from "./wallpapers/cosmos.svg";
 import botanicalWallpaper from "./wallpapers/botanical.svg";
@@ -96,13 +98,13 @@ export function ConversationAppearance({
     setBusy(true);
     setError("");
     try {
-      const body = new FormData();
-      body.append("file", file);
-      const uploaded = await api<Attachment>(endpoint + "/files", {
-        method: "POST",
-        body,
-      });
-      setDraft((old) => ({ ...old, image: uploaded.file_id! }));
+      const signal = sessionGeneration();
+      const { attachment } = await uploadConversationFile(
+        endpoint, randomUUID(), file, () => signal.aborted, signal,
+      );
+      if (!signal.aborted && attachment.file_id) {
+        setDraft((old) => ({ ...old, image: attachment.file_id! }));
+      }
     } catch (cause) {
       setError(errorText(cause));
     } finally {

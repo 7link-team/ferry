@@ -231,7 +231,7 @@ async fn hand_over(s: AppState, session: String, mut socket: Socket) {
         }
     }
     if s.cluster.is_none()
-        && crate::terminal_conversations::TERMINAL_V1
+        && crate::terminal_conversations::enabled()
         && let Some(waiting) = claim_pending_kind(&session, &hello.host_id, true)
     {
         let _ = waiting.socket.send(Ok(socket));
@@ -613,10 +613,13 @@ mod tests {
                 supports_native_questions: false,
                 supports_claude_background: false,
                 supports_agent_live_output: false,
+                supports_agent_codex_goal: false,
                 supports_agent_worktree: false,
                 supports_agent_worktree_recycle: false,
                 supports_agent_worktree_evidence: false,
                 supports_agent_worktree_result_diff: false,
+                supports_agent_worktree_status: false,
+                supports_agent_worktree_index: false,
                 supports_agent_worktree_search: false,
                 installation_id: None,
                 supports_agent_reconnect: false,
@@ -720,10 +723,13 @@ mod tests {
             supports_native_questions: false,
             supports_claude_background: false,
             supports_agent_live_output: false,
+            supports_agent_codex_goal: false,
             supports_agent_worktree: false,
             supports_agent_worktree_recycle: false,
             supports_agent_worktree_evidence: false,
             supports_agent_worktree_result_diff: false,
+            supports_agent_worktree_status: false,
+            supports_agent_worktree_index: false,
             supports_agent_worktree_search: false,
             installation_id: None,
             supports_agent_reconnect: false,

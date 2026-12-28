@@ -59,6 +59,19 @@ async function fixture(browser, width, saved) {
       }
     };
     window.firstFrames = [];
+    window.firstUnreadAtRead = [];
+    const fetch = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input, location.href);
+      if (url.pathname.endsWith('/conversations/2/read')) {
+        const feed = document.querySelector('.conversation-feed');
+        const target = feed?.querySelector('[data-message-id="29"]');
+        window.firstUnreadAtRead.push(target && getComputedStyle(feed).visibility === 'visible'
+          ? target.getBoundingClientRect().top - feed.getBoundingClientRect().top
+          : null);
+      }
+      return fetch(input, init);
+    };
     let first = true;
     function sample() {
       const feed = document.querySelector('.conversation-feed');
@@ -318,7 +331,11 @@ try {
     await page.goto(site.origin + path('2'));
     await page.waitForFunction(() => firstFrames.length === 1);
     closeTo(await page.evaluate(() => firstFrames[0]['29']), 0, 8, 'first unread on a new device');
-    assert.deepEqual(requests, [41], 'first unread must be positioned before marking read');
+    await page.waitForFunction(() => firstUnreadAtRead.length > 0);
+    const unreadAtRead = await page.evaluate(() => firstUnreadAtRead[0]);
+    assert.equal(typeof unreadAtRead, 'number', 'reading position was visible when marking read');
+    closeTo(unreadAtRead, 0, 8, 'first unread is positioned when marking read');
+    assert.equal(requests[0], 41, 'unread history was requested before marking read');
     await page.goto(site.origin + path('3'));
     await page.locator('[data-message-id="90"]').waitFor();
     closeTo(await distance(page), 0, 1, 'no stored position and no unread opens at the end');

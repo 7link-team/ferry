@@ -466,6 +466,89 @@ async fn worktrees_wg5_two_claimants_only_the_new_generation_can_settle() {
 }
 
 #[tokio::test]
+async fn index_operation_blocks_rollback_until_its_receipt_is_settled() {
+    use sea_orm::sea_query::Expr;
+
+    let (_dir, s, room) = crate::conversations::tests::seeded().await;
+    let mut tree = protected(&s, room).await;
+    let head = binding(&tree).unwrap()["head_oid"].clone();
+    let scope = crate::agents::tests::admin(1);
+    let tx = crate::variables::transaction(&s, scope.workspace_id)
+        .await
+        .unwrap();
+    let mut intent = json!({
+        "index_v1": "stage",
+        "expected_head": head,
+        "index_token": "preview",
+        "path_token": "a".repeat(64),
+        "path": "changed.txt",
+    });
+    stage(&mut tree, "commit", &mut intent).unwrap();
+    let mut op = insert_op(
+        &s,
+        &tx,
+        &scope,
+        &tree,
+        &key(),
+        &key(),
+        0,
+        "commit",
+        intent.clone(),
+    )
+    .await
+    .unwrap();
+    touch(&tx, &mut tree, scope.user.id.into()).await.unwrap();
+    worker::claim(&tx, &mut op).await.unwrap();
+    let request = worker::request(
+        &tree,
+        "index_update",
+        Some((op.operation_id, op.version, "index_update")),
+        Some(intent),
+    )
+    .unwrap();
+    assert!(matches!(request, worktree::Request::IndexUpdate { .. }));
+    assert!(verify_index_drained(&tx).await.is_err());
+    ops::Entity::update_many()
+        .col_expr(ops::Column::State, Expr::value("issued"))
+        .col_expr(ops::Column::LeaseUntil, Expr::value(1_i64))
+        .filter(ops::Column::OperationId.eq(op.operation_id))
+        .exec(&tx)
+        .await
+        .unwrap();
+    op.state = "issued".into();
+    worker::claim(&tx, &mut op).await.unwrap();
+    assert_eq!(op.state, "recovering");
+    assert!(verify_index_drained(&tx).await.is_err());
+    tx.commit().await.unwrap();
+
+    let checkout = trees::Entity::find_by_id(tree.id)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    worker::settle(&s, &checkout, &op, json!({"index_outcome": "applied"}))
+        .await
+        .unwrap();
+    verify_index_drained(&s.db).await.unwrap();
+    let updated = trees::Entity::find_by_id(tree.id)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let stored = ops::Entity::find_by_id(op.operation_id)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let receipt = summary(&updated, &stored).unwrap();
+    assert_eq!(updated.binding_json, tree.binding_json);
+    assert_eq!(receipt["index_kind"], "stage");
+    assert_eq!(receipt["index_outcome"], "applied");
+    assert!(receipt.get("commit_oid").is_none());
+    assert!(receipt.get("path").is_none());
+}
+
+#[tokio::test]
 async fn worktrees_wg7_queue_survives_failure_until_explicit_cancel() {
     let (_dir, s, room) = crate::conversations::tests::seeded().await;
     let turn = crate::conversations::tests::sent(&s, room, "first").await;
@@ -2743,11 +2826,47 @@ async fn result_diff_rejects_an_unknown_view() {
         Path(("1".into(), room, 1.into())),
         Query(DiffQuery {
             view: Some("unknown".into()),
+            status_fallback: false,
         }),
     )
     .await
     .unwrap_err();
     assert_eq!(error.0, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn worktree_status_fallback_is_separate_from_commit_preview() {
+    let (_dir, s, room) = crate::conversations::tests::seeded().await;
+    let t = protected(&s, room).await;
+    let head = binding(&t).unwrap()["head_oid"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let tx = crate::variables::transaction(&s, 1.into()).await.unwrap();
+    let answer = worktree::Response {
+        status: "ok".into(),
+        head_oid: Some(head.clone()),
+        worktree_status: Some(worktree::WorktreeStatus {
+            conflicts: worktree::StatusPaths::Unknown,
+            staged: worktree::StatusPaths::Complete {
+                paths: vec!["staged.txt".into()],
+            },
+            untracked: worktree::StatusPaths::Truncated { paths: vec![] },
+        }),
+        ..Default::default()
+    };
+    let Json(result) = apply_diff(tx, t, answer).await.unwrap();
+    assert_eq!(
+        result,
+        json!({"head_oid":head,"worktree_status":{
+            "conflicts":{"state":"unknown"},
+            "staged":{"state":"complete","paths":["staged.txt"]},
+            "untracked":{"state":"truncated","paths":[]}}})
+    );
+    assert!(!commit_preview_matches(
+        &result,
+        &json!({"expected_head":head})
+    ));
 }
 
 /// SQLite has one connection, handed out in turn. Whoever is next in line must be able to use it.

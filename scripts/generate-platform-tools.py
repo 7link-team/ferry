@@ -174,6 +174,15 @@ operations.pop(('/nodes/{id}/host-key','put'),None)
 operations.pop(('/conversations/{id}/draft','get'),None)
 operations.pop(('/conversations/{id}/draft','put'),None)
 operations.pop(('/conversations/{id}/send-receipts/{client}','get'),None)
+# Upload retries belong to the composer, and continuation is an explicit recovery action.
+operations={key:value for key,value in operations.items() if key[0] not in (
+    '/conversations/{id}/file-uploads/{upload}',
+    '/shared-channels/{id}/file-uploads/{upload}',
+    '/conversations/{id}/turns/{turn}/continuations',
+)}
+# Proposal feedback can only be submitted by the card's human owner.
+operations.pop(('/conversations/{id}/action-cards/{card}/feedback','post'),None)
+operations.pop(('/shared-channels/{share}/files/{file}','delete'),None)
 # Server-sent event streams stay open for minutes; they are for browsers, not Agent calls.
 operations={key:value for key,value in operations.items() if 'Sse<' not in value.get('signature','')}
 # These handlers require a real account session and refuse DelegatedScope.

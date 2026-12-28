@@ -113,14 +113,26 @@ class CodeBlock extends StatelessWidget {
   }
 }
 
+final _attachmentId = RegExp(r'^[0-9]{1,20}$');
+
+bool _previewableAttachment(Json attachment) => const {
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+}.contains(_string(attachment['mime']));
+
 class AttachmentPreview extends StatelessWidget {
   const AttachmentPreview({
     super.key,
     required this.attachment,
     this.imageLoader,
     this.onOpen,
+    this.imageInline = false,
   });
   final Json attachment;
+  final bool imageInline;
   final Widget Function(String fileId, String name)? imageLoader;
   final ValueChanged<Json>? onOpen;
   @override
@@ -131,13 +143,7 @@ class AttachmentPreview extends StatelessWidget {
     final id = _string(attachment['file_id']);
     final text = _string(attachment['text']);
     final size = attachment['size'];
-    final image = const {
-      'image/png',
-      'image/jpeg',
-      'image/webp',
-      'image/gif',
-      'image/avif',
-    }.contains(mime);
+    final image = _previewableAttachment(attachment);
     final label = name.isEmpty ? t('mobile.attachment') : name;
     return AppCard(
       child: Column(
@@ -153,8 +159,9 @@ class AttachmentPreview extends StatelessWidget {
             onTap: onOpen == null ? null : () => onOpen!(attachment),
           ),
           if (image &&
+              !imageInline &&
               imageLoader != null &&
-              RegExp(r'^[0-9]{1,20}$').hasMatch(id))
+              _attachmentId.hasMatch(id))
             ConstrainedBox(
               constraints: const BoxConstraints(maxHeight: 256),
               child: Semantics(
@@ -169,7 +176,7 @@ class AttachmentPreview extends StatelessWidget {
               maxLines: 8,
               overflow: TextOverflow.ellipsis,
             )
-          else if (image)
+          else if (image && !imageInline)
             Text(t('mobile.previewUnavailable')),
         ],
       ),

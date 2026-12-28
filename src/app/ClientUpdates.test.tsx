@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { clientHeader, compareVersions, normalizeVersion, prepareReport, resetReport } from "../shared/api/clientInfo";
-import { checkWeb, verifyEntry } from "./ClientUpdates";
+import { checkWeb, ClientUpdates, verifyEntry } from "./ClientUpdates";
 import { canReload, registerSafety } from "../shared/api/updateSafety";
 import { api } from "../shared/api/api";
 
@@ -151,4 +153,37 @@ it("requires route coverage and re-reads every guard immediately before reload",
   broken();
   route();
   expect(canReload()).toBe(false);
+});
+
+it("copies Web update feedback while the configured issue link carries no draft", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<ClientUpdates />));
+    await act(async () => window.dispatchEvent(new Event("client-updates:open")));
+    const field = document.querySelector("textarea")!;
+    field.closest("details")!.open = true;
+    const copy = [...document.querySelectorAll("button")].find(button => button.textContent === "Copy feedback")!;
+    expect(copy.disabled).toBe(true);
+    const draft = "  The update stops at 50% & returns to the login screen.  ";
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, draft);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(copy.disabled).toBe(false);
+    const issue = document.querySelector<HTMLAnchorElement>('a[href$="/issues/new"]')!;
+    expect(issue.href).toMatch(/^https:\/\/github\.com\/[^/]+\/[^/]+\/issues\/new$/);
+    expect(issue.rel).toContain("noreferrer");
+    await act(async () => copy.click());
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(draft);
+    expect(field.value).toBe(draft);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    Reflect.deleteProperty(navigator, "clipboard");
+  }
 });

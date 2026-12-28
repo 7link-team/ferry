@@ -28,9 +28,17 @@ pub(super) fn request(
             if original == "turn" {
                 t.state == "ready"
             } else {
-                compatible(t, original)
+                compatible(
+                    t,
+                    if original == "index_update" {
+                        "commit"
+                    } else {
+                        original
+                    },
+                )
             }
         }),
+        "index_preview" | "index_update" => compatible(t, "commit"),
         _ => compatible(t, action),
     };
     if !allowed {
@@ -55,10 +63,20 @@ pub(super) fn request(
         v["binding"] = binding(t)?["binding"].clone();
     }
     if let Some(extra) = data {
-        for name in ["expected_head", "index_token", "message", "recheck_only"] {
+        for name in [
+            "expected_head",
+            "index_token",
+            "message",
+            "recheck_only",
+            "path",
+            "path_token",
+        ] {
             if !Value::is_null(&extra[name]) {
                 v[name] = extra[name].clone();
             }
+        }
+        if let Some(kind) = index_kind(&extra) {
+            v["kind"] = json!(kind);
         }
     }
     let mut req: worktree::Request = serde_json::from_value(v).map_err(|_| conflict())?;
@@ -68,7 +86,8 @@ pub(super) fn request(
         | worktree::Request::Recycle { fingerprint, .. }
         | worktree::Request::Restore { fingerprint, .. }
         | worktree::Request::Remove { fingerprint, .. }
-        | worktree::Request::Commit { fingerprint, .. } => *fingerprint = hash,
+        | worktree::Request::Commit { fingerprint, .. }
+        | worktree::Request::IndexUpdate { fingerprint, .. } => *fingerprint = hash,
         _ => (),
     }
     Ok(req)
@@ -182,7 +201,8 @@ pub(super) async fn exchange(
                 {
                     return Err(conflict());
                 }
-                permitted = authorize(s, t, o, channel.fence()).await.is_ok();
+                permitted = (v["operation"] != "index_update" || require_index(s).await.is_ok())
+                    && authorize(s, t, o, channel.fence()).await.is_ok();
                 channel
                     .send(Session::ExecutionPermit(worktree::Permit {
                         operation_id: check.operation_id,
@@ -453,9 +473,12 @@ pub(super) async fn process(
     }
     let recovering = o.state == "recovering";
     let mut intent = decode(&o.intent_json)?;
+    let index = o.action == "commit" && index_kind(&intent).is_some();
+    let operation = if index { "index_update" } else { &o.action };
     if !recovering {
         if (o.action == "remove" && intent["recheck_only"] != true)
-            || (o.action == "commit" && msg.is_none())
+            || (o.action == "commit" && !index && msg.is_none())
+            || (index && require_index(s).await.is_err())
             || authorize(s, &t, &o, None).await.is_err()
         {
             return settle(s, &t, &o, json!({"error_code":"failed"})).await;
@@ -467,8 +490,8 @@ pub(super) async fn process(
     let host = admission::host(&s.db, &t).await?;
     let req = request(
         &t,
-        if recovering { "inspect" } else { &o.action },
-        Some((o.operation_id, o.version, &o.action)),
+        if recovering { "inspect" } else { operation },
+        Some((o.operation_id, o.version, operation)),
         (!recovering).then_some(intent),
     )?;
     if !recovering {
@@ -496,6 +519,15 @@ pub(super) async fn process(
     .await?;
     if let Ok(answer) = response {
         let result = match answer.status.as_str() {
+            "ok" if index
+                && answer.index_outcome.is_some()
+                && (!recovering || answer.outcome.as_deref() == Some("ended")) =>
+            {
+                answer
+                    .index_outcome
+                    .map(|outcome| json!({"index_outcome": outcome}))
+            }
+            "ok" if index && !recovering => None,
             "ok" if recovering => evidence(&json!(answer)),
             "ok" => Some(json!(worktree::Evidence {
                 binding: answer.binding,
@@ -715,6 +747,15 @@ pub(super) async fn settle(
                 t.state = "ready".into();
                 summary["head_oid"] = result["head_oid"].clone();
             }
+            "commit" if index_kind(&intent).is_some() => {
+                if fields.len() != 1 || intent["expected_head"] != b["head_oid"] {
+                    return Err(conflict());
+                }
+                let outcome: worktree::IndexOutcome =
+                    serde_json::from_value(result["index_outcome"].clone())
+                        .map_err(|_| conflict())?;
+                summary["index_outcome"] = json!(outcome);
+            }
             "commit" => {
                 if fields.len() != 1
                     || intent["expected_head"] != b["head_oid"]
@@ -812,7 +853,12 @@ pub(super) async fn settle(
         return Err(conflict());
     }
     touch(&tx, &mut t, 0).await?;
-    crate::hosts::activity_record(s,&tx,t.workspace_id.into(),(0.into(),""),&o.action,"conversations",t.conversation_id.into(),
+    let audit_action = match index_kind(&intent) {
+        Some(worktree::IndexKind::Stage) => "stage",
+        Some(worktree::IndexKind::Unstage) => "unstage",
+        None => &o.action,
+    };
+    crate::hosts::activity_record(s,&tx,t.workspace_id.into(),(0.into(),""),audit_action,"conversations",t.conversation_id.into(),
         json!({"worktree_id":Id::from(t.id),"operation_id":Id::from(o.operation_id),"error_code":failure,"result":state})).await?;
     tx.commit().await?;
     Ok(())

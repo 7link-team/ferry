@@ -8,8 +8,8 @@ import { currentLocale, localizedPath } from "../../shared/i18n/locale";
 import { Button } from "../../shared/ui/button";
 import { AutoField } from "../../shared/forms/auto-form";
 import { reviewApi, rt, type DiffSnapshot } from "../result-review/api";
-import { canCommit, canManageTree, canMutate, kinds, managementRequest, orphanEvidenceText, reasonText, send, treeStatus, writeRequest, wt,
-  type Diff, type ManagementAction, type Operation, type OrphanEvidence, type Tree } from "./worktrees";
+import { canCommit, canManageTree, canMutate, kinds, managementRequest, orphanEvidenceText, reasonText, send, treeStatus, worktreeStatusKinds, writeRequest, wt,
+  type Diff, type ManagementAction, type Operation, type OrphanEvidence, type Tree, type WorktreeStatus } from "./worktrees";
 
 interface Props {
   workspace: string;
@@ -29,7 +29,9 @@ interface Props {
     agents: { id:string; name:string; added_by?:string; removing?:boolean }[];
   };
 }
-type Action = "commit" | ManagementAction | "retry";
+type IndexAction = "stage" | "unstage";
+type Action = "commit" | ManagementAction | "retry" | IndexAction;
+const isIndex = (action: Action) => action === "stage" || action === "unstage";
 const button = "min-h-11 min-w-11 max-w-full h-auto whitespace-normal [overflow-wrap:anywhere]";
 const retryLabel = () => commonText("common.retry");
 const label = (action: Action) => action === "retry" ? retryLabel() : wt(action === "recycle" ? "remove" : action);
@@ -135,7 +137,7 @@ export function ConversationWorktrees({ workspace, endpoint, permissions, data, 
   const [listError, setListError] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [preview, setPreview] = useState<{id:string; version:number; diff:Diff}>();
+  const [preview, setPreview] = useState<{id:string; version:number; result:Diff | WorktreeStatus}>();
   const [messages, setMessages] = useState<Record<string,string>>({});
   const [confirm, setConfirm] = useState<{action:Action; id:string; version:number}>();
   const [retry, setRetry] = useState<{id:string; action:Action; request:ReturnType<typeof writeRequest>}>();
@@ -224,8 +226,10 @@ export function ConversationWorktrees({ workspace, endpoint, permissions, data, 
   const removing = (row:Tree) => row.current && (row.removing || agent(row)?.removing);
   const status = (row: Tree) => wt(treeStatus(row) ?? "failed") + (removing(row) ? " · " + wt("removalPending") : "");
   const path = url + "/" + encodeURIComponent(tree.id);
-  const diff = preview?.id === tree.id && preview.version === tree.version && tree.state === "ready" && canMutate(tree)
-    ? preview.diff : undefined;
+  const result = preview?.id === tree.id && preview.version === tree.version && tree.state === "ready" && canMutate(tree)
+    ? preview.result : undefined;
+  const statusEvidence = result && "worktree_status" in result ? result.worktree_status : undefined;
+  const diff = result && !("worktree_status" in result) ? result : undefined;
   const message = messages[tree.id] ?? "";
   const reason = tree.operation?.error_code ?? tree.error_code;
   const stale = needsHead.has(tree.id) || (reason === "stale_preview" && checkedVersions.get(tree.id) !== tree.version);
@@ -239,6 +243,7 @@ export function ConversationWorktrees({ workspace, endpoint, permissions, data, 
       case "retry": return run && tree.current && tree.state === "failed" &&
         (!tree.operation || tree.operation.state === "failed");
       case "commit": return run && !!diff && canCommit(tree,diff,message);
+      case "stage": case "unstage": return run && diff?.supports_index === true && !diff.truncated;
       case "recycle": case "restore": return cleanup && !stale && canManageTree(tree,action);
       case "recheck": return cleanup && canManageTree(tree,action);
     }
@@ -259,31 +264,43 @@ export function ConversationWorktrees({ workspace, endpoint, permissions, data, 
     setPreview(undefined);
     setError("");
     try {
-      const result = await api<Diff>(path + "/diff");
+      const result = await api<Diff | WorktreeStatus>(path + "/diff?status_fallback=true");
       // A diff may advance the verified HEAD and version. Never combine an old
       // index token with an unrelated summary, even after a late response.
       const latest = (await refresh())?.find(t => t.id === tree.id);
       if (!latest || !canMutate(latest) || latest.state !== "ready" || latest.head_oid !== result.head_oid ||
-          !Array.isArray(result.files)) { setError(wt("failed")); return; }
-      setPreview({id:tree.id,version:latest.version,diff:result});
+          (!("worktree_status" in result) && !Array.isArray(result.files))) { setError(wt("failed")); return; }
+      setPreview({id:tree.id,version:latest.version,result});
     } catch (e) {
       setError(errorText(e));
       if (e instanceof ApiError && e.status === 409) await refresh();
     } finally { setBusy(false); }
   }
 
-  async function submit(next:Action, previous?:ReturnType<typeof writeRequest>) {
+  async function submit(next:Action, previous?:ReturnType<typeof writeRequest>, selectedPath?:string) {
     if (sending.current || (!previous && !allowed(next)) || (previous && retry?.id !== tree.id)) return;
     const version = tree.version;
-    const request = previous ?? (next === "commit"
+    let request = previous ?? (next === "commit"
       ? writeRequest(path + "/commit",{version,head_oid:diff!.head_oid,index_token:diff!.index_token,message:message.trim()})
       : next === "retry" ? writeRequest(path + "/retry",{version})
+      : next === "stage" || next === "unstage" ? undefined
       : managementRequest(path,version,next));
     sending.current = true;
     setBusy(true);
     setConfirm(undefined);
     setError("");
     try {
+      if (!request) {
+        if (!diff || !selectedPath || !isIndex(next)) return;
+        const selection = {
+          version, head_oid: diff.head_oid, index_token: diff.index_token, kind: next, path: selectedPath,
+        };
+        const proof = await api<{path_token:string}>(path + "/index-preview", {
+          method: "POST", body: JSON.stringify(selection),
+        });
+        if (!proof?.path_token) throw new Error(wt("failed"));
+        request = writeRequest(path + "/index",{...selection,path_token:proof.path_token});
+      }
       const operation = await send<Operation>(request);
       if (!operation?.operation_id) throw new Error(wt("failed"));
       setRetry(undefined);
@@ -296,11 +313,11 @@ export function ConversationWorktrees({ workspace, endpoint, permissions, data, 
       if (e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408) {
         setRetry(undefined);
         setPreview(undefined);
-        if (e.status === 409 && next === "commit") await changes(true);
+        if (e.status === 409 && (next === "commit" || isIndex(next))) await changes(true);
         else if (e.status === 409 && (next === "recycle" || next === "restore")) await checkHead();
         else await refresh();
         setError(errorText(e));
-      } else setRetry({id:tree.id,action:next,request});
+      } else if (request) setRetry({id:tree.id,action:next,request});
     } finally {
       sending.current = false;
       setBusy(false);
@@ -343,6 +360,11 @@ export function ConversationWorktrees({ workspace, endpoint, permissions, data, 
             {(tree.branch_kept ?? tree.operation?.branch_kept) && <p>{wt("kept")}</p>}
             {tree.state !== "removed" && <p>{wt("protected")}</p>}
             {offline && <p role="status">{reasonText("host_offline")}</p>}
+            {tree.operation?.index_outcome && <p role="status">{wt(
+              tree.operation.index_outcome === "applied"
+                ? tree.operation.index_kind === "unstage" ? "unstageApplied" : "stageApplied"
+                : "indexUnchanged"
+            )}</p>}
             {tree.operation?.commit_oid && <bdi className="block font-mono">{tree.operation.commit_oid}</bdi>}
             {reason ? (reason !== "stale_preview" || stale) && <p role="alert">{reasonText(reason)}</p>
               : tree.operation?.state === "failed" && <p role="alert">{wt("failed")}</p>}
@@ -356,9 +378,12 @@ export function ConversationWorktrees({ workspace, endpoint, permissions, data, 
           {listError && <Button className={button} disabled={loading} onClick={() => void refresh()}>{retryLabel()}</Button>}
           {retry && !(tree.state === "orphaned" && tree.orphan_evidence_supported) &&
             <Button data-worktree-resend className={button} disabled={frozen || offline || busy || loading || !!listError || !treeStatus(tree) || retry.id !== tree.id ||
-            (retry.action === "commit" || retry.action === "retry" ? !run : !cleanup)}
+            (retry.action === "commit" || retry.action === "retry" || isIndex(retry.action) ? !run : !cleanup)}
             onClick={() => void submit(retry.action,retry.request)}>{retryLabel()} · {label(retry.action)}</Button>}
-          {diff && hostAccess && sponsor && <Changes diff={diff} />}
+          {diff && hostAccess && sponsor && <Changes diff={diff}
+            indexEnabled={allowed("stage")}
+            onIndex={(kind,file) => void submit(kind,undefined,file)} />}
+          {statusEvidence && hostAccess && sponsor && <StatusEvidence status={statusEvidence} />}
         </div>
         {diff && run && <AutoField label={wt("message")}>
           <textarea data-worktree-message className="min-h-11 w-full rounded-md border bg-background p-2"
@@ -427,7 +452,9 @@ function OrphanDetails({path}: {path:string}) {
   </div>;
 }
 
-function Changes({diff}: {diff:Diff}) {
+function Changes({diff,indexEnabled,onIndex}: {
+  diff:Diff; indexEnabled:boolean; onIndex:(kind:IndexAction,path:string)=>void;
+}) {
   return <section data-worktree-files className="min-w-0 space-y-2">
     <h3>{wt("diff")} · {diff.files.length}</h3>
     {(diff.truncated || diff.files.length > 200) &&
@@ -437,7 +464,13 @@ function Changes({diff}: {diff:Diff}) {
       return files.length > 0 && <div key={kind}>
         <h4 className="font-semibold">{wt(kind)} · {files.length}</h4>
         {files.map(file => <div key={file.path} className="border-b py-2">
-          <bdi className="block whitespace-pre-wrap font-mono">{file.path}</bdi>
+          <bdi className="block whitespace-pre-wrap break-all font-mono">{file.path}</bdi>
+          {indexEnabled && kind !== "cumulative" && <Button
+            data-worktree-index={kind === "staged" ? "unstage" : "stage"}
+            variant="outline" className={button}
+            onClick={() => onIndex(kind === "staged" ? "unstage" : "stage",file.path)}>
+            {wt(kind === "staged" ? "unstage" : "stage")}
+          </Button>}
           {file.omitted === "file_limit" || file.omitted === "response_limit"
             ? <p>{wt(file.omitted === "file_limit" ? "patchFileLimit" : "patchResponseLimit")}
               {file.size_bytes !== undefined && <> · <bdi>{file.size_bytes.toLocaleString()} B</bdi></>}
@@ -445,6 +478,23 @@ function Changes({diff}: {diff:Diff}) {
             : file.binary ? commonText("collaboration:okr.binary") : kind !== "untracked" && file.patch &&
             <pre tabIndex={0} className="max-w-full overflow-x-auto rounded-md bg-muted p-2 text-xs">{file.patch}</pre>}
         </div>)}
+      </div>;
+    })}
+  </section>;
+}
+
+function StatusEvidence({ status }: { status: WorktreeStatus["worktree_status"] }) {
+  return <section data-worktree-status className="min-w-0 space-y-2">
+    <h3>{wt("statusFallback")}</h3>
+    {worktreeStatusKinds.map(kind => {
+      const group = status[kind];
+      return <div key={kind} data-worktree-status-kind={kind}>
+        <h4 className="font-semibold">
+          {wt(kind)} · {group.state === "unknown" ? wt("statusUnknown") : group.paths.length}
+        </h4>
+        {group.state === "truncated" && <p>{wt("truncated")}</p>}
+        {group.state !== "unknown" && group.paths.map(path =>
+          <bdi key={path} className="block whitespace-pre-wrap break-all font-mono">{path}</bdi>)}
       </div>;
     })}
   </section>;

@@ -88,7 +88,16 @@ try {
   await open.click();
   const reload = page.locator("[data-reload]");
   await reload.waitFor();
-  assert.equal(await page.locator("[data-client-updates] a").count(), 0);
+  const updateDialog = page.locator("[data-client-updates]");
+  assert.equal(await updateDialog.locator("a:not(details a)").count(), 0, "release notes rendered a link");
+  await updateDialog.locator("summary").click();
+  const feedback = updateDialog.getByRole("textbox");
+  const feedbackLinks = () => updateDialog.locator("details a").evaluateAll(links => links.map(link => link.href));
+  const originalLinks = await feedbackLinks();
+  await feedback.fill("Update feedback stays in the dialog");
+  assert(await updateDialog.getByRole("button", { name: "Copy feedback" }).isEnabled());
+  assert.deepEqual(await feedbackLinks(), originalLinks, "the feedback draft was added to a link");
+  await feedback.fill("");
   inject = true;
   await reload.click();
   await page.locator("[data-save-first]").waitFor();

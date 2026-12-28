@@ -7,6 +7,7 @@ import { createServer, request } from 'node:http';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { acceptance, percentile, wait } from '../lib/conversation-stream.mjs';
+import { evidence } from '../lib/env.mjs';
 
 const pieces = n => Array.from({ length: n }, (_, marker) => ({ marker, text: 'p' + String(marker).padStart(4, '0') }));
 const reply = fragments => fragments.map(f => f.text).join('');
@@ -24,17 +25,22 @@ async function watch(page, origin, path, measure = false) {
     window.connections = [];
     window.arrivals = [];
     window.painted = {};
+    window.revisions = [];
     window.EventSource = class extends Native {
       constructor(url, options) {
         super(url, options);
         if (!String(url).includes(path + '/changes?')) return;
         window.connections.push(this);
+        if (measure) for (const kind of ['ready', 'changed']) {
+          this.addEventListener(kind, event => window.revisions.push([Date.now(), kind, event.data]));
+        }
         this.addEventListener('events', e => {
           const at = Date.now(), batch = JSON.parse(e.data);
           this.cursor = batch.next;
           for (const item of batch.items) {
             if (item.event.type === 'text' && !item.event.replace) {
-              window.arrivals.push({ text: item.event.text, created: item.created_at, latency: at - item.created_at });
+              window.arrivals.push({ text: item.event.text, created: item.created_at, received: at,
+                latency: at - item.created_at });
             }
           }
         });
@@ -158,10 +164,12 @@ async function tabs({ origin, room, send, pageFor, db }) {
 async function installed({ origin, room, pageFor, send, work, start, freeBind, record }, name) {
   const bind = await freeBind();
   await mkdir(join(work, 'logs'));
+  // The Windows package puts its request buffers beneath prefix/temp.
+  if (name === 'nginx' && process.platform === 'win32') await mkdir(join(work, 'temp'));
   const config = name === 'caddy' ? '{\n admin off\n persist_config off\n}\nhttp://' + bind +
     ' {\n bind 127.0.0.1\n reverse_proxy ' + origin + '\n}\n'
     : 'daemon off;\nmaster_process off;\nevents {}\nhttp { access_log off; server { listen ' + bind +
-      '; location / { proxy_pass ' + origin + '; } } }\n';
+      '; location / { proxy_set_header Host $http_host; proxy_pass ' + origin + '; } } }\n';
   const file = name === 'caddy' ? 'Caddyfile' : 'nginx.conf';
   await writeFile(join(work, file), config);
   const args = name === 'caddy' ? ['run', '--config', file] : ['-p', work.replaceAll('\\', '/') + '/', '-c', file];
@@ -172,17 +180,30 @@ async function installed({ origin, room, pageFor, send, work, start, freeBind, r
     return (await fetch(base + '/api/status', { signal: AbortSignal.timeout(1500) }).catch(() => null))?.ok;
   });
   const page = await pageFor(), path = await room(), requests = [];
+  const failures = [];
+  page.on('pageerror', error => failures.push(error.message));
+  page.on('response', response => {
+    if (response.status() >= 400) failures.push(`${response.status()} ${new URL(response.url()).pathname}`);
+  });
   page.on('request', req => {
     // Only this conversation: the lists beside it refresh on their own timer.
     if (new URL(req.url()).pathname.startsWith('/api' + path)) requests.push([Date.now(), new URL(req.url()).pathname.slice(4 + path.length)]);
   });
-  await watch(page, base, path, true);
+  try {
+    await watch(page, base, path, true);
+  } catch (error) {
+    await page.screenshot({ path: join(await evidence('conversation-proxy'), `${name}-startup.png`), timeout: 3000 }).catch(() => {});
+    console.error(`${name} page startup`, { path: new URL(page.url()).pathname, failures: failures.slice(0, 8) });
+    throw error;
+  }
   await page.waitForFunction(() => window.connections.at(-1).cursor === 0, null, { timeout: 5000 });
   const fragments = pieces(520);
   await send(path, { fragments, interval_ms: 80, tail_ms: 1500 });
   await visible(page, reply(fragments), 50000);
   const { items } = await wait('CLI timestamps', () => record(1));
-  const { arrivals, painted } = await page.evaluate(() => ({ arrivals: window.arrivals, painted: window.painted }));
+  const { arrivals, painted, revisions } = await page.evaluate(() => ({
+    arrivals: window.arrivals, painted: window.painted, revisions: window.revisions,
+  }));
   const elapsed = items.map(([i, at]) => painted[fragments[i].text] - at);
   const from = items[0][1], to = painted[fragments.at(-1).text];
   const seen = requests.filter(([t]) => t >= from && t <= to);
@@ -192,8 +213,24 @@ async function installed({ origin, room, pageFor, send, work, start, freeBind, r
   const p50 = percentile(elapsed, 50), p95 = percentile(elapsed, 95), delivery = percentile(arrivals.map(x => x.latency), 95);
   console.log('A10', name, { p50, p95, delivery, requests_s: rate, text_events_s: writes });
   console.log('A10', name, 'requests after the first text', JSON.stringify(seen.map(([t, path]) => [t - from, path || '/'])));
+  console.log('A10', name, 'stream revisions', JSON.stringify(revisions.map(([t, kind, revision]) => [t - from, kind, revision])));
   assert.equal(items.length, fragments.length);
   assert(reply(arrivals) === reply(fragments), 'incomplete or duplicated pushed text');
+  const stages = new Map(arrivals.flatMap(batch =>
+    [...batch.text.matchAll(/p\d{4}/g)].map(([marker]) => [marker, batch])));
+  const stored = [], rendered = [];
+  for (const [index, written] of items) {
+    const marker = fragments[index].text;
+    const stage = stages.get(marker);
+    if (!stage) continue;
+    stored.push(stage.created - written);
+    rendered.push(painted[marker] - stage.received);
+  }
+  if (stored.length) console.log('A10', name, 'latency stages (ms)', {
+    samples: stored.length,
+    cliToStorage: { p50: percentile(stored, 50), p95: percentile(stored, 95) },
+    receiveToPaint: { p50: percentile(rendered, 50), p95: percentile(rendered, 95) },
+  });
   assert(p50 <= 150 && p95 <= 300 && delivery <= 100 && rate <= 0.1 && writes <= 10, name + ' missed A1 targets');
 }
 

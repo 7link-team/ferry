@@ -20,7 +20,7 @@ pub(super) fn routes() -> Router<AppState> {
         )
         .route(
             "/{workspace}/shared-channels/{share}/files/{file}",
-            get(download),
+            get(download).delete(remove_file),
         )
         .route(
             "/{workspace}/conversations/{id}/shared-channels",
@@ -562,6 +562,20 @@ async fn upload(
     files::upload_room(s, scope, c, Some(share), data).await
 }
 
+async fn remove_file(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, share, file)): Path<(String, Id, Id)>,
+) -> Result<Json<Value>> {
+    human(&scope, "conversations.run")?;
+    let (grant, _) = access(&s.db, &scope, share).await?;
+    let tx = crate::variables::transaction(&s, grant.source_workspace_id.into()).await?;
+    let (_, room) = access(&tx, &scope, share).await?;
+    files::remove_in(&tx, &room, scope.user.id, file).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true})))
+}
+
 pub(super) async fn delete(conn: &impl ConnectionTrait, room: Id) -> Result<()> {
     channels::Entity::delete_many()
         .filter(channels::Column::ConversationId.eq(room))
@@ -574,6 +588,31 @@ pub(super) async fn delete(conn: &impl ConnectionTrait, room: Id) -> Result<()> 
 mod tests {
     use super::*;
     use crate::conversations::tests::assert_wakes;
+    use axum::{
+        body::Body,
+        extract::{FromRequest, Multipart},
+        http::Request,
+    };
+
+    async fn upload_file(
+        s: &AppState,
+        scope: Scope,
+        room: conversations::Model,
+        share: Option<Id>,
+    ) -> Attachment {
+        let request = Request::builder()
+            .header("content-type", "multipart/form-data; boundary=test")
+            .body(Body::from(concat!(
+                "--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"notes.txt\"\r\n",
+                "Content-Type: text/plain\r\n\r\nnotes\r\n--test--\r\n",
+            )))
+            .unwrap();
+        let multipart = Multipart::from_request(request, s).await.unwrap();
+        let (_, Json(file)) = files::upload_room(s.clone(), scope, room, share, multipart)
+            .await
+            .unwrap();
+        serde_json::from_value(file).unwrap()
+    }
 
     #[tokio::test]
     async fn p1_commit_shared_channel_restricts_history_send_and_reads_to_selected_target_members()
@@ -655,12 +694,43 @@ mod tests {
         .unwrap();
         assert!(find(&s.db, &guest, room_id).await.is_err());
         assert!(access(&s.db, &owner, share).await.is_err());
+        let (_, room) = access(&s.db, &guest, share).await.unwrap();
+        let file_path = |file| Path((target_id.to_string(), share, file));
+        let own_draft = upload_file(&s, guest.clone(), room.clone(), Some(share))
+            .await
+            .file_id
+            .unwrap();
+        remove_file(State(s.clone()), guest.clone(), file_path(own_draft))
+            .await
+            .unwrap();
+        assert!(
+            files::resolve(&s.db, room.workspace_id.into(), room_id, own_draft)
+                .await
+                .is_err()
+        );
+
+        let another_owner = upload_file(&s, owner.clone(), room.clone(), None)
+            .await
+            .file_id
+            .unwrap();
+        assert!(matches!(
+            remove_file(State(s.clone()), guest.clone(), file_path(another_owner)).await,
+            Err(error) if error.0 == StatusCode::NOT_FOUND
+        ));
+        assert!(
+            files::resolve(&s.db, room.workspace_id.into(), room_id, another_owner)
+                .await
+                .is_ok()
+        );
+
+        let attachment = upload_file(&s, guest.clone(), room, Some(share)).await;
+        let file_id = attachment.file_id.unwrap();
         let request = || {
             Json(Send {
                 prompt: "hello from the shared workspace".into(),
                 client_id: "shared-once".into(),
                 mentions: vec![owner.user.id],
-                attachments: vec![],
+                attachments: vec![attachment.clone()],
             })
         };
         let mut wakes = s.subscribe_conversation(room_id.into());
@@ -676,6 +746,21 @@ mod tests {
             first
         );
         assert_wakes(&mut wakes, 0);
+        assert!(matches!(
+            remove_file(State(s.clone()), guest.clone(), file_path(file_id)).await,
+            Err(error) if error.0 == StatusCode::CONFLICT
+        ));
+        assert!(
+            download(
+                State(s.clone()),
+                guest.clone(),
+                file_path(file_id),
+                Query(serde_json::from_value(json!({})).unwrap()),
+                axum::http::HeaderMap::new(),
+            )
+            .await
+            .is_ok()
+        );
         let Json(snapshot) = history(
             State(s.clone()),
             guest.clone(),

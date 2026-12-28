@@ -3,7 +3,7 @@
  * describes at a fixed pace and records when each piece left the process.
  * `plan.json` and the `<turn>.json` records sit next to this file, because the Runner clears the environment.
  */
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 
@@ -19,6 +19,36 @@ const decisions = new Map();
 let threadId = `latency-${process.pid}-${started}`;
 const turnId = 'latency-turn';
 
+async function liveOutputLoad(event, intervalMs) {
+  const commands = [1, 2].map(index => ({ id: `load-command-${index}`, type: 'commandExecution',
+    command: `load probe ${index}`, cwd: process.cwd(), status: 'inProgress' }));
+  const stop = new URL('./load-stop', import.meta.url);
+  const lastLines = commands.map(() => []);
+  const emission = { first_at: Date.now(), last_at: null, samples: 0, max_gap_ms: 0 };
+  for (const item of commands) event('item/started', { item });
+  const deadline = emission.first_at + 720_000;
+  while (!existsSync(stop)) {
+    const at = Date.now();
+    if (at >= deadline) throw new Error('live output load did not release the command');
+    if (emission.last_at !== null) emission.max_gap_ms = Math.max(emission.max_gap_ms, at - emission.last_at);
+    emission.last_at = at;
+    for (const [index, item] of commands.entries()) {
+      const delta = `${item.id} sample-${emission.samples} progress\n`;
+      if (!event('item/commandExecution/outputDelta', { itemId: item.id, delta })) await once(process.stdout, 'drain');
+      const lines = lastLines[index];
+      lines.push(delta);
+      if (lines.length > 25) lines.shift();
+    }
+    emission.samples++;
+    await until(at + intervalMs);
+  }
+  for (const [index, item] of commands.entries()) {
+    event('item/completed', { item: { ...item, status: 'completed', exitCode: 0,
+      durationMs: Date.now() - emission.first_at, aggregatedOutput: lastLines[index].join('') } });
+  }
+  return emission;
+}
+
 async function reply(prompt) {
   const token = [...prompt.matchAll(/\bprobe-turn-(\d+)\b/g)].at(-1)?.[1];
   const plan = JSON.parse(readFileSync(new URL('./plan.json', import.meta.url), 'utf8'))[token];
@@ -27,12 +57,13 @@ async function reply(prompt) {
   const event = (method, params) => send({ method, params: { threadId, turnId, ...params } });
   event('turn/started', { turn: { id: turnId, status: 'inProgress', items: [] } });
   await until(Date.now() + plan.lead_ms);
-  if (plan.live_output) {
+  if (plan.live_output_load_interval_ms) record.load = await liveOutputLoad(event, plan.live_output_load_interval_ms);
+  if (plan.live_output_samples) {
     const item = { id: 'live-command', type: 'commandExecution', command: 'streaming command', cwd: process.cwd(), status: 'inProgress' };
     event('item/started', { item });
     const begin = Date.now() + 3000;
     const last = [];
-    for (let index = 0; index < 600; index++) {
+    for (let index = 0; index < plan.live_output_samples; index++) {
       await until(begin + index * 100);
       const marker = 'live-sample-' + String(index).padStart(4, '0');
       const line = marker + ' command progress\n';
@@ -43,8 +74,11 @@ async function reply(prompt) {
       last.push(line);
       if (last.length > 200) last.shift();
     }
-    await until(begin + 61_000);
-    event('item/completed', { item: { ...item, status: 'completed', durationMs: 61_000, exitCode: 0, aggregatedOutput: last.join('') + 'final command output\n' } });
+    // Keep the command running through the agreed paint window for the last sample.
+    await until(record.items.at(-1)[1] + plan.live_output_delay_ms + 100);
+    const durationMs = Date.now() - begin;
+    event('item/completed', { item: { ...item, status: 'completed', durationMs, exitCode: 0,
+      aggregatedOutput: 'final command output\n' + last.join('') + 'end of command output\n' } });
     event('item/commandExecution/outputDelta', { itemId: item.id, delta: 'LATE_OUTPUT_MUST_NOT_APPEAR\n' });
     await until(Date.now() + 800);
   }

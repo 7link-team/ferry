@@ -44,6 +44,8 @@ extension _Outbox on LiveConversationRepository {
   Future<void> _retry(String id, String clientId) async {
     final row = await _find(id, clientId);
     if (row == null) throw const ApiException(ApiErrorKind.notFound);
+    if (row['state'] == 'discarding')
+      throw const ApiException(ApiErrorKind.conflict);
     await _deliver(row);
   }
 
@@ -83,15 +85,10 @@ extension _Outbox on LiveConversationRepository {
           final file = draft.attachments[i];
           if (file.uploaded != null) continue;
           _check(epoch);
-          final uploaded = await drafts.staging.withUploadFile(
+          final uploaded = await uploadAttachment(
+            id,
             file,
-            (path) => api.upload(
-              '${_room(id)}/files',
-              filePath: path,
-              fileName: file.name,
-              onProgress: (sent, total) =>
-                  onProgress?.call(key, i, sent, total),
-            ),
+            (sent, total) => onProgress?.call(key, i, sent, total),
           );
           if (uploaded['file_id'] == null) {
             throw const FormatException('Missing file id');

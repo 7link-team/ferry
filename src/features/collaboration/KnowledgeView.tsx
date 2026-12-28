@@ -10,6 +10,7 @@ import { DeleteConfirmDialog } from "../../shared/ui/DeleteConfirmDialog";
 import { InlineAlert } from "../../shared/ui/inline-alert";
 import { Input } from "../../shared/ui/input";
 import { LoadingSkeleton } from "../../shared/ui/loading-skeleton";
+import { RowActions, type RowActionItem } from "../../shared/ui/row-actions";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../files/compat";
 import { FileBrowser } from "../files/file-browser";
 import {
@@ -358,13 +359,28 @@ function DocumentDialog({ workspace, id, permissions, people, folders, docHref, 
     catch (failure) { setError(errorText(failure)); }
   };
   const moveOptions = doc ? folders.filter(f => placeable(folders, doc.id, f)) : [];
+  const showReview = canCheckReview && review && (review.openId || canEdit);
+  const headerActions: RowActionItem[] = [];
+  if (doc && !editing) {
+    if (doc.kind === "doc") {
+      headerActions.push(
+        { key: "copy-link", label: ct("knowledge.copyLink"), icon: <Copy />, onSelect: () => void copyReference() },
+        { key: "history", label: ct("knowledge.history"), icon: <History />, pressed: !!history, disabled: busy, onSelect: () => void openHistory() },
+      );
+    }
+    if (canEdit) headerActions.push({ key: "edit", label: ct("knowledge.edit"), icon: <Pencil />, onSelect: () => edit(doc) });
+  }
 
   return <Dialog open onOpenChange={value => { if (!value && !busy) onClose(); }}>
     <DialogContent data-doc-dialog className={cn("flex max-h-[92dvh] w-[min(64rem,calc(100vw-1rem))] max-w-none flex-col gap-3 overflow-hidden p-0 sm:w-[min(64rem,calc(100vw-1rem))] sm:max-w-none", doc?.kind === "folder" ? "w-[min(40rem,calc(100vw-1rem))] sm:w-[min(40rem,calc(100vw-1rem))]" : "min-h-[min(36rem,80dvh)]")}>
       <DialogHeader className="border-b px-4 pt-4 pb-3 sm:px-6">
-        <DialogTitle className="flex min-w-0 items-center gap-2 pr-8 text-lg break-words">
-          <BookOpen className="size-5 shrink-0 text-muted-foreground" /><span className="min-w-0">{doc?.title ?? ct("nav.knowledge")}</span>
-        </DialogTitle>
+        <div className="flex min-h-11 min-w-0 items-center gap-2 pr-10">
+          <DialogTitle className="flex min-w-0 flex-1 items-center gap-2 text-lg">
+            <BookOpen className="size-5 shrink-0 text-muted-foreground" />
+            <span className="min-w-0 [overflow-wrap:anywhere]">{doc?.title ?? ct("nav.knowledge")}</span>
+          </DialogTitle>
+          <RowActions items={headerActions} name={doc?.title ?? ct("nav.knowledge")} />
+        </div>
         <DialogDescription asChild={!!doc}>
           {doc ? <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
             {doc.path.length > 0 && <span>{doc.path.map(p => p.title).join(" / ")}</span>}
@@ -372,12 +388,9 @@ function DocumentDialog({ workspace, id, permissions, people, folders, docHref, 
             {doc.access === "members" && <span data-restricted className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5"><Lock className="size-3" />{ct("knowledge.restricted")}</span>}
           </div> : ""}
         </DialogDescription>
-        {doc && !editing && <div className="flex flex-wrap gap-2 pt-2">
-          {canCheckReview && review && (review.openId || canEdit) &&
+        {doc && !editing && (canDelete || showReview) && <div className="flex flex-wrap gap-2 pt-2">
+          {showReview &&
             <Button variant="outline" size="sm" className="min-h-11 min-w-11 min-[1200px]:min-h-8" disabled={busy} onClick={startReview}>{rt("title")}</Button>}
-          {doc.kind === "doc" && <Button variant="outline" size="sm" className="min-h-11 sm:min-h-8" onClick={() => void copyReference()}><Copy className="size-4" />{ct("knowledge.copyLink")}</Button>}
-          {doc.kind === "doc" && <Button variant="outline" size="sm" aria-pressed={!!history} className="min-h-11 sm:min-h-8" disabled={busy} onClick={() => void openHistory()}><History className="size-4" />{ct("knowledge.history")}</Button>}
-          {canEdit && <Button variant="outline" size="sm" className="min-h-11 sm:min-h-8" onClick={() => edit(doc)}><Pencil className="size-4" />{ct("knowledge.edit")}</Button>}
           {canDelete && <Button variant="outline" size="sm" className="min-h-11 text-destructive sm:min-h-8" onClick={() => setDeleting(true)}><Trash2 className="size-4" />{commonText("common.delete")}</Button>}
         </div>}
       </DialogHeader>

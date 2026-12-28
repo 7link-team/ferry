@@ -111,7 +111,11 @@ jobs:
         if: matrix.mode == 'native'
         env:
           ACTIONS_WORKER_TARGETS: linux/amd64
-        run: bash scripts/build-actions-workers.sh
+        run: |
+          worker_dir="$RUNNER_TEMP/ferry-actions-workers"
+          bash scripts/build-actions-workers.sh "$worker_dir"
+          test -x "$worker_dir/actions-worker-linux-amd64"
+          echo "ACTIONS_WORKER_DIR=$worker_dir" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: e2e

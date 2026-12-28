@@ -26,4 +26,7 @@ pub(super) struct Config {
     /// Where the runner keeps its host id and key after enrollment.
     #[arg(long, env = "FERRY_STATE_DIR", default_value = "/var/lib/ferry-runner")]
     pub(super) state_dir: PathBuf,
+    /// Enable terminal conversations on this Windows x64 installation.
+    #[arg(long, env = "FERRY_TERMINAL_CONVERSATIONS", default_value_t = false)]
+    pub(super) terminal_conversations: bool,
 }

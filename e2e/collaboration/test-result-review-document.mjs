@@ -95,7 +95,20 @@ async function reviewDocument(harness, width, memberCookie, layout) {
 
     await page.bringToFront();
     await page.goto(`${origin}/en-US${root}/work-items?view=knowledge&doc=${doc.id}`);
-    const open = button(page.locator('[data-doc-dialog]'), 'Review result');
+    const documentDialog = page.locator('[data-doc-dialog]');
+    const titleRow = documentDialog.getByRole('heading', { name: doc.title, exact: true }).locator('..');
+    if (width < 768) {
+      const actions = titleRow.locator('[data-row-actions-more]');
+      await visible(actions);
+      await actions.click();
+      await visible(page.getByRole('menuitem', { name: 'Copy reference', exact: true }));
+      await visible(page.getByRole('menuitemcheckbox', { name: 'History', exact: true }));
+      await visible(page.getByRole('menuitem', { name: 'Edit', exact: true }));
+      await page.keyboard.press('Escape');
+    } else {
+      for (const action of ['copy-link', 'history', 'edit']) await visible(titleRow.locator(`[data-row-action="${action}"]`));
+    }
+    const open = button(documentDialog, 'Review result');
     await visible(open);
     await shot('01-document');
     await open.click();
@@ -122,6 +135,30 @@ async function reviewDocument(harness, width, memberCookie, layout) {
         assert.equal(response.status, 404, `Member without document access: GET ${path}`);
       }
     }
+
+    const feedback = 'Summarize which delivery assumptions apply to the entire document.';
+    await review.locator('[data-review-open-accept]').click();
+    await button(page.locator('[data-review-accept-dialog]'), 'Write review feedback').click();
+    const feedbackInput = page.getByRole('textbox', { name: 'Write review feedback', exact: true });
+    await feedbackInput.fill(feedback);
+    await shot('02-whole-result-feedback');
+    await button(page.locator('[data-review-composer]'), 'Save comment').click();
+    await hidden(feedbackInput);
+    await selectComments(1);
+    await visible(text(card(1), 'Entire result'));
+    await visible(text(card(1), feedback));
+    const savedFeedback = (await view()).comments[0];
+    assert.equal(savedFeedback.anchor_kind, 'review');
+    assert.equal(savedFeedback.anchor, null);
+    await selectContent();
+    await review.locator('[data-review-open-send]').click();
+    const feedbackDialog = page.locator('[data-review-send-dialog]');
+    await feedbackDialog.getByRole('combobox', { name: 'Conversation', exact: true }).selectOption(conversationId);
+    await visible(feedbackDialog.locator('[data-review-message]').getByText(feedback));
+    await button(feedbackDialog, 'Cancel').click();
+    await api(`${reviewPath}/comments/${savedFeedback.id}`, { version: savedFeedback.version }, 'DELETE');
+    await page.reload();
+    await visible(content);
 
     for (const [index, target] of targets.entries()) {
       const block = blockText(content, target.quote);

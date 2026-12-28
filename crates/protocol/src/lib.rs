@@ -75,6 +75,10 @@ pub struct Hello {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_agent_worktree_result_diff: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_agent_worktree_status: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_agent_worktree_index: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_agent_worktree_search: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installation_id: Option<String>,
@@ -122,6 +126,9 @@ pub struct Hello {
     pub supports_claude_background: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_agent_live_output: bool,
+    /// Can read Codex goals and report changes when the Agent request opts in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_agent_codex_goal: bool,
     /// Accepts sequenced Agent sessions with reattachment after a transport loss.
     #[serde(default)]
     pub supports_agent_reconnect: bool,
@@ -567,6 +574,8 @@ mod tests {
         let old = serde_json::to_value(&hello).unwrap();
         assert!(!hello.supports_agent_worktree_recycle);
         assert!(!hello.supports_agent_worktree_evidence);
+        assert!(!hello.supports_agent_worktree_index);
+        assert!(old.get("supports_agent_worktree_index").is_none());
         assert!(old.get("supports_agent_worktree_evidence").is_none());
         assert!(old.get("supports_agent_worktree_recycle").is_none());
         assert!(
@@ -613,6 +622,8 @@ mod tests {
             supports_agent_worktree_recycle: true,
             supports_agent_worktree_evidence: true,
             supports_agent_worktree_result_diff: true,
+            supports_agent_worktree_status: true,
+            supports_agent_worktree_index: true,
             supports_agent_worktree_search: true,
             installation_id: None,
             version: VERSION,
@@ -638,6 +649,7 @@ mod tests {
             supports_native_questions: false,
             supports_claude_background: false,
             supports_agent_live_output: false,
+            supports_agent_codex_goal: false,
             supports_agent_reconnect: false,
             supports_native_sessions: false,
             supports_cluster: false,
@@ -653,6 +665,7 @@ mod tests {
         assert!(back.supports_monitor);
         assert!(back.supports_agent_worktree_recycle);
         assert!(back.supports_agent_worktree_evidence);
+        assert!(back.supports_agent_worktree_index);
         assert!(back.supports_agent);
         let mut legacy: serde_json::Value = serde_json::from_str(&text).unwrap();
         legacy.as_object_mut().unwrap().remove("ip_address");
@@ -847,6 +860,7 @@ mod tests {
                     claude_background: None,
                     live_output: false,
                     live_output_secrets: Default::default(),
+                    codex_goal: false,
                 },
             },
             Session::AgentInput {
@@ -959,11 +973,13 @@ mod tests {
             claude_background: None,
             live_output: false,
             live_output_secrets: Default::default(),
+            codex_goal: false,
         };
         let text = serde_json::to_string(&request).unwrap();
         assert!(!text.contains("timezone"), "{text}");
         assert!(!text.contains("execution"), "{text}");
         assert!(!text.contains("native_questions"), "{text}");
+        assert!(!text.contains("codex_goal"), "{text}");
         assert!(!text.contains("claude_background"), "{text}");
         assert!(
             serde_json::from_str::<agent::Request>(&text)

@@ -2,6 +2,8 @@
 """Real signed service upgrade, rollback, and automatic activation acceptance.
 Fixture CA trust is embedded only in copied test sources; OS trust is never changed.
 RUNNER_TEST_AUTO_ONLY=1 reruns automatic scenarios after separate manual acceptance.
+RUNNER_RELEASE_CANDIDATE selects the exact signed asset install/reinstall matrix
+after the workflow has verified both release catalogs and their binary digests.
 """
 import functools, hashlib, http.server, json, os, platform, re, shutil, ssl, subprocess, sys, tempfile, threading, time
 from pathlib import Path
@@ -16,6 +18,24 @@ def run(*args, **kwargs):
     kwargs.setdefault('stdout', sys.stdout)
     kwargs.setdefault('stderr', sys.stderr)
     return subprocess.run([str(a) for a in args], check=True, **kwargs)
+
+
+if os.environ.get('RUNNER_RELEASE_CANDIDATE'):
+    candidate = Path(os.environ['RUNNER_RELEASE_CANDIDATE']).resolve(strict=True)
+    candidate_version = os.environ['RUNNER_RELEASE_CANDIDATE_VERSION']
+    baseline = Path(os.environ['RUNNER_RELEASE_BASELINE']).resolve(strict=True)
+    baseline_version = os.environ['RUNNER_RELEASE_BASELINE_VERSION']
+    assert candidate != baseline and candidate_version != baseline_version, 'need distinct signed releases'
+    harness = repo/'e2e/hosts/test-runner-service.py'
+    env = dict(os.environ, RUNNER_BINARY=str(candidate), RUNNER_RELEASE_VERSION=candidate_version)
+    env.pop('RUNNER_RELEASE_CANDIDATE')
+    run(sys.executable, harness, env=env)
+    replacement = dict(env, RUNNER_BINARY=str(baseline), RUNNER_RELEASE_VERSION=baseline_version,
+                       RUNNER_RELEASE_CANDIDATE=str(candidate))
+    run(sys.executable, harness, env=replacement)
+    sys.exit(0)
+
+
 with tempfile.TemporaryDirectory(prefix='runner-upgrade-') as temp:
     root = Path(temp)
     def sign(*args):
@@ -34,10 +54,15 @@ with tempfile.TemporaryDirectory(prefix='runner-upgrade-') as temp:
     source = root/'source'
     for crate in ['runner', 'protocol', 'sandbox']:
         shutil.copytree(repo/'crates'/crate, source/'crates'/crate)
-    # Files outside the crates that the Runner is built with.
-    for name in ['desktop/tauri.conf.json', 'sandbox-seccomp.json', 'scripts/postgres-init.sh']:
+    # Runner embeds these shared assets without compiling the server crate.
+    shared_inputs = ['desktop/tauri.conf.json', 'sandbox-seccomp.json', 'scripts/postgres-init.sh',
+                     'crates/server/src/i18n']
+    for name in shared_inputs:
         (source/name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(repo/name, source/name)
+        if (repo/name).is_dir():
+            shutil.copytree(repo/name, source/name)
+        else:
+            shutil.copy2(repo/name, source/name)
     shutil.copy2(repo/'Cargo.lock', source/'Cargo.lock')
     manifest = (repo/'Cargo.toml').read_text(encoding='utf-8').replace('"crates/server", ', '').replace(', "crates/desktop-updater"', '')
     update_source = source/'crates/runner/src/update.rs'
@@ -68,8 +93,13 @@ with tempfile.TemporaryDirectory(prefix='runner-upgrade-') as temp:
         if subprocess.run(['git', 'rev-parse', '--verify', '--quiet', previous_ref+'^{commit}'], stdout=subprocess.DEVNULL).returncode != 0:
             run('git', 'fetch', '--depth=1', 'origin', 'tag', previous_ref)
         import io, tarfile
-        archive = subprocess.run(['git', 'archive', '--format=tar', previous_ref, 'Cargo.toml', 'Cargo.lock', 'crates/runner', 'crates/protocol', 'crates/sandbox', 'desktop/tauri.conf.json'],
-                                 check=True, stdout=subprocess.PIPE).stdout
+        previous_inputs = subprocess.check_output(
+            ['git', 'ls-tree', '--name-only', previous_ref, '--', *shared_inputs], text=True,
+        ).splitlines()
+        archive = subprocess.check_output([
+            'git', 'archive', '--format=tar', previous_ref, 'Cargo.toml', 'Cargo.lock',
+            'crates/runner', 'crates/protocol', 'crates/sandbox', *previous_inputs,
+        ])
         previous_source = root/'previous-source'
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
             tar.extractall(previous_source, filter='data')

@@ -33,6 +33,17 @@ pub mod database;
 pub mod nats;
 pub mod retention;
 
+tokio::task_local! {
+    pub(crate) static CONVERSATION_READ: ();
+}
+
+#[derive(Default)]
+struct ConversationSql {
+    reads: AtomicU64,
+    output_writes: AtomicU64,
+    lease_renewals: AtomicU64,
+}
+
 #[derive(Clone, Default)]
 pub struct Store {
     sender: Arc<Mutex<Option<tokio::sync::mpsc::Sender<Event>>>>,
@@ -40,6 +51,7 @@ pub struct Store {
     pub sql: Arc<Mutex<BTreeMap<String, SqlStat>>>,
     pub sql_reset_at: Arc<AtomicI64>,
     pub sql_skipped: Arc<AtomicU64>,
+    conversation_sql: Arc<ConversationSql>,
     pub sql_report: Arc<tokio::sync::Mutex<()>>,
     pub limits: Arc<Mutex<retention::Limits>>,
 }
@@ -69,6 +81,18 @@ impl Store {
         if info.statement.sql.contains("platform_observations") {
             return;
         }
+        if CONVERSATION_READ.try_with(|_| ()).is_ok()
+            && info
+                .statement
+                .sql
+                .split_whitespace()
+                .next()
+                .is_some_and(|verb| {
+                    verb.eq_ignore_ascii_case("select") || verb.eq_ignore_ascii_case("with")
+                })
+        {
+            self.conversation_sql.reads.fetch_add(1, Ordering::Relaxed);
+        }
         let template = database::fingerprint(&info.statement.sql);
         let Ok(mut rows) = self.sql.try_lock() else {
             self.sql_skipped.fetch_add(1, Ordering::Relaxed);
@@ -85,6 +109,17 @@ impl Store {
         row.slow = row.slow.saturating_add(u64::from(elapsed >= 1000));
         row.total_ms = row.total_ms.saturating_add(elapsed);
         row.max_ms = row.max_ms.max(elapsed);
+    }
+    pub(crate) fn record_conversation_output_write(&self) {
+        self.conversation_sql
+            .output_writes
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_conversation_lease_renewal(&self) {
+        self.conversation_sql
+            .lease_renewals
+            .fetch_add(1, Ordering::Relaxed);
     }
     pub fn enqueue(&self, event: Event) {
         if let Ok(sender) = self.sender.lock() {
@@ -257,7 +292,12 @@ pub async fn middleware(State(s): State<AppState>, mut req: Request, next: Next)
     let user = RequestUser(Arc::new(AtomicI64::new(0)));
     req.extensions_mut().insert(user.clone());
     let started = Instant::now();
-    let response = next.run(req).await;
+    let response =
+        if method == "GET" && route.starts_with("/api/workspaces/{workspace}/conversations") {
+            CONVERSATION_READ.scope((), next.run(req)).await
+        } else {
+            next.run(req).await
+        };
     let status = i32::from(response.status().as_u16());
     let is_file = method == "GET"
         && (response.headers().contains_key("content-disposition")

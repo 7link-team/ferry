@@ -131,7 +131,14 @@ try {
     await page.setViewportSize({ width, height: 850 });
     await page.goto(url + `?objective=${company.id}`);
     const dialog = page.getByRole('dialog');
-    await dialog.getByRole('heading', { name: company.title }).waitFor();
+    const titleRow = dialog.getByRole('heading', { name: company.title }).locator('..');
+    if (width < 768) {
+      await titleRow.locator('[data-row-actions-more]').click();
+      await page.getByRole('menuitem').and(page.locator('[data-row-action="clone"]')).waitFor();
+      await page.keyboard.press('Escape');
+    } else {
+      await titleRow.locator('[data-row-action="clone"]').waitFor();
+    }
     await dialog.getByText(/87\.50%/).waitFor();
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `Page overflows at ${width}px`);
     await page.screenshot({ path: resolve(evidence, `detail-${width}.png`) });
@@ -142,6 +149,7 @@ try {
   await page.getByRole('button', { name: '关键结果', exact: true }).click();
   await page.getByRole('button', { name: 'Successful requests', exact: true }).click();
   await page.getByRole('button', { name: child.title, exact: true }).waitFor();
+  await page.setViewportSize({ width: 1440, height: 850 });
   await page.goto(url);
   await page.getByRole('button', { name: '新建目标', exact: true }).click();
   const createForm = page.getByRole('dialog');
@@ -149,6 +157,14 @@ try {
   await createForm.getByRole('button', { name: '保存', exact: true }).click();
   await page.getByRole('heading', { name: 'Browser personal goal', exact: true }).waitFor();
   assert.equal((await request(goals + '?q=Browser+personal+goal')).items[0].scope, 'personal');
+  const draftTitleRow = createForm.getByRole('heading', { name: 'Browser personal goal', exact: true }).locator('..');
+  const editGoal = draftTitleRow.locator('[data-row-action="edit"]');
+  await editGoal.click();
+  const draftTitle = createForm.getByLabel('标题', { exact: true });
+  await draftTitle.waitFor();
+  assert.equal(await draftTitle.inputValue(), 'Browser personal goal');
+  await editGoal.click();
+  await draftTitle.waitFor({ state: 'hidden' });
   for (const [locale, label] of [['en-US', 'Alignment tree'], ['ms-MY', 'Pokok penjajaran']]) {
     await page.goto(url.replace('/zh-CN/', `/${locale}/`));
     await page.getByRole('button', { name: label, exact: true }).waitFor();

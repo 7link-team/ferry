@@ -533,6 +533,7 @@ pub mod ai_chat_files {
 
 pub mod ai_chat_drafts;
 pub mod ai_chat_queue;
+pub mod ai_chat_upload_receipts;
 pub mod ai_step_outputs;
 
 pub mod terminal_conversations {
@@ -627,6 +628,28 @@ pub mod terminal_messages {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+pub mod ai_native_goals {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "ai_native_goals")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub workspace_id: i64,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub conversation_id: i64,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub chat_agent_id: i64,
+        pub turn_id: i64,
+        pub native_session_id: String,
+        pub goal: String,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
 pub mod ai_conversations {
     use sea_orm::entity::prelude::*;
     #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]

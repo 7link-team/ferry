@@ -215,11 +215,14 @@ async fn control(s: AppState, mut socket: Socket) {
         supports_native_questions: hello.supports_native_questions,
         supports_claude_background: hello.supports_claude_background,
         supports_agent_live_output: hello.supports_agent_live_output,
+        supports_agent_codex_goal: hello.supports_agent_codex_goal,
         supports_agent_reconnect: hello.supports_agent_reconnect,
         supports_agent_worktree: hello.supports_agent_worktree,
         supports_agent_worktree_recycle: hello.supports_agent_worktree_recycle,
         supports_agent_worktree_evidence: hello.supports_agent_worktree_evidence,
         supports_agent_worktree_result_diff: hello.supports_agent_worktree_result_diff,
+        supports_agent_worktree_status: hello.supports_agent_worktree_status,
+        supports_agent_worktree_index: hello.supports_agent_worktree_index,
         supports_agent_worktree_search: hello.supports_agent_worktree_search,
         installation_id: hello.installation_id.clone(),
         supports_native_sessions: hello.supports_native_sessions,
@@ -231,7 +234,7 @@ async fn control(s: AppState, mut socket: Socket) {
     });
     // A replaced connection's own loop ends when its sender is dropped here,
     // so a half-dead socket cannot keep a host looking online.
-    let isolate = s.cluster.is_none() && crate::terminal_conversations::TERMINAL_V1;
+    let isolate = s.cluster.is_none() && crate::terminal_conversations::enabled();
     match replace_registration(&host_id, &registration, isolate, TERMINAL_DRAIN).await {
         Ok(Some(old)) => {
             let _ = old.disconnect.send(true);
@@ -429,6 +432,8 @@ impl Live {
                 supports_agent_worktree_recycle: self.supports_agent_worktree_recycle,
                 supports_agent_worktree_evidence: self.supports_agent_worktree_evidence,
                 supports_agent_worktree_result_diff: self.supports_agent_worktree_result_diff,
+                supports_agent_worktree_status: self.supports_agent_worktree_status,
+                supports_agent_worktree_index: self.supports_agent_worktree_index,
                 supports_agent_worktree_search: self.supports_agent_worktree_search,
                 supports_agent: self.supports_agent,
                 installation_id: self.installation_id.clone(),
@@ -437,14 +442,22 @@ impl Live {
         } else {
             Default::default()
         };
+        let runner_registration = if self.supports_agent_worktree {
+            String::new()
+        } else {
+            self.key_hash.clone()
+        };
         crate::cluster::RunnerInfo {
             worktree,
+            runner_registration,
             supports_resource_policy: self.supports_resource_policy,
             supports_agent_steer: self.supports_agent_steer,
             supports_native_questions: self.supports_native_questions,
             supports_claude_background: self.supports_claude_background,
             supports_agent_live_output: self.supports_agent_live_output,
+            supports_agent_codex_goal: self.supports_agent_codex_goal,
             terminal_v1: false,
+            terminal_installation_id: None,
             supports_agent_reconnect: self.supports_agent_reconnect,
             supports_process_timezone: self.supports_process_timezone,
             managed: self.managed,
@@ -512,7 +525,10 @@ async fn renew_control(
     let mut owner = registration.owner.as_ref().unwrap().clone();
     let mut info = registration.cluster_info();
     info.terminal_v1 =
-        terminal_v1 && crate::terminal_conversations::TERMINAL_V1 && registration.terminal.opened();
+        terminal_v1 && crate::terminal_conversations::enabled() && registration.terminal.opened();
+    if info.terminal_v1 {
+        info.terminal_installation_id = registration.installation_id.clone();
+    }
     owner.info = Some(info);
     let revision = registration.owner_revision.load();
     match cluster.renew_owner(s, host_id, &owner, revision).await {
@@ -702,7 +718,7 @@ async fn pump_control(
     else {
         return true;
     };
-    let terminal = (crate::terminal_conversations::TERMINAL_V1 && terminal_v1).then(|| {
+    let terminal = (crate::terminal_conversations::enabled() && terminal_v1).then(|| {
         let s = s.clone();
         let registration = registration.clone();
         let mut disconnect = disconnect.clone();

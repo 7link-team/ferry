@@ -31,6 +31,28 @@ it("keeps resource groups and individual actions in read-only permission summari
 });
 const perms = new Set(["variables.read", "variables.update", "variables.reveal"]);
 
+it("puts read-only clone and edit links in the heading when it owns the title", async () => {
+  history.replaceState({}, "", "/zh-CN/workspaces/ops/variables/10");
+  stored = { id: "10", name: "Named variable", version: 1 };
+  const config = { resource: "variables", heading: (row: { name: string }) => row.name,
+    blank: { name: "" }, sections: [{ fields: [{ key: "name", label: "Name", type: "text" as const }] }] };
+  const permissions = new Set(["variables.read", "variables.create", "variables.update"]);
+  const clone = 'a[href*="copy=10"]';
+  const edit = 'a[href*="/10/edit"]';
+  await act(async () => root.render(<ResourceForm config={config} workspace="ops" permissions={permissions} />));
+  const actions = host.querySelector("[data-resource-heading-actions]")!;
+  expect(actions.closest("header")?.querySelector("h2")?.textContent).toBe("Named variable");
+  expect(actions.querySelector(clone)).not.toBeNull();
+  expect(actions.querySelector(edit)).not.toBeNull();
+  expect(host.querySelectorAll(clone)).toHaveLength(1);
+  expect(host.querySelectorAll(edit)).toHaveLength(1);
+
+  await act(async () => root.render(<ResourceForm config={config} workspace="ops" permissions={permissions} showHeading={false} />));
+  expect(host.querySelector("[data-resource-heading-actions]")).toBeNull();
+  expect(host.querySelector(clone)).not.toBeNull();
+  expect(host.querySelector(edit)).not.toBeNull();
+});
+
 it.each([
   ["email", "notification-channels", "SMTP", ["SMTP"]],
   ["sms", "notification-sms", "Aliyun SMS", ["Aliyun SMS", "Tencent SMS"]],
@@ -602,13 +624,19 @@ it.each(["https://example.invalid/", "//example.invalid/", "/zh-CN/workspaces/fo
   expect(host.querySelector('a')?.getAttribute('href')).toBe("/zh-CN/workspaces/ops/node-groups");
 });
 
-it("offers clone and edit on the detail page, each behind its own permission", async () => {
+it.each(["record", "scroll"])("offers clone and edit in the %s heading behind their permissions", async layout => {
   history.replaceState({}, "", "/zh-CN/workspaces/ops/variables/10");
   stored = { id: "10", name: "DB_URL", kind: "variable", value: "x", scope: "global", scope_ref: "0", version: 1 };
-  const links = () => [...host.querySelectorAll("a")].filter(link => ["克隆", "编辑"].includes(link.textContent!)).map(link => [link.textContent, link.getAttribute("href")]);
-  await act(async () => root.render(<ResourceForm config={formConfigs("ops").variables!} workspace="ops" permissions={new Set(["variables.read", "variables.create", "variables.update"])} />));
+  const variables = formConfigs("ops").variables!;
+  const config = layout === "scroll" ? {
+    ...variables,
+    sectionNavigation: "scroll" as const,
+    sections: variables.sections.map(section => ({ ...section, group: "General" })),
+  } : variables;
+  const links = () => [...host.querySelectorAll("[data-resource-heading-actions] a")].filter(link => ["克隆", "编辑"].includes(link.textContent!)).map(link => [link.textContent, link.getAttribute("href")]);
+  await act(async () => root.render(<ResourceForm config={config} workspace="ops" permissions={new Set(["variables.read", "variables.create", "variables.update"])} />));
   expect(links()).toEqual([["克隆", "/zh-CN/workspaces/ops/variables/new?copy=10&scope=deploy"], ["编辑", "/zh-CN/workspaces/ops/variables/10/edit?scope=deploy"]]);
-  await act(async () => root.render(<ResourceForm config={formConfigs("ops").variables!} workspace="ops" permissions={new Set(["variables.read"])} />));
+  await act(async () => root.render(<ResourceForm config={config} workspace="ops" permissions={new Set(["variables.read"])} />));
   expect(links()).toEqual([]);
 });
 

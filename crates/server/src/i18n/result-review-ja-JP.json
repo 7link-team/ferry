@@ -43,6 +43,7 @@
   "resultReview.message.lines": "コメント {number} · {start}～{end} 行目",
   "resultReview.message.lost": "コメント {number} · 元の位置はもう存在しません",
   "resultReview.message.changed": "その後、本文が変更されました。現在の内容：",
+  "resultReview.message.general": "コメント #{number}：成果全体",
   "resultReview.message.comment": "コメント：",
   "resultReview.message.reply": "完了したら ferry_request で POST /conversations/{conversation}/review-replies を呼び出し、上記のすべてのコメントに結果を返してください。変更しなかったものは理由を説明してください。outcome は fixed、not_fixed、question のいずれか、note は 1～2000 文字です。本文の例：",
   "resultReview.authorText": "一度も送信されていないコメントの本文を変更できるのは作成者だけです。元の文のまま再開できます。"

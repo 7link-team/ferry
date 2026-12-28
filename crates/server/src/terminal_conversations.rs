@@ -1,16 +1,25 @@
 //! Storage contract for the terminal lifecycle and record mirror.
-#![allow(dead_code)] // The HTTP entry points are intentionally disabled.
+#![allow(dead_code)]
 
 pub(crate) mod api;
 pub(crate) mod list;
 pub(crate) mod store;
 pub(crate) mod stream;
 
-// Keep closed until the negotiated Runner relay and the record-root cutover land.
 #[cfg(all(feature = "terminal-conversation-test", not(debug_assertions)))]
 compile_error!("terminal-conversation-test is forbidden in release builds");
 
-pub(crate) const TERMINAL_V1: bool = cfg!(feature = "terminal-conversation-test");
+static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+pub(crate) fn configure(enabled: bool) {
+    ENABLED
+        .set(enabled)
+        .expect("terminal configuration is set once at startup");
+}
+
+pub(crate) fn enabled() -> bool {
+    cfg!(feature = "terminal-conversation-test") || ENABLED.get().copied().unwrap_or(false)
+}
 
 pub(crate) async fn require_membership(
     db: &impl ConnectionTrait,

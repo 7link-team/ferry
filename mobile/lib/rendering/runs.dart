@@ -1,15 +1,21 @@
 part of 'rendering.dart';
 
 String toolLabel(BuildContext context, String name) {
+  if (name == 'plan')
+    return AppStrings.of(context).t('conversations.proposedPlan');
+  if (name == 'WebSearch' || name == 'webSearch') {
+    return AppStrings.of(context).t('conversations.webSearchTool');
+  }
   final key = switch (name) {
     'commandExecution' || 'item/commandExecution/requestApproval' => 'command',
     'fileChange' || 'item/fileChange/requestApproval' => 'fileChange',
     'mcpToolCall' => 'mcpTool',
-    'webSearch' => 'webSearch',
     'item/permissions/requestApproval' => 'approval',
     _ => null,
   };
-  return key == null ? name : AppStrings.of(context).t('mobile.$key');
+  if (key != null) return AppStrings.of(context).t('mobile.$key');
+  final mcp = RegExp(r'^mcp__(.+?)__(.+)$').firstMatch(name);
+  return mcp == null ? name : '${mcp[1]}/${mcp[2]}';
 }
 
 String commandText(Object? value) {
@@ -229,7 +235,7 @@ String executionStatusLabel(BuildContext context, String state, [String? raw]) {
   return AppStrings.of(context).t('conversations.$key');
 }
 
-class ToolRunStep extends StatelessWidget {
+class ToolRunStep extends StatefulWidget {
   const ToolRunStep({
     super.key,
     required this.name,
@@ -241,6 +247,7 @@ class ToolRunStep extends StatelessWidget {
     required this.duration,
     required this.sequence,
     required this.loadFull,
+    this.wrapDetail,
   });
 
   final String name, title, state;
@@ -249,9 +256,64 @@ class ToolRunStep extends StatelessWidget {
   final Json output;
   final int? duration, sequence;
   final FullEventLoader loadFull;
+  final Widget Function(Widget)? wrapDetail;
+
+  @override
+  State<ToolRunStep> createState() => _ToolRunStepState();
+}
+
+class _ToolRunStepState extends State<ToolRunStep> {
+  ValueNotifier<ToolRunStep>? _openDetail;
+
+  @override
+  void didUpdateWidget(ToolRunStep oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final detail = _openDetail;
+    if (detail == null) return;
+    // The modal lives in the navigator overlay, outside the row being built.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _openDetail == detail) detail.value = widget;
+    });
+  }
+
+  Future<void> _showDetail() async {
+    if (_openDetail != null) return;
+    final detail = ValueNotifier(widget);
+    _openDetail = detail;
+    try {
+      final content = Padding(
+        padding: const EdgeInsets.all(12),
+        child: ValueListenableBuilder<ToolRunStep>(
+          valueListenable: detail,
+          builder: (context, row, _) => _Detail(
+            key: ValueKey(row.sequence),
+            step: _Step()
+              ..name = row.name.isEmpty
+                  ? AppStrings.of(context).t('conversations.platformResult')
+                  : row.name
+              ..state = row.state
+              ..input = _input(row.input)
+              ..output = row.output
+              ..duration = row.duration
+              ..sequence = row.sequence,
+            loadFull: row.sequence == null ? null : row.loadFull,
+            status: executionStatusLabel(context, row.state, row.rawState),
+          ),
+        ),
+      );
+      await AppSheet.show<void>(
+        context,
+        child: widget.wrapDetail?.call(content) ?? content,
+      );
+    } finally {
+      _openDetail = null;
+      detail.dispose();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
+    final ToolRunStep(:name, :title, :state, :rawState) = widget;
     final label = name.isEmpty
         ? AppStrings.of(context).t('conversations.platformResult')
         : toolLabel(context, name);
@@ -262,23 +324,7 @@ class ToolRunStep extends StatelessWidget {
     return Semantics(
       button: true,
       child: InkWell(
-        onTap: () => AppSheet.show<void>(
-          context,
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: _Detail(
-              step: _Step()
-                ..name = label
-                ..state = state
-                ..input = _input(input)
-                ..output = output
-                ..duration = duration
-                ..sequence = sequence,
-              loadFull: sequence == null ? null : loadFull,
-              status: status,
-            ),
-          ),
-        ),
+        onTap: _showDetail,
         child: ConstrainedBox(
           constraints: const BoxConstraints(minHeight: 48),
           child: Padding(

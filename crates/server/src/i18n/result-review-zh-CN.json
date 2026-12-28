@@ -43,6 +43,7 @@
   "resultReview.message.lines": "批注 {number} · 第 {start}–{end} 行",
   "resultReview.message.lost": "批注 {number} · 原位置已不存在",
   "resultReview.message.changed": "原文后来已改动，现在为：",
+  "resultReview.message.general": "第 {number} 条：整份成果意见",
   "resultReview.message.comment": "意见：",
   "resultReview.message.reply": "改完后调用 ferry_request，POST /conversations/{conversation}/review-replies，对以上每条批注给出结果。没有改的也要说明原因。outcome 为 fixed、not_fixed 或 question；note 为 1–2000 个字符。请求正文示例：",
   "resultReview.authorText": "从未发送过的批注只有作者能修改正文，你可以按原文重开。"

@@ -238,8 +238,14 @@ pub async fn overview(State(s): State<AppState>, _: Admin) -> Result<Json<Value>
     let snapshot = s.monitor.sql.lock().map(|m| m.clone()).unwrap_or_default();
     let mut sql=snapshot.iter().map(|(template,stat)|json!({"template":template,"count":stat.count,"errors":stat.failed,"slow":stat.slow,"total_ms":stat.total_ms,"max_ms":stat.max_ms})).collect::<Vec<_>>();
     sql.sort_by_key(|v| std::cmp::Reverse(v["max_ms"].as_u64().unwrap_or(0)));
+    let conversation_sql = &s.monitor.conversation_sql;
     Ok(Json(
-        json!({"instance_id":s.instance_id,"backend":kind,"instance":instance.first(),"sqlite_bytes":size,"pool":pool(&s.db),"tables":tables,"waits":waits,"sql":sql,"nodes":nodes,"sql_template_limit":200,"sql_skipped":s.monitor.sql_skipped.load(Ordering::Relaxed),"sql_reset_at":s.monitor.sql_reset_at.load(Ordering::Relaxed),"slow_threshold_ms":1000,"sampled_at":db::now()}),
+        json!({"instance_id":s.instance_id,"backend":kind,"instance":instance.first(),"sqlite_bytes":size,"pool":pool(&s.db),"tables":tables,"waits":waits,"sql":sql,"nodes":nodes,"sql_template_limit":200,"sql_skipped":s.monitor.sql_skipped.load(Ordering::Relaxed),"sql_reset_at":s.monitor.sql_reset_at.load(Ordering::Relaxed),"slow_threshold_ms":1000,"sampled_at":db::now(),
+        "conversation_sql": {
+            "reads": conversation_sql.reads.load(Ordering::Relaxed),
+            "output_writes": conversation_sql.output_writes.load(Ordering::Relaxed),
+            "lease_renewals": conversation_sql.lease_renewals.load(Ordering::Relaxed),
+        }}),
     ))
 }
 #[derive(Deserialize)]
@@ -290,6 +296,10 @@ pub async fn reset_sql(
     let at = db::now();
     let old = {
         let mut rows = s.monitor.sql.lock().map_err(|_| bad_query())?;
+        let conversation_sql = &s.monitor.conversation_sql;
+        conversation_sql.reads.store(0, Ordering::Relaxed);
+        conversation_sql.output_writes.store(0, Ordering::Relaxed);
+        conversation_sql.lease_renewals.store(0, Ordering::Relaxed);
         s.monitor.sql_reset_at.store(at, Ordering::Relaxed);
         std::mem::take(&mut *rows)
     };
@@ -362,6 +372,32 @@ pub async fn table(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn conversation_read_count_excludes_background_queries_and_writes() {
+        let mut db = sea_orm::Database::connect("sqlite::memory:").await.unwrap();
+        let store = Store::default();
+        let monitor = store.clone();
+        db.set_metric_callback(move |info| monitor.record(info));
+        db.query_one_raw(Statement::from_string(DbBackend::Sqlite, "SELECT 1"))
+            .await
+            .unwrap();
+        CONVERSATION_READ
+            .scope((), async {
+                db.query_one_raw(Statement::from_string(DbBackend::Sqlite, "SELECT 2"))
+                    .await
+                    .unwrap();
+                db.execute_raw(Statement::from_string(
+                    DbBackend::Sqlite,
+                    "CREATE TABLE measured (id INTEGER)",
+                ))
+                .await
+                .unwrap();
+            })
+            .await;
+        assert_eq!(store.conversation_sql.reads.load(Ordering::Relaxed), 1);
+    }
+
     #[tokio::test]
     async fn sqlite_table_storage_includes_indexes_without_counting_rows() {
         let db = sea_orm::Database::connect("sqlite::memory:").await.unwrap();

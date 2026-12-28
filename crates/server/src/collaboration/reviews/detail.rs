@@ -216,6 +216,8 @@ pub(super) fn comment(row: &comments::Model) -> Result<Value> {
             _ => Value::Null,
         };
         (anchor, position)
+    } else if row.anchor_kind == "review" {
+        (Value::Null, Value::Null)
     } else {
         #[derive(Deserialize)]
         struct QuotedAnchor {

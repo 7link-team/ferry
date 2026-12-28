@@ -12,9 +12,10 @@ import { AutoField } from "../../shared/forms/auto-form";
 import { commonText,executionText,useCommonTranslation } from "../../shared/i18n/i18n";
 import { currentLocale } from "../../shared/i18n/locale";
 import type { Navigation } from "../../shared/routing/types";
-import { CopyPlus, Pencil } from "lucide-react";
+import { CopyPlus, History, Pencil } from "lucide-react";
 import { Button } from "../../shared/ui/button";
 import { Badge } from "../../shared/ui/badge";
+import { RowActions, type RowActionItem } from "../../shared/ui/row-actions";
 import { deploymentActive,deploymentState,revisionActionLabel,type Deployment,type Preview,type Revision } from "./deployment";
 import { BlueprintSpecEdit } from "./BlueprintSpecEdit";
 import { BlueprintTarget, BlueprintTopology } from "./BlueprintTopology";
@@ -25,7 +26,7 @@ const CodeEditor = lazy(() => import("../../shared/editor/CodeEditor").then(modu
 
 export function DeploymentDetail({ navigation, workspace, deploymentId, revisionId, permissions, healthContent, renderConfiguration }: { navigation: Navigation;
   workspace: string; deploymentId?: string; revisionId?: string; permissions: Set<string>; healthContent?: ReactNode;
-  renderConfiguration?: (deployment: Deployment, runtime: ReactNode) => ReactNode;
+  renderConfiguration?: (deployment: Deployment, runtime: ReactNode, headingActions: ReactNode) => ReactNode;
 }) {
   useCommonTranslation();
   const editorId = useId();
@@ -97,10 +98,32 @@ export function DeploymentDetail({ navigation, workspace, deploymentId, revision
   if (!app && !error) return <LoadingSkeleton variant="page" label={executionText("deployment.loading")} />;
   if (!app) return <div role={error ? "alert" : "status"}>{error || executionText("deployment.loading")}{error && <Button onClick={() => setReload((n) => n + 1)}>{executionText("shared.common.common.retry")}</Button>}</div>;
   const blocked = busy || deploymentActive(app.state) || app.state === "needs-review";
+  const applicationActions = !revisionId && app.target_kind !== "blueprint";
+  const actions: RowActionItem[] = [];
+  if (applicationActions && permissions.has("deployments.update")) actions.push({
+    key: "edit", label: commonText("common.edit"), icon: <Pencil />,
+    onSelect: () => navigation.navigate({ item: "apps", id: app.id, mode: "edit" }, {}),
+  });
+  if (applicationActions && permissions.has("deployments.create")) actions.push({
+    key: "clone", label: commonText("common.clone"), icon: <CopyPlus />,
+    onSelect: () => navigation.navigate({ item: "apps", mode: "new" }, { copy: app.id }),
+  });
+  actions.push({
+    key: "history", label: executionText("shared.common.nav.deploymentHistory"), icon: <History />,
+    onSelect: () => navigation.navigate({ item: "revisions", mode: "list" }, { deployment_id: app.id }),
+  });
+  const headingActions = activeTab === "info" && <RowActions items={actions} name={app.name} />;
   const body = <div className="min-h-0 min-w-0 space-y-5 pb-6">
-    <header className="flex min-w-0 flex-wrap items-center gap-3 border-b bg-background py-3">
-      {revisionId && <h2 className="break-words text-lg font-semibold">{app.name}</h2>}<Badge variant={["failed", "needs-review"].includes(app.state) ? "destructive" : "secondary"}>{deploymentState(app.state)}</Badge>
-      <span className="text-sm text-muted-foreground">{commonText("resource-domain:resource.target")} · {app.target_kind === "blueprint" ? <BlueprintTarget workspace={workspace} deployment={app} permissions={permissions} /> : named(app.target_name, app.target_ref)}</span>
+    <header className="flex min-w-0 flex-wrap items-center gap-2 border-b bg-background py-3">
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 [overflow-wrap:anywhere]">
+        {revisionId && <h2 className="min-w-0 text-lg font-semibold">{app.name}</h2>}
+        <Badge variant={["failed", "needs-review"].includes(app.state) ? "destructive" : "secondary"}>{deploymentState(app.state)}</Badge>
+        <span className="min-w-0 text-sm text-muted-foreground">{commonText("resource-domain:resource.target")} · {app.target_kind === "blueprint" ? <BlueprintTarget workspace={workspace} deployment={app} permissions={permissions} /> : named(app.target_name, app.target_ref)}</span>
+      </div>
+      {activeTab === "info" && <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
+        {(revisionId || !renderConfiguration) && headingActions}
+        <RefreshControl loading={busy} interval={refreshSeconds} remaining={remaining} onRefresh={refresh} onIntervalChange={setRefreshSeconds} />
+      </div>}
     </header>
     <Tabs.Root value={activeTab} onValueChange={setTab} className="min-w-0 space-y-4">
       {healthAvailable && <Tabs.List aria-label={app.name} className="flex flex-wrap gap-2 border-b">
@@ -109,27 +132,15 @@ export function DeploymentDetail({ navigation, workspace, deploymentId, revision
       <Tabs.Content value="health" className="min-w-0">{healthAvailable && healthContent}</Tabs.Content>
       <Tabs.Content value="info" forceMount className="space-y-5 data-[state=inactive]:hidden">
     {!revisionId && app.target_kind === "blueprint" && <FailoverAttention workspace={workspace} deployment={app} permissions={permissions} onDone={() => setReload(n => n + 1)} />}
+    <section aria-label={executionText("deployment.artifactDiff")} className="space-y-3">
     <div className="flex flex-wrap gap-2" aria-busy={busy}>
-      {!revisionId && app.target_kind !== "blueprint" && permissions.has("deployments.update") && <Button variant="outline" onClick={() => navigation.navigate({ item: "apps", id: app.id, mode: "edit" }, {})}><Pencil />{commonText("common.edit")}</Button>}
-      {!revisionId && app.target_kind !== "blueprint" && permissions.has("deployments.create") && <Button variant="outline" onClick={() => navigation.navigate({ item: "apps", mode: "new" }, { copy: app.id })}><CopyPlus />{commonText("common.clone")}</Button>}
       <Button variant="outline" disabled={busy} onClick={() => revisionId ? setRendered(revision?.rendered ?? "") : void action("render")}>{executionText("deployment.viewRendered")}</Button>
       <Button variant="outline" disabled={blocked} onClick={() => void action("preview", revisionId ? { revision_id: revisionId } : {})}>{executionText("deployment.previewDiff")}</Button>
       {permissions.has("deployments.apply") && !revisionId && <Button disabled={blocked || !preview || preview.version !== app.version} onClick={() => execute(false)}>{executionText("deployment.apply")}</Button>}
       {revisionId && permissions.has("deployments.rollback") && revision?.state === "succeeded" && <Button variant="outline" disabled={blocked || !preview || preview.version !== app.version} onClick={() => execute(true)}>{executionText("deployment.rollbackNumber", { number: revision.number })}</Button>}
-      <RefreshControl loading={busy} interval={refreshSeconds} remaining={remaining} onRefresh={refresh} onIntervalChange={setRefreshSeconds} />
-      <Button variant="outline" onClick={() => navigation.navigate({ item: "revisions", mode: "list" }, { deployment_id: app.id })}>{executionText("shared.common.nav.deploymentHistory")}</Button>
     </div>
     <p className="text-sm text-muted-foreground">{executionText("deployment.applyHelp")}</p>
     {error && <InlineAlert>{error}</InlineAlert>}
-    {!revisionId && <BlueprintSpecEdit workspace={workspace} deployment={app} permissions={permissions} navigation={navigation} disabled={blocked} onSaved={() => setReload((n) => n + 1)} />}
-    {!revisionId && app.target_kind === "blueprint" && <BlueprintTopology workspace={workspace} deployment={app} permissions={permissions} onDone={() => setReload(n => n + 1)} />}
-    {!revisionId && app.target_kind === "blueprint" && <FailoverTimeline key={`${workspace}/${app.id}`} workspace={workspace} deployment={app} />}
-    {app.state === "needs-review" && <section className="space-y-3 border-l-2 border-destructive pl-4">
-      <h3 className="font-semibold">{executionText("deployment.reviewRequired")}</h3><p>{executionText("deployment.reviewHelp")}</p>
-      {permissions.has("deployments.apply") && <><AutoField label={executionText("deployment.reviewNote")}>
-        <textarea id="review-note" value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} className="w-full rounded border bg-background p-3" />
-        </AutoField><Button disabled={busy || !note.trim()} onClick={() => { if (confirm(executionText("deployment.acknowledgeConfirm"))) void action("acknowledge", { version: app.version, note }); }}>{executionText("deployment.acknowledge")}</Button></>}
-    </section>}
     {preview && <section className="space-y-3"><h3 className="font-semibold">{executionText("deployment.artifactDiff")}</h3><p className="text-sm text-muted-foreground">{preview.notice}</p>
       {!!preview.variables?.length && <section aria-label={executionText("deployment.variableReferences")} className="space-y-2 rounded border p-3">
         <h4 className="text-sm font-medium">{executionText("deployment.variableReferencesPrefix")} {revisionId ? executionText("deployment.historicalRevision") : executionText("deployment.pinnedAtQueue")}</h4>
@@ -144,6 +155,16 @@ export function DeploymentDetail({ navigation, workspace, deploymentId, revision
       <details><summary className="cursor-pointer text-sm">{executionText("deployment.fullDesired")}</summary><pre className="overflow-auto p-4 text-xs">{revisionId && revision?.artifact ? revision.artifact : preview.desired}</pre></details>
     </section>}
     {rendered !== undefined && <section><h3 className="mb-2 font-semibold">{executionText(revisionId ? "deployment.historicalRevision" : "deployment.currentRendered")}</h3><div className="h-96 min-w-0 overflow-hidden rounded-md border"><Suspense fallback={<LoadingSkeleton variant="editor" />}><CodeEditor value={rendered} language="yaml" path={`deployment-${editorId}-rendered.yaml`} label={executionText("deployment.viewRendered")} readOnly onChange={() => {}} /></Suspense></div></section>}
+    </section>
+    {!revisionId && <BlueprintSpecEdit workspace={workspace} deployment={app} permissions={permissions} navigation={navigation} disabled={blocked} onSaved={() => setReload((n) => n + 1)} />}
+    {!revisionId && app.target_kind === "blueprint" && <BlueprintTopology workspace={workspace} deployment={app} permissions={permissions} onDone={() => setReload(n => n + 1)} />}
+    {!revisionId && app.target_kind === "blueprint" && <FailoverTimeline key={`${workspace}/${app.id}`} workspace={workspace} deployment={app} />}
+    {app.state === "needs-review" && <section className="space-y-3 border-l-2 border-destructive pl-4">
+      <h3 className="font-semibold">{executionText("deployment.reviewRequired")}</h3><p>{executionText("deployment.reviewHelp")}</p>
+      {permissions.has("deployments.apply") && <><AutoField label={executionText("deployment.reviewNote")}>
+        <textarea id="review-note" value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} className="w-full rounded border bg-background p-3" />
+        </AutoField><Button disabled={busy || !note.trim()} onClick={() => { if (confirm(executionText("deployment.acknowledgeConfirm"))) void action("acknowledge", { version: app.version, note }); }}>{executionText("deployment.acknowledge")}</Button></>}
+    </section>}
     {!!app.current_targets?.length && <details><summary className="cursor-pointer text-sm">{executionText("deployment.hostRevisions")}</summary><ul className="mt-2 space-y-1 text-sm">{app.current_targets.map((target) => <li key={target.host_id}>{executionText("deployment.hostRevision", { id: target.host_id, revision: target.current_revision })}</li>)}</ul></details>}
     {revision && <section className="space-y-3"><h3 className="font-semibold">{executionText("deployment.revisionTitle", { number: revision.number, action: revisionActionLabel(revision.action), state: stateLabel(revision.state) })}</h3>
       <dl className="grid gap-3 text-sm sm:grid-cols-3">{[
@@ -159,6 +180,6 @@ export function DeploymentDetail({ navigation, workspace, deploymentId, revision
     </Tabs.Root>
   </div>;
   if (revisionId) return body;
-  return renderConfiguration ? renderConfiguration(app, body) : body;
+  return renderConfiguration ? renderConfiguration(app, body, headingActions) : body;
 
 }

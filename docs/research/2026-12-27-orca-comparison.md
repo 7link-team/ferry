@@ -16,27 +16,27 @@
 | 二 | 重复启动、查询回包、旧代误停三类故障；输入限长分块；草稿识别 | 终端 1–4、9 | 写入终端视图设计第 14 节，随 T123 实施 |
 | 二 | 历史按字节分页；原生记录按文件代次和行边界读取 | 会话 8、9 | 前者已合入 main c0789dd6；后者随 T123 |
 | 三 | 额度用完显示恢复时间，人工继续；自动续跑另行评审 | 会话 11、CLI 10 | 已合入 main c0789dd6，只读 CLI 自己发来的时间，不额外查询 |
-| 三 | 原生会话失效时从固定停止点续写；会话目标只读显示；上传取消与引用竞态；生成图归位 | 会话 10、12–14 | 待设计 |
+| 三 | 原生会话失效时从固定停止点续写；会话目标只读显示；上传取消与引用竞态；生成图归位 | 会话 10、12–14 | 当前候选已接入。已有真实 Codex 缺失会话续写、原生目标隔离和真实 HTTP 附件竞态证据。生成图已有 Web/App 定向回归。最终候选复验随 MEMORY 清单 |
 | 一 | 普通终端：未读取的输入设 16 MiB 上限，超出即结束会话，不静默丢字 | 终端 4 | 已合入 main 7a6ece4d |
-| 二 | 普通终端：进入指定目录。**优化**：不等就绪再打字，改为启动 shell 时直接指定目录；SSH 主机仍用命令 | 终端 5 | 需改 Runner 通道，等 HA 分支合入后做 |
+| 二 | 普通终端：进入指定目录。**优化**：不等就绪再打字，改为启动 shell 时直接指定目录；SSH 主机仍用命令 | 终端 5 | 候选已接入，`terminal-directory` 实测通过 Windows 特殊字符路径。其余平台沿发行清单验收 |
 | 三 | 普通终端：快慢查看者隔离；画面快照；Linux 与 macOS 后代清理 | 终端 6–8、10、11 | 待实施 |
 | 四 | 不中断会话的 Runner 升级；键盘与输入法 | 终端 13、17 | 单独评审 |
 
 | 一 | 大文件超限时仍能查看其他改动并提交；丢失的工作树说明哪些内容还能找回 | 工作树 1、2 | 已合入 main c0789dd6 |
 | 二 | 起点建议与精确查找；检出耗时测量后再决定是否并行 | 工作树 3、4 | 前者已合入 main c0789dd6；后者待测量 |
-| 二 | 界面内暂存与取消暂存；差异打不开时仍显示有无冲突、暂存、未跟踪 | 工作树 5、7 | 待设计 |
+| 二 | 界面内暂存与取消暂存；差异打不开时仍显示有无冲突、暂存、未跟踪 | 工作树 5、7 | 候选已接入，索引回退保护定向测试通过。标准包开放需实际功能及 Linux 签名安装、升级、回退矩阵通过 |
 | 三 | `.worktreeinclude`、PR 关联的细则并入 T131；LFS 指针识别；冲突只读展示；初始化脚本；Windows 支持 | 工作树 6、8–12 | 并入 T131 或单独立项 |
 
 | 一 | Claude 用自带工具提问时可在会话里回答，不再使回合失败 | CLI 9 | 已合入 main c0789dd6，真实 Claude 端到端通过 |
 | 一 | Claude 登录、网关、组织错误分开说明；Codex 启动失败分类；CLI 启动阶段假死检测 | CLI 1–3 | 已合入 main c0789dd6；启动时限定为 120 秒，避免慢主机误判 |
-| 二 | 模型支持的推理强度；Claude 按帮助文本判断是否支持该参数 | CLI 4（部分）、5 | 代码完成并通过真实 CLI 验收（feat/model-effort），待合入 |
+| 二 | 模型支持的推理强度；Claude 按帮助文本判断是否支持该参数 | CLI 4（部分）、5 | `5122c9cb` 已进入 `main` 历史。已有真实 CLI 验收和 Windows 旧 Runner 的自定义 Responses 切换证据 |
 | 二 | 按账号区分参数支持的缓存；供应商额度查询 | CLI 4（其余）、10 | 前者暂无已知故障，不做；恢复时间已随会话 11 合入，不额外查询 |
 | 二 | 上下文总量按实际答复的模型精确匹配，不取最大值兜底 | CLI 18 | 已随 feat/context-usage 实现 |
 | 三 | 流式块归属、后台任务终态、子智能体唤醒的回放用例 | CLI 6、12、17 | 流式块归属已随 T127 P2 合入 c0789dd6；其余并入 T135 E2 |
 | 三 | 终端启动引号、退出证明、钩子归属；WSL 诊断 | CLI 7、8、11、14 | 并入 T123；WSL 单独立项 |
 | 三 | 换账号后续接的识别；接收与入库之间崩溃的恢复 | CLI 15、16 | 先做故障注入确认，再设计 |
 
-**合计**：四个领域 73 条，建议采用或改造 57 条；核实后有 2 条 Ferry 已覆盖（会话 4、7），实际吸收 55 条。其余 16 条不采用，理由见各节。
+四个领域记录 73 条候选，其中 55 条在核对现有覆盖后进入采用或改造清单，2 条已有覆盖，16 条不采用。实施和验证进度以各条状态和下方验收证据为准。
 
 ## 2. 会话
 
@@ -73,11 +73,43 @@
 - **12–13 · 文件和图片。** 先验证 `S/files.rs` 现有存储的取消与引用竞态，清理前查已提交消息、产物和 Q 队列引用。生成图在 `AttachmentView` 的调用侧按持久文件 ID 和回合归位，沿用会话文件读取授权。验收覆盖跨用户引用、取消与提交竞争、同一产物同时出现在 Markdown 和附件、两张同名不同 ID 图片。**移植思路。** App 上传进度、取消及图片查看 **交 App 任务**。
 - **14 · 会话目标。** 首步通过支持目标的 Runner 发布只读目标，存储按会话、原生线程和 Agent 隔离，网页复用会话读取授权。暂停与恢复接口等能力和操作者权限确认后再接。验收覆盖换节点、重复目标事件、两个 Agent 的目标隔离，以及用户暂停后额度恢复仍保持暂停。**移植思路。**
 
+### 执行过程逐行对照
+
+本节固定 Orca `70ee5d12abd7de10111f1f0f0ac6844fde1baad7`。路径和行号指向该提交，Ferry 路径指向本轮候选。事件通过 Runner、服务端已有会话授权和 Web/App 步骤投影。
+
+| 行为 | Orca 源码 | Ferry 对照和处理 | 验收 |
+|---|---|---|---|
+| 工具结果归属 | `src/shared/native-chat/tools/native-chat-tool-pairing.ts:20–32` 调用 `native-chat-tool-pairs.ts:57–112,115–150`，有 ID 的结果匹配该 ID 的最早调用，缺 ID 的结果匹配最早未结调用。`native-chat-tool-run-rows.ts:64–124` 消费已匹配的结果。 | `src/features/conversations/execution-view.ts` 与 `mobile/lib/features/conversations/data/execution_view.dart` 按工具 ID 更新同一行，继续使用原生 ID 映射和子代理父步骤。 | Web V2 展开中的 MCP 和失败动态工具各保留一行，完成后仍展开。 |
+| MCP 与动态工具 | `src/main/codex/structured/items/codex-structured-item-translation.ts:143–176` 提取服务或命名空间、工具、调用身份与状态。`codex-item-result-readers.ts:28–51` 提取文本。 | `crates/runner/src/agent/protocol.rs` 接入 MCP 和动态工具详情。文本输出先脱敏再截断。动态工具的图片和音频载荷省略。内置 MCP 桥沿用服务端记录。 | Runner 断言正常、失败、同一 ID、脱敏和内置桥路径，Web V2 验证完成事件替换正在运行的详情。 |
+| 计划、搜索和文件修改 | `codex-structured-item-translation.ts:105–139,179–211,257–312` 分别处理补丁、搜索动作、计划终帧与过程流。 | 命令、文件完成差异和推理摘要沿用现有处理。计划接入 Codex schema 的最终 `text`。网页搜索接入 schema 的动作字段。草稿流、补丁流和搜索仍需原生事件验收。 | Runner 回放覆盖计划非空终帧、空计划和早期草稿，Web V2 用键盘打开并显示计划正文。网页搜索完成态和动作详情通过 Web 定向测试。 |
+| 生命周期与迟到事件 | `src/main/native-chat/agent-session-timeline/provider-timeline-item-decisions.ts:27–83` 按条目身份收束终态与后续更新。`claude-streamed-block-identity.ts:68–79` 区分会话、父调用及块身份。 | Ferry 保留已经完成的步骤状态，并依靠回合与父步骤映射处理子代理。未知事件只在有明确定义的投影后展示。 | Web V3、Flutter 执行投影夹具与 Runner 子线程回归。真实退出和重连矩阵单独记录。 |
+| 展开状态与虚拟列表 | `src/renderer/src/components/native-chat/messages/disclosure/native-chat-disclosure-store.ts:38–117` 和 `mobile/src/session/native-chat/transcript/viewport/mobile-native-chat-disclosure-store.ts:55–156` 在生命周期较长的会话对象中保留展开状态。 | Web `execution-open.ts` 已按用户、会话和步骤保存。Flutter `conversation_screen.dart` 在最近 32 个房间中按服务、账号、工作区和共享模式记住分组与子代理，原有单房间记录有界。 | Flutter 实测 500 步滚动卸载后重挂、切房返回、同 ID 跨服务器隔离、共享模式隔离。 |
+| 长输出和读者位置 | `mobile/src/session/native-chat/transcript/tool-results/use-mobile-native-chat-full-tool-output.ts:56–170` 以预览、请求目标及生命周期守住按需加载。 | `StepRow.tsx` 和 Flutter `rendering/runs.dart` 已按需读取输出并做序号校验。Flutter 的同序号预览变化、旧弹层生命周期和补载历史时分组 ID 改变仍需专项复验。 | Web V2 确认点击前零全文请求，点击后一次读取。真实读屏和设备键盘验收待跑。 |
+
 ### 证据边界与验收
+
+- **文件边界**：`codex-file-change-patch.ts:16–43,46–65` 为多文件补丁建立文件头，区分整文件增删和修改。Ferry `codex-items.jsonl:3–4` 记录的修改帧只含 hunk。原先 Runner 只补 `---`，而 `mobile/lib/rendering/diff.dart:22–43` 需要成对文件头才会分文件。候选为已确认的 `update` hunk 补 `--- a/` 和 `+++ b/`，复用原裁剪和展示。Runner 单文件和双文件回放、Web V2 文件头及 hunk 断言、Flutter 双文件折叠和行号用例均通过。整文件增删、重命名和增量仍需对应原生帧。
+- **长输出生命周期**：Orca `use-mobile-native-chat-full-tool-output.ts:44–54,81–133,153–171` 比较会话、条目、预览与状态，旧读取失效后忽略回包。Ferry `conversations.rs:2023–2039` 按会话与事件序号读单条记录。Web 以请求路径（含序号）定位全文并取消旧读取，保留原滚动区；Flutter 详情依据事件序号重建，切房时关闭旧路由弹层，读取使用发起时的房间。Web 16 项和 Flutter 48 项定向回归通过，覆盖迟到成功、迟到失败和 A→B→A。
+- **同回合历史前插**：Orca `NativeChatToolRun.tsx:89–101` 从消息的披露标识派生工具组展开键。`use-native-chat-transcript-window.ts:68–114,176–190,241–291` 区分订阅更新、顶部前插、跳转和读者接管，按行键补偿视口上方增量。`MobileNativeChatView.tsx:244–306` 在移动端复用前插锚点。Ferry 的投影仍根据步骤生成临时组 ID，但 Web `execution-open.ts:57–69` 和 Flutter `ui/history.dart:183–208` 已按同节点、同类和所含原步骤恢复展开状态。`NodeTimeline.test.tsx:42` 与 Flutter `chat_test.dart:868` 有前插事件的组件回归用例。按房间补齐实时事件的接口仍沿用原游标。E5 同回合历史接口上线前需验证真实旧页前插，并复用 `use-reading-place.ts:33–59,78–95,122–138` 和 Flutter `ui/history.dart:291–344` 校验视口位置。
+- **长工具组的可见区与焦点**：Orca 固定提交的 `use-native-chat-tool-run-window.ts:57–106,128–139` 按稳定行键测量，隐藏时保留已绘制范围，仅在读者位于组内时补偿上方行的高度变化。`use-native-chat-tool-run-pins.ts:39–81,90–119` 保留键盘前后可聚焦行、跳转目标和选择区间。Ferry `ExecutionRows.tsx:110–137` 逐批展示成员，点击展开和查看更多时保留当前操作位置。E5 的真实长历史验收需同时测 Tab、跨行复制、展开期间继续输出和视口偏移，再据测量决定是否需要窗口化。
+- **E5 Orca 分页链路**（同一固定提交，源码已读）：`src/main/native-chat/agent-session-journal/history/journal-domain-history-page.ts:98–156` 在同一个读事务取得 head、历史页与可选的当前工作状态。`:188–239` 区分初次载入、实时补读与旧页，校验 epoch 和超前游标。`:242–317` 用排他的旧序号选窗，分别报告两端剩余记录。`journal-domain-history-window.ts:98–109,119–128,169–177` 限制读取窗口并保持同序号组完整。`src/main/native-chat/agent-session-wire/publication/history/agent-session-history-page-result.ts:7–31` 分开返回历史窗口游标与实时 head，当前回合的起点在页外也能独立报告。
+- **E5 Orca 请求及前插消费**：`src/renderer/src/runtime/native-chat/session-read/structured-agent-session-older-page-loader.ts:28–66` 合并并发旧页请求并按读代次结算。同目录 `structured-agent-session-older-page-read.ts:24–67` 在前插前复核最老锚点，受窗口裁切影响时至多尝试三次。`mobile/src/session/native-chat/transcript/ingestion/use-mobile-older-page-loader.ts:4–7,25–71` 给单次动作共享 15 秒、最多八页的预算，允许跨过无可展示内容的页，忽略已失效窗口的回包。Ferry 可复用合并请求、作废旧响应、区分页失败与耗尽及保留锚点的行为。
+- **E5 Ferry 游标与查询证据**：`src/features/conversations/Conversation.tsx:523–529` 以渲染事件的末序号保存恢复游标，`use-live.ts:235–275,302–324` 仅接受连续实时序号，断档经房间级 `after` 补齐。Flutter `mobile/lib/features/conversations/data/sync.dart:214–217,254–286` 同样按 `cursor + 1` 接收事件，`mobile/lib/core/storage/local_store.dart:234` 原子保存事件和实时游标。按回合的稀疏旧页需用独立游标。现有 `crates/server/src/migration/conversations.rs:103–114` 仅按 `(conversation_id, sequence)` 为事件建索引。SQLite 内存探针插入同房间 250,000 条交错事件，目标回合占 1/1000，取倒序 201 条。两种索引均返回从 250,000 到 50,000 的同一页。现有索引执行至少 1,000,800 条 SQLite 虚拟机指令，候选 `(conversation_id, turn_id, sequence)` 至少 1,400 条。两者均是每百条指令采样的下界。探针没有修改项目数据库。PostgreSQL 16 的临时表用同样分布，新增索引前顺序扫描过滤 249,750 行，单次 23.165 ms。新增索引后倒扫复合索引取得 201 行，单次 0.754 ms。MySQL 8.4.8 新增索引前按房间索引倒扫 200,001 行，单次 48.4 ms，新增索引后覆盖索引扫描 201 行，单次 0.0631 ms。两库分别返回 201 行，序号从 50,000 到 250,000。这是隔离实例的临时表执行计划，生产模型的锁、恢复和跨版本验证仍待完成。
+- **E5 候选设计，待实现及验收**：复用会话与回合授权、预览、条数和字节上限，为 `/events` 增加 `turn` 和排他 `before`。从回合尾页起请求，页内升序并回显分页模式与回合身份。旧客户端继续走连续 `after`，新客户端校验回显再合并历史页。切到有界初次回放前，服务端须提供与初始页一致的已提交实时水位，独立覆盖待审批与活跃工具，再从该水位恢复连续实时读取。Web 和 Flutter 按房间与登录身份隔离请求及缓存，用全局序号去重，沿用展开状态，在同节点、同类别且共享步骤的组中定位前插后的视口。组拆分规则、并发追加、撤权、切房和旧服务端重连兼容待验证。复合索引作为追加迁移候选，先核对三库执行计划与安装、升级、回退影响，再评审。此处为设计证据，项目数据库没有写入。
+- **E5 Ferry 接入条件**：`history_snapshot`（`crates/server/src/conversations.rs:530–544`）可让成员权限、回合归属、已提交水位和旧页处于同一读快照。`crates/server/src/conversations/run.rs:1229–1244` 在写入事件时推进房间全局序号。旧页先按回合、`sequence <= head` 和 `sequence < before` 倒序扫描，再把结果按序号升序交给客户端。遇到条数或字节上限时，用最旧的已返回事件推进 `before`。现有会话历史只在同一快照能返回待答请求和活跃工具、并经断线补读验收后才切换为有界回放。Web 和 Flutter 当前已能通过既有步骤识别前插后仍属同一组的展开状态，分别通过 46 项和 30 项定向验证。同回合真实分页和滚动位置仍待实测。
+- **E5 当前工作状态的复用边界**：Orca `journal-domain-history-page.ts:112–146` 在同一事务调用 `readJournalSqlWork`，用逻辑游标和物理游标同时判断状态能否复用。Ferry `crates/server/src/conversations/runs.rs:110–121,237–272` 从已选回合的事件推导正在运行的步骤，当前返回每线程最后一个运行工具的名称和摘要，查询走独立的 `s.db`。这可以复用步骤归属和终态判断，现有响应无法恢复同线程的并发工具或客户端展开行，也不具备与初始页一致的水位。初次回放切换前需要验证：最早的活动工具落在尾页之前、另一线程同时活动、其中一个在取页后完成时，初次快照仍有完整的可见活动行，随后实时事件只收束对应工具。待答审批沿用回合已有的服务端状态。
+- **E5 索引上线条件**：Ferry 的 PostgreSQL 迁移在事务内持有所有权锁，普通建索引会挡事件写入。并发建索引需要由持有同一所有权锁的专用会话在事务外创建并验证有效性，处理取消后留下的无效索引。MySQL 独立实例需验证在线建索引的元数据锁等待和断线接管，PXC 另按实际模式验证。SQLite 需测独占升级耗时、崩溃后重跑和版本回退。三库都需对大房间中的稀疏回合核对新旧查询计划和结果，并保留房间实时路径的现有唯一索引。Codex 和 Claude 的独立评审均已返回，当前方案未通过。PostgreSQL 现有迁移在事务内，需验证专用会话所有权及无效索引恢复。MySQL 需限制元数据锁等待，PXC 需按三节点实际模式测量写入停顿。SQLite 需验证超过 70 秒的成功迁移不会被等待分支误报。分页还需以同一快照恢复活跃工具，并实测旧节点的实时游标回退和跨版本兼容。本项尚未添加或执行迁移。
+- **折叠和可达性**：Orca `MobileNativeChatToolRun.tsx:237–300,303–317` 保留同一个折叠按钮，发布展开状态，并在需要时挂载成员列表。`native-chat-tool-line-identity.ts:9–32` 用调用 ID 与出现次数区分重复 ID。Ferry Web `StepRow.tsx:180–216` 以按钮和 `aria-expanded` 公开状态，Flutter `ui/execution_history.dart:131–180` 以 `Semantics` 和可聚焦控件公开状态。候选继续采用 Ferry 的步骤 ID 与请求绑定。两端自动化通过，实体读屏的聚焦顺序与运行中播报待验。
+- **从链接关闭过程面板后恢复焦点**：Orca 固定提交的 `src/renderer/src/components/native-chat/tools/tasks/dock/worker-dock-focus-return.ts:6–18,26–44` 在面板卸载后检查焦点，回到原入口或同一会话内可聚焦的目标。Ferry `Conversation.tsx` 现在也记录从 URL 打开的过程面板，关闭时优先保留用户已聚焦的控件，其次回到原入口，直接链接则回到消息区。回归先复现焦点落到 body，再验证消息区及现有控件分别接管焦点。浏览器 V5 覆盖键盘关闭、鼠标关闭和刷新的链接。
+- **Claude 推理展示**：Orca `claude-streamed-block-identity.ts:156–218,220–283` 用会话、父调用、原生消息和块索引区分主流、子流及迟到的结束帧。`claude-streamed-thinking.ts:45–94,96–169` 维护同一行的暂存内容与终态，终帧没有正文时保留预览，流结束时仅清理本流。Ferry `protocol.rs:658–681` 在最终助手消息里给每个非空推理块分配递增 ID。`protocol.rs:1486,1534–1542,1664,1860` 只让主流进入增量路径。`protocol/claude_text.rs:54–120` 只投影普通正文。`fixtures/claude-partials-tools.jsonl:15` 已有一条思考增量，`tests.rs:2898–2955` 当前以剔除流消息后终态一致为准。录制里的流式正文与终帧摘要不同，另外有签名增量。Ferry 在已绑定主流的身份可证实后，用同一 Thinking 步骤显示运行状态和已有 CLI 最终摘要。不会写入流式思考正文和签名。Runner Claude 定向 36 项通过，覆盖录制回放、重复帧、晚到终帧、无正文时收尾和子流隔离。子流沿用最终摘要，流式身份仍缺实际录制。Orca 把根流关闭与全部关闭拆开（`claude-streamed-thinking.ts:157–165`），同流新消息只结束同一会话及父工具下的旧块（`:25–32,82–115`）。核对 `claude-partials-subagent.jsonl` 共 18 帧，带父工具的只有一条 `user`，没有子流增量。子流验收须覆盖两个父工具的块索引相同、根流先完成、终帧缺失和重复终帧。
+- **搜索入口**：Orca `NativeChatRailSearch.tsx:39–86` 在组合输入结束后才响应查找快捷键，用活动选项及状态向辅助技术报告位置。Ferry `MessageSearch.tsx:80–111` 已用活动选项和方向键，原先外层 Escape 仍会在输入法选词时关闭面板。候选补上组合输入检查，复用现有键盘回归测试。Orca `session-search-engine.ts:110–178,224–255` 是跨会话检索，游标冻结检索窗口并回报候选不完整。Ferry `conversations/search.rs:96` 属于已授权会话的有界查找。跨会话全文索引属于独立需求，当前保留项目原有授权及会话入口。
 
 - **代码已核实**：表内 Orca 行为以可读实现和测试断言为依据。Ferry 的实时事件、普通发送幂等、历史分页、提问审批和附件权限均核对了源码。T127 已确认群聊未知插话由人处理，覆盖了队列设计第 198 行的旧待决说明。
 - **推断**：Ferry 的竞态表现、性能收益和工作量是基于静态路径的判断。第 15 项的出现次数测试可供 T123 原生回显参考，文本相同本身不足以确认投递。第 16 项如果将来需要修正终态，应先有服务端可审计的证据与授权。
-- **未知**：Orca 跨会话索引和桌面、手机实际交互缺少本地文件。具体包括 `src/main/ai-vault-search/query/session-search-engine.ts`、`src/renderer/src/components/native-chat/viewport/rail/NativeChatRailSearch.tsx`、`src/renderer/src/components/native-chat/viewport/virtualization/use-native-chat-transcript-window.ts`、`mobile/src/session/native-chat/MobileNativeChatView.tsx`。未拉取。全会话查找的服务端实现已核实，整会话用户导出和实际视口行为仍待核实。
+- **Codex 网页搜索补查**：`src/main/codex/structured/items/codex-structured-item-translation.ts:181–211` 用查询、地址和匹配词描述动作，以动作是否存在推断 Orca 日志条目的状态，并可显示独立搜索结果。Ferry `crates/runner/src/agent/protocol.rs:810–831,937–991` 用 App Server `item/started` 和 `item/completed` 判定状态，沿用 `WebSearch` 分类及原生 ID。动作详情显示安装版 `ItemCompletedNotification.json` 定义的查询、地址、匹配词和动作类型。独立搜索的结果数组在此 schema 中是任意 JSON，当前显示范围只包括已定义的动作字段。`src/features/conversations/NodeTimeline.test.tsx` 通过展开中的同一行转为完成态并显示 `openPage` 的测试。Runner 有查询、打开页面、页内查找的 schema 夹具。真实探针因上游 HTTP 401 没拿到搜索事件，原生端到端待验。
+- **浏览器复验**：`e2e/agents/test-execution-view-ui.mjs` V2 在 1440、900、390px 的私聊与群聊打开搜索详情，模拟完成事件，检查同一行维持展开并展示动作。生产 Web 的 V2/V3/V5/V7 全部通过。该用例通过 API 夹具供给事件。
+- **Flutter 全文换序号补验**：Orca `mobile/src/session/native-chat/transcript/tool-results/use-mobile-native-chat-full-tool-output.ts:44–54,81–133,153–169` 在请求目标失效后拒绝迟到的内容；Ferry `mobile/lib/rendering/runs.dart:267–297,490–514` 让打开的详情接收行更新、按事件序号重建正文，并在旧正文卸载后丢弃响应。`mobile/test/render/rendering_test.dart:130` 实测先请求旧输出，打开的详情收到新序号，再请求并显示新输出，旧成功响应最后回到也不会覆盖。渲染套件 19 项通过，含新搜索步骤的本地化标签。
+- **待实测**：已从固定 Orca 提交补齐搜索、桌面视口与手机会话入口源码。真实辅助技术、实体设备、整会话用户导出，以及同回合前插事件后的视口和分组行为仍缺验收证据。
 
 ## 3. 终端与长期进程
 

@@ -46,6 +46,14 @@ pub(super) fn routes() -> Router<AppState> {
             post(commit),
         )
         .route(
+            "/{workspace}/conversations/{id}/worktrees/{wt}/index-preview",
+            post(index_preview),
+        )
+        .route(
+            "/{workspace}/conversations/{id}/worktrees/{wt}/index",
+            post(index_update),
+        )
+        .route(
             "/{workspace}/conversations/{id}/worktrees/{wt}/recycle",
             post(recycle),
         )
@@ -785,6 +793,11 @@ fn summary(t: &trees::Model, op: &ops::Model) -> Result<Value> {
         return Err(ApiError::missing());
     }
     let mut v = json!({"operation_id":Id::from(op.operation_id),"action":op.action,"state":op.state,"operation_version":op.version,"version":t.version});
+    if op.action == "commit" {
+        if let Some(kind) = index_kind(&decode(&op.intent_json)?) {
+            v["index_kind"] = json!(kind);
+        }
+    }
     if op.action == "remove" {
         if let Some(flag) = decode(&op.intent_json)?.get("recheck_only") {
             v["recheck_only"] = json!(flag.as_bool().ok_or_else(conflict)?);
@@ -795,7 +808,7 @@ fn summary(t: &trees::Model, op: &ops::Model) -> Result<Value> {
     }
     if let Some(text) = &op.result_json {
         let result = decode(text)?;
-        for key in ["head_oid", "commit_oid", "branch_kept"] {
+        for key in ["head_oid", "commit_oid", "branch_kept", "index_outcome"] {
             if !result[key].is_null() {
                 v[key] = result[key].clone();
             }
@@ -1117,6 +1130,8 @@ type Target = (String, Id, Id);
 struct DiffQuery {
     /// Set to "result" for the merged change from the worktree's starting commit.
     view: Option<String>,
+    #[serde(default)]
+    status_fallback: bool,
 }
 
 /// @catalogue-checks manage
@@ -1129,8 +1144,23 @@ async fn diff(
     match query.view.as_deref() {
         Some("result") => Ok(Json(json!(result_diff(&s, &scope, room, wt).await?))),
         None => {
-            let (tx, now, answer) = diff_exchange(&s, &scope, room, wt, DiffView::Layers).await?;
-            apply_diff(tx, now, answer).await
+            let view = DiffView::Layers {
+                status_fallback: query.status_fallback,
+            };
+            let (tx, now, answer) = diff_exchange(&s, &scope, room, wt, view).await?;
+            if answer.worktree_status.is_some() && !query.status_fallback {
+                return Err(conflict());
+            }
+            let host = admission::host(&tx, &now).await?;
+            let supports_index = answer.worktree_status.is_none()
+                && runner::worktree_index_capability(&s, &host, &now.installation_id).await?
+                    == Some(true)
+                && require_index(&s).await.is_ok();
+            let Json(mut result) = apply_diff(tx, now, answer).await?;
+            if supports_index {
+                result["supports_index"] = json!(true);
+            }
+            Ok(Json(result))
         }
         Some(_) => Err(invalid()),
     }
@@ -1209,7 +1239,7 @@ pub(crate) async fn review_result_diff(
 
 #[derive(Clone, Copy)]
 enum DiffView {
-    Layers,
+    Layers { status_fallback: bool },
     Result,
     Review,
 }
@@ -1253,7 +1283,7 @@ async fn diff_exchange(
     view.authorize(&tx, &scope, &t).await?;
     let h = admission::host(&tx, &t).await?;
     tx.commit().await?;
-    let result_view = !matches!(view, DiffView::Layers);
+    let result_view = !matches!(view, DiffView::Layers { .. });
     if result_view
         && runner::worktree_result_diff_capability(s, &h, &t.installation_id).await? == Some(false)
     {
@@ -1261,10 +1291,18 @@ async fn diff_exchange(
     }
     let mut request = worker::request(&t, "diff", None, None)?;
     if let worktree::Request::Diff {
-        result_view: view, ..
+        result_view: request_result,
+        status_fallback,
+        ..
     } = &mut request
     {
-        *view = result_view;
+        *request_result = result_view;
+        *status_fallback = matches!(
+            view,
+            DiffView::Layers {
+                status_fallback: true
+            }
+        );
     }
     let answer = match exchange_diff(s, &h, request).await {
         Err(error) if !matches!(view, DiffView::Review) => return Err(error),
@@ -1426,6 +1464,10 @@ async fn apply_diff(
         return Err(conflict());
     }
     let head = answer.head_oid.ok_or_else(conflict)?;
+    if let Some(status) = answer.worktree_status {
+        tx.commit().await?;
+        return Ok(Json(json!({"head_oid": head, "worktree_status": status})));
+    }
     let files = answer.files.ok_or_else(conflict)?;
     if files.iter().any(|file| {
         !matches!(
@@ -1559,6 +1601,149 @@ async fn commit(
     )
     .await
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IndexSelection {
+    version: i64,
+    head_oid: String,
+    index_token: String,
+    kind: worktree::IndexKind,
+    path: String,
+}
+
+impl IndexSelection {
+    fn intent(self) -> Result<Value> {
+        if self.version <= 0
+            || !oid(&self.head_oid)
+            || self.index_token.is_empty()
+            || self.index_token.len() > 128
+            || self.path.is_empty()
+            || self.path.len() > 4096
+            || self.path.contains('\0')
+        {
+            return Err(invalid());
+        }
+        Ok(json!({
+            "index_v1": self.kind,
+            "expected_head": self.head_oid,
+            "index_token": self.index_token,
+            "path": self.path,
+        }))
+    }
+}
+
+fn index_kind(intent: &Value) -> Option<worktree::IndexKind> {
+    serde_json::from_value(intent.get("index_v1")?.clone()).ok()
+}
+
+/// Run after disabling new worktree writes and stopping the upgraded service.
+pub(crate) async fn verify_index_drained(db: &impl ConnectionTrait) -> anyhow::Result<()> {
+    let active = ops::Entity::find()
+        .select_only()
+        .column(ops::Column::IntentJson)
+        .filter(ops::Column::Action.eq("commit"))
+        .filter(ops::Column::ActiveSlot.eq(1_i16))
+        .into_tuple::<String>()
+        .all(db)
+        .await?;
+    for intent in active {
+        let intent: Value = serde_json::from_str(&intent)?;
+        anyhow::ensure!(
+            intent.get("index_v1").is_none(),
+            "an active conversation worktree index operation needs reconciliation before rollback"
+        );
+    }
+    Ok(())
+}
+
+async fn require_index(s: &AppState) -> Result<()> {
+    if !enabled() || !crate::cluster::servers_advertise(s, "worktree_index_v1").await? {
+        return Err(unsupported());
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IndexUpdate {
+    request_id: String,
+    version: i64,
+    head_oid: String,
+    index_token: String,
+    kind: worktree::IndexKind,
+    path: String,
+    path_token: String,
+}
+
+async fn index_preview(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, room, wt)): Path<Target>,
+    Json(b): Json<IndexSelection>,
+) -> Result<Json<Value>> {
+    let version = b.version;
+    let intent = b.intent()?;
+    require_index(&s).await?;
+    let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
+    let scope = refresh(&tx, &scope).await?;
+    let t = tree(&tx, &scope, room, wt).await?;
+    manage(&tx, &scope, &t, "commit").await?;
+    exclusive(&tx, &t, "commit").await?;
+    if t.version != version || intent["expected_head"] != binding(&t)?["head_oid"] {
+        return Err(conflict());
+    }
+    let h = admission::host(&tx, &t).await?;
+    tx.commit().await?;
+    let req = worker::request(&t, "index_preview", None, Some(intent))?;
+    let answer = worker::exchange(&s, &h, req, None).await?;
+    let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
+    let scope = refresh(&tx, &scope).await?;
+    let now = tree(&tx, &scope, room, wt).await?;
+    manage(&tx, &scope, &now, "commit").await?;
+    exclusive(&tx, &now, "commit").await?;
+    if now != t || admission::host(&tx, &now).await?.runner_key_hash != h.runner_key_hash {
+        return Err(conflict());
+    }
+    tx.commit().await?;
+    if answer.status != "ok" {
+        return Err(conflict());
+    }
+    Ok(Json(
+        json!({"path_token": answer.path_token.ok_or_else(conflict)?}),
+    ))
+}
+
+async fn index_update(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path(path): Path<Target>,
+    Json(b): Json<IndexUpdate>,
+) -> Result<Accepted> {
+    if !hex_id(&b.path_token) || b.path_token.len() != 64 {
+        return Err(invalid());
+    }
+    let mut intent = IndexSelection {
+        version: b.version,
+        head_oid: b.head_oid,
+        index_token: b.index_token,
+        kind: b.kind,
+        path: b.path,
+    }
+    .intent()?;
+    intent["path_token"] = json!(b.path_token);
+    submit(
+        s,
+        scope,
+        path,
+        b.request_id,
+        b.version,
+        "commit",
+        intent,
+        None,
+    )
+    .await
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Confirm {
@@ -1725,13 +1910,23 @@ async fn submit(
     if install != t.installation_id {
         return Err(conflict());
     }
-    let preview = if action == "commit" {
+    let index = index_kind(&intent).is_some();
+    if index {
+        require_index(&s).await?;
+        if runner::worktree_index_capability(&s, &host, &install).await? != Some(true) {
+            return Err(unsupported());
+        }
+    }
+    let preview = if action == "commit" && !index {
         Some(
             diff(
                 State(s.clone()),
                 scope.clone(),
                 Path((scope.workspace_id.to_string(), room, wt)),
-                Query(DiffQuery { view: None }),
+                Query(DiffQuery {
+                    view: None,
+                    status_fallback: false,
+                }),
             )
             .await,
         )

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:mobile_client/contracts/api.dart';
 import 'package:mobile_client/core/design/design.dart';
 import 'package:mobile_client/features/account/profile.dart';
@@ -65,6 +66,68 @@ class _UpdateApi extends DioApiClient {
 
 void main() {
   setUp(() => releasesUrl = 'https://example.invalid/releases');
+  test('feedback uses only the configured GitHub release repository', () {
+    expect(
+      updateFeedbackUri('https://github.com/example/project/releases/'),
+      Uri.parse('https://github.com/example/project/issues/new'),
+    );
+    for (final source in [
+      '',
+      'https://example.invalid/releases',
+      'http://github.com/example/project/releases',
+      'https://github.com@evil.invalid/example/project/releases',
+      'https://user@github.com/example/project/releases',
+      'https://github.com/example/project/releases?text=sample',
+      'https://github.com/example/project/releases/tag/v1',
+    ]) {
+      expect(updateFeedbackUri(source), isNull, reason: source);
+    }
+  });
+  testWidgets('update feedback copies input without sending it', (
+    tester,
+  ) async {
+    final writes = <Object?>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') writes.add(call.arguments);
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    releasesUrl = 'https://github.com/example/project/releases';
+    final updates = ClientUpdates(_UpdatePreferences(), null);
+    addTearDown(updates.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => updates.show(context),
+              child: const Text('Open updates'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open updates'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Update feedback'));
+    await tester.pumpAndSettle();
+    final copy = find.widgetWithText(TextButton, 'Copy feedback');
+    expect(tester.widget<TextButton>(copy).onPressed, isNull);
+    expect(find.text('Open GitHub issue form'), findsOneWidget);
+    const draft = '  Update pauses & returns to the same screen.  ';
+    await tester.enterText(find.byType(TextField), draft);
+    await tester.pump();
+    await tester.tap(copy);
+    await tester.pump();
+    expect(writes, [
+      {'text': draft},
+    ]);
+    expect(find.text(draft), findsOneWidget);
+    await tester.pumpAndSettle();
+  });
   const target = {
     'kind': 'android',
     'os': 'android',

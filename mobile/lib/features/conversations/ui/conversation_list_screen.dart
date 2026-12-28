@@ -22,10 +22,14 @@ class ConversationListScreen extends ConsumerWidget {
     this.agents = const {},
     this.treeHosts = const {},
     this.onOpen,
+    this.terminalAvailable = false,
+    this.onCreateTerminal,
   });
   final Map<String, ChatAgent> agents;
   final Set<(String, String)> treeHosts;
   final ValueChanged<String>? onOpen;
+  final bool terminalAvailable;
+  final VoidCallback? onCreateTerminal;
   @override
   Widget build(BuildContext context, WidgetRef ref) =>
       ChatAccess.gate(context, ref, (access) => _Rooms(access, this));
@@ -54,7 +58,10 @@ class _RoomsState extends State<_Rooms> {
   @override
   void didUpdateWidget(_Rooms old) {
     super.didUpdateWidget(old);
-    if (old.access.online == false && widget.access.online == true) load();
+    if (old.access.online == false && widget.access.online == true ||
+        old.options.terminalAvailable != widget.options.terminalAvailable) {
+      load();
+    }
   }
 
   Future<void> load({bool more = false}) async {
@@ -73,6 +80,7 @@ class _RoomsState extends State<_Rooms> {
         page: page + 1,
         search: query,
         filters: {
+          if (widget.options.terminalAvailable) 'terminal_v': '1',
           if (state.isNotEmpty) 'state': state,
           if (agent.isNotEmpty) 'agent_id': agent,
         },
@@ -170,6 +178,14 @@ class _RoomsState extends State<_Rooms> {
         showRefresh: true,
         onRefresh: loading ? null : load,
         actions: [
+          if (!denied &&
+              network == true &&
+              widget.options.onCreateTerminal != null)
+            IconButton(
+              tooltip: t('conversations.terminalCreate'),
+              onPressed: widget.options.onCreateTerminal,
+              icon: const Icon(Icons.terminal),
+            ),
           if (!denied &&
               widget.access.permissions.contains('conversations.create'))
             IconButton(
@@ -292,7 +308,20 @@ class _RoomsState extends State<_Rooms> {
                             );
                           }
                           final room = rows[index];
-                          return _Summary(room, onTap: () => open(room.id));
+                          return _Summary(
+                            room,
+                            onTap: () {
+                              if (room.kind == 'terminal') {
+                                context
+                                    .push(Routes.conversationTerminal(room.id))
+                                    .then((_) {
+                                      if (mounted) load();
+                                    });
+                              } else {
+                                open(room.id);
+                              }
+                            },
+                          );
                         },
                       ),
               ),

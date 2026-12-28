@@ -39,11 +39,33 @@ function reviewFetch(list: () => Response, create = () => json({ id: "8" }, 201)
     if (url.endsWith("/knowledge-docs?drafts=true")) return json({ items: [] });
     if (url.endsWith("/knowledge-docs")) return json({ items: tree });
     if (url.endsWith("/knowledge-docs/2")) return json(guide);
+    if (url.endsWith("/knowledge-docs/2/versions")) return json({ items: [] });
     return json({}, 404);
   });
   vi.stubGlobal("fetch", fetch);
   return fetch;
 }
+
+it("places permitted document actions beside its title and toggles history", async () => {
+  const fetch = reviewFetch(() => json({ items: [] }));
+  await render("2", reader);
+  const title = document.querySelector('[data-doc-dialog] h2')!;
+  const titleRow = title.parentElement!;
+  expect(title.textContent).toBe(guide.title);
+  expect(titleRow.querySelector('[data-row-action="copy-link"]')).not.toBeNull();
+  expect(titleRow.querySelector('[data-row-action="edit"]')).toBeNull();
+
+  const history = titleRow.querySelector<HTMLButtonElement>('[data-row-action="history"]')!;
+  expect(history.getAttribute("aria-pressed")).toBe("false");
+  await act(async () => history.click());
+  expect(fetch).toHaveBeenCalledWith("/api/workspaces/1/knowledge-docs/2/versions", expect.anything());
+  expect(history.getAttribute("aria-pressed")).toBe("true");
+  await act(async () => history.click());
+  expect(history.getAttribute("aria-pressed")).toBe("false");
+
+  await render("2", editor);
+  expect(titleRow.querySelector('[data-row-action="edit"]')).not.toBeNull();
+});
 
 it("opens a live document review for a reader and checks only once across rerenders", async () => {
   await i18n.changeLanguage("en-US");

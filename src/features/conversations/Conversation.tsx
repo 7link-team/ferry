@@ -9,6 +9,7 @@ import { ConversationWorktrees } from "./ConversationWorktrees";
 import { HeldRelays, RoomControls } from "./room-controls";
 import { ExternalAgents } from "./ExternalAgents";
 import { SharedChannels } from "./SharedChannels";
+import { ActionCardDecision } from "./ActionCardDecision";
 import { RoomThreadList, RoomThreadPanel, type RoomThread } from "./RoomThreads";
 import { InlineAlert } from "../../shared/ui/inline-alert";
 import { cliToolLabel } from "../../shared/forms/cli-tools";
@@ -122,6 +123,7 @@ interface Turn {
   purpose?: "message" | "introduction";
   introduction_id?: string;
   can_retry_introduction?: boolean;
+  can_continue_missing_session?: boolean;
   introduction_retry_warning?: string | null;
   introduction_retry_reason?: string | null;
   agent_id?: string;
@@ -168,7 +170,13 @@ interface ChatMessage {
   /** Set when the message belongs to a pipeline/workflow thread. */
   thread_id?: string | null;
 }
+interface NativeGoal {
+  objective: string;
+  status: "active" | "paused" | "blocked" | "usage_limited" | "budget_limited" | "complete";
+}
+
 interface ConversationData {
+  native_goal?: NativeGoal;
   kind: "private" | "group";
   viewer_id: string;
   can_manage: boolean;
@@ -178,7 +186,7 @@ interface ConversationData {
   agent_has_model?: boolean;
   members: { id: string; name: string; avatar?: AvatarValue }[];
   shared_members?: { id: string; name: string }[];
-  agents: { id: string; name: string; state: string; avatar?: AvatarValue; runtime?: string; model?: string; revision_id?: string; host?: BoundHost | null; room_agent_id?: string; agent_id?: string; added_by?: string; sponsor_name?: string; approval_mode?: string; removing?: boolean }[];
+  agents: { id: string; name: string; state: string; avatar?: AvatarValue; runtime?: string; model?: string; revision_id?: string; host?: BoundHost | null; room_agent_id?: string; agent_id?: string; added_by?: string; sponsor_name?: string; approval_mode?: string; removing?: boolean; native_goal?: NativeGoal }[];
   messages: ChatMessage[];
   id: string;
   title: string;
@@ -203,6 +211,7 @@ interface ConversationData {
     targets: { id: string; name: string }[];
     members: string[];
     result_id: string;
+    can_feedback?: boolean;
   }[];
   reminders?: {
     id: string;
@@ -837,11 +846,21 @@ export function Conversation({
     return () => window.removeEventListener("popstate", sync);
   }, []);
   useLayoutEffect(() => {
+    if (runView) {
+      runAnchor.current ??= { focus: null };
+      return;
+    }
     const anchor = runAnchor.current;
-    if (runView || !anchor) return;
+    if (!anchor) return;
     runAnchor.current = undefined;
-    if (anchor.focus?.isConnected) anchor.focus.focus({ preventScroll: true });
-    else scroll.current?.focus({ preventScroll: true });
+    const focused = document.activeElement;
+    if (focused && focused !== document.body && focused !== document.documentElement) return;
+    const opener = anchor.focus;
+    if (opener?.isConnected && opener !== document.body && opener !== document.documentElement) {
+      opener.focus({ preventScroll: true });
+      if (document.activeElement === opener) return;
+    }
+    scroll.current?.focus({ preventScroll: true });
   }, [runView]);
   const openRun = (nodeId: string, step?: string) => {
     const node = knownNodes.get(nodeId);
@@ -1058,6 +1077,9 @@ export function Conversation({
   }, [localQueue, data, busy, worktrees, targets, detaching]);
   const lastTurn = data?.turns.at(-1);
   const introductionRetryClients = useRef(new Map<string, string>());
+  const canContinueMissingSession = recoverable && runnable &&
+    lastTurn?.state === "failed" && lastTurn.owner_id === data?.viewer_id &&
+    lastTurn.can_continue_missing_session === true;
   const retryable = lastTurn && ["failed", "interrupted", "timed_out", "cancelled"].includes(lastTurn.state);
   function updateDecision(turnId: string, request: string, patch: Partial<Decision>) {
     setData(previous => previous ? { ...previous, turns: previous.turns.map(turn => turn.id === turnId ? {
@@ -1651,6 +1673,23 @@ export function Conversation({
               : hit.role === "notice" ? t("searchNotice")
               : (data.kind === "private" ? data.config.name : data.agents.find(agent => agent.id === m?.agent_id)?.name) || t("agent"));
           }} />}
+        {(data.native_goal || data.agents.some(agent => agent.native_goal)) && (
+          <details className="mt-2 text-sm" data-native-goals>
+            <summary className="flex min-h-11 cursor-pointer items-center font-medium focus-visible:outline-ring">
+              {t("nativeGoal")}
+            </summary>
+            <ul className="max-h-[25dvh] space-y-2 overflow-y-auto pb-2">
+              {data.native_goal && <li>
+                <p className="text-muted-foreground">{t(`nativeGoal_${data.native_goal.status}`)}</p>
+                <p className="whitespace-pre-wrap break-words">{data.native_goal.objective}</p>
+              </li>}
+              {data.agents.map(agent => agent.native_goal && <li key={agent.room_agent_id ?? agent.id}>
+                <p className="break-words text-muted-foreground">{agent.name} · {t(`nativeGoal_${agent.native_goal.status}`)}</p>
+                <p className="whitespace-pre-wrap break-words">{agent.native_goal.objective}</p>
+              </li>)}
+            </ul>
+          </details>
+        )}
         {mayHaveTrees && <ConversationWorktrees key={endpoint} workspace={workspace} endpoint={endpoint} permissions={permissions} data={data}
           trees={worktrees} setTrees={setWorktrees} connected={!connection} detaching={detaching}
           setTreesReady={setTreesReady} reload={treeReload} />}
@@ -2023,29 +2062,13 @@ export function Conversation({
                       <div className="space-y-3">
                         {turn?.purpose === "introduction" && <p data-model-introduction className="text-xs text-muted-foreground">{t("modelIntroduction")}</p>}
                         {!running && execution}
-                        {reply && !reply.retracted_at && !inlineText && (
-                          <div
-                            data-agent-text
-                            className="min-w-0 text-sm leading-relaxed break-words"
-                          >
-                            <ConversationMessage streaming={!!turn && active(turn.state) && turn.state !== "waiting"}
-                              expandForReading={following && reply.id === lastMessage ||
-                                (place?.messageId === reply.id && !place.following)} endpoint={endpoint}>
-                              {reply.prompt}
-                            </ConversationMessage>
-                          </div>
-                        )}
-                        {reply && !reply.retracted_at && !!reply.attachments?.length && (
-                          <div className="grid max-w-xl gap-2" data-agent-files>
-                            {reply.attachments.map((attachment, index) => (
-                              <AttachmentView
-                                key={attachment.file_id ?? index}
-                                attachment={attachment}
-                                endpoint={endpoint}
-                                agentDelivery
-                              />
-                            ))}
-                          </div>
+                        {reply && !reply.retracted_at && (
+                          <ConversationMessage streaming={!!turn && active(turn.state) && turn.state !== "waiting"}
+                            expandForReading={following && reply.id === lastMessage ||
+                              (place?.messageId === reply.id && !place.following)} endpoint={endpoint}
+                            attachments={reply.attachments} inlineImages agentDelivery hideText={!!inlineText}>
+                            {reply.prompt}
+                          </ConversationMessage>
                         )}
                         {turn && m?.role !== "user" && (() => {
                           const live = Object.entries(turn.decisions).filter(([, decision]) => decision.tool!=="ferry_ask_user"&&liveDecision(turn, decision));
@@ -2141,7 +2164,14 @@ export function Conversation({
                                   {turn.introduction_retry_warning && <p className="break-words text-xs text-muted-foreground">{turn.introduction_retry_warning}</p>}
                                   {turn.can_retry_introduction && runnable ? <Button type="button" variant="outline" size="sm" className="min-h-11" disabled={busy || !!current} onClick={() => void retryIntroduction(turn)}><RotateCcw className="size-3.5" />{t("retryIntroduction")}</Button> : turn.introduction_retry_reason && <p className="break-words text-xs text-muted-foreground">{turn.introduction_retry_reason}</p>}
                                 </>}
-                                {turn.purpose !== "introduction" && data.kind === "private" && runnable && retryable && turn.id === lastTurn?.id && (
+                                {canContinueMissingSession && turn.id === lastTurn?.id && (
+                                  <Button type="button" variant="outline" size="sm" className="min-h-11"
+                                    disabled={busy || !!current}
+                                    onClick={() => void act(`/turns/${turn.id}/continuations`, { client_id: `native-continuation-${turn.id}` })}>
+                                    <RotateCcw className="size-3.5" />{t("continueInNewSession")}
+                                  </Button>
+                                )}
+                                {turn.purpose !== "introduction" && !turn.can_continue_missing_session && data.kind === "private" && runnable && retryable && turn.id === lastTurn?.id && (
                                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                                     <Button type="button" variant="ghost" size="sm" className="min-h-11 px-2 text-foreground" disabled={busy || !!current} onClick={() => void send(turn)}>
                                       <RotateCcw className="size-3.5" />{t("retryLastTurn")}
@@ -2264,10 +2294,13 @@ export function Conversation({
                 {card.title && <p className="[overflow-wrap:anywhere]">{card.title}</p>}
                 <p className="text-muted-foreground [overflow-wrap:anywhere]">{[...card.targets.map(agent => agent.name), ...card.members].join(", ")}</p>
                 {card.state === "pending" ? (
-                  <div className="flex flex-wrap gap-2">
-                    <Button className="min-h-11" disabled={busy || !permissions.has("conversations.create")} onClick={() => void act(`/action-cards/${card.id}/decisions`, { submit: true })}>{t("actionCardCreateGroup")}</Button>
-                    <Button className="min-h-11" variant="outline" disabled={busy} onClick={() => void act(`/action-cards/${card.id}/decisions`, { submit: false })}>{t("actionCardReject")}</Button>
-                  </div>
+                  <ActionCardDecision
+                    endpoint={endpoint + `/action-cards/${card.id}`}
+                    canCreate={permissions.has("conversations.create")}
+                    canFeedback={card.can_feedback === true && runnable}
+                    busy={busy}
+                    onDecision={submit => void act(`/action-cards/${card.id}/decisions`, { submit })}
+                  />
                 ) : card.state === "submitted" ? (
                   <a className="inline-flex min-h-11 items-center text-primary underline"
                     href={`/${i18n.language}/workspaces/${encodeURIComponent(workspace)}/conversations/${encodeURIComponent(card.result_id)}`}
@@ -2407,8 +2440,10 @@ export function Conversation({
           {data.kind !== "group" && <ContextUsage turns={data.turns} />}
           {draftNotice}
           <Composer
+            key={endpoint}
             editWhileSending
             endpoint={endpoint}
+            uploadOwner={viewer}
             draft={{
               prompt: draft,
               attachments,

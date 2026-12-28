@@ -125,6 +125,8 @@ class Tree extends Model {
             'recycle' => 'recycling',
             'restore' => 'restoring',
             'create' => 'prepare',
+            'commit' when op['index_kind'] == 'stage' => 'staging',
+            'commit' when op['index_kind'] == 'unstage' => 'unstaging',
             _ => 'committing',
           };
         case 'succeeded':

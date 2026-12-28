@@ -39,6 +39,26 @@ test('release link uses configured URL and native browser command', async () => 
   link.click();
   await vi.waitFor(() => expect(document.getElementById('update-status').textContent).toBe('Browser unavailable'));
 });
+test('update feedback copies the draft and opens a separate issue form', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal('navigator', { clipboard: { writeText } });
+  const field = document.getElementById('update-feedback-text');
+  const copy = document.getElementById('update-feedback-copy');
+  const open = document.getElementById('update-feedback-open');
+  expect(document.getElementById('update-feedback').hidden).toBe(false);
+  expect(copy.disabled).toBe(true);
+  field.value = '  Installer stalls & shows a blank page.  ';
+  field.dispatchEvent(new Event('input'));
+  expect(copy.disabled).toBe(false);
+  copy.click();
+  expect(writeText).toHaveBeenCalledWith(field.value);
+  expect(invoke).not.toHaveBeenCalled();
+  invoke.mockRejectedValueOnce('Browser unavailable');
+  open.click();
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('open_update_feedback');
+  await vi.waitFor(() => expect(document.getElementById('update-feedback-status').textContent).toBe('无法打开 GitHub 问题表单'));
+  expect(field.value).toBe('  Installer stalls & shows a blank page.  ');
+});
 const click = async (id) => { document.getElementById(id).click(); await vi.waitFor(() => expect(document.getElementById('check-update').disabled).toBe(false)); };
 test('discovers and installs update without a second confirmation', async () => {
   invoke.mockResolvedValueOnce({ current_version:'0.1.0-alpha.2', version:'0.1.0-alpha.3', notes:'Fixes' });

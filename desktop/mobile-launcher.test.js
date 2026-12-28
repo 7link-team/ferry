@@ -27,6 +27,17 @@ test('mobile uses the shared locale without showing a second language picker', a
   } finally { localStorage.removeItem('connection-language'); }
 });
 
+test('native mobile update feedback opens the configured issue form without the draft', async () => {
+  const invoke = await launch(null, '#connection-settings', 'en-US');
+  expect(document.getElementById('update-feedback').hidden).toBe(false);
+  const field = document.getElementById('update-feedback-text');
+  field.value = 'Update feedback typed into the native mobile launcher';
+  field.dispatchEvent(new Event('input'));
+  document.getElementById('update-feedback-open').click();
+  expect(invoke).toHaveBeenLastCalledWith('mobile_open_update_feedback');
+  expect(field.value).toContain('typed into the native mobile launcher');
+});
+
 test('mobile rejects empty address without entering the local server path', async () => {
   const invoke = await launch();
   document.getElementById('open').click();

@@ -160,7 +160,12 @@ it("offers only the allowed status changes", async () => {
 });
 
 it("hands only Agent-assigned items to the Agent", async () => {
-  await renderDrawer(item({ assignee_kind: "user", assignee_id: "1", assignee: { kind: "user", id: "1", name: "Ann" } }));
+  await renderDrawer(item({
+    assignee_kind: "user", assignee_id: "1", assignee: { kind: "user", id: "1", name: "Ann" },
+    conversation_id: "99", conversation_state: "active", progress: 37,
+  }));
+  const conversation = document.querySelector('[data-work-item-drawer] a[href="/c/99"]');
+  expect(conversation?.parentElement?.textContent).toContain("37%");
   expect(buttons().some(b => b.textContent?.includes("交给 Agent 执行"))).toBe(false);
   await act(async () => root.render(<></>));
   await renderDrawer(item());

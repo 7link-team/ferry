@@ -124,7 +124,13 @@ class _RequestsState extends State<_Requests> {
       attempted = true;
       switch (action) {
         case 'allow' || 'deny':
-          await room.repo.decide(id, turn, rid, allow: action == 'allow');
+          await room.repo.decide(
+            id,
+            turn,
+            rid,
+            allow: action == 'allow',
+            instruction: text,
+          );
         case 'dismissed':
           await room.repo.resolveDecision(id, turn, rid, action: action);
         case 'resumed':
@@ -164,11 +170,15 @@ class _RequestsState extends State<_Requests> {
         }
       }
       if (mounted) {
+        final rejected =
+            const {'allow', 'deny'}.contains(action) &&
+            e is ApiException &&
+            !e.maybeDelivered;
         Toast.show(
           context,
           AppStrings.of(
             context,
-          ).t(attempted ? 'mobile.unknownResult' : chatError(e)),
+          ).t(attempted && !rejected ? 'mobile.unknownResult' : chatError(e)),
         );
       }
     } finally {
@@ -428,8 +438,26 @@ class _RequestsState extends State<_Requests> {
                         ],
                       ),
                     ],
+                    if (!ended && !d.isQuestion && (can || waiting))
+                      ApprovalInstructionField(
+                        key: ValueKey(key),
+                        text: answers[key] ?? '',
+                        onChanged: can
+                            ? (text) => setState(() => answers[key] = text)
+                            : null,
+                      ),
                   ],
                 ),
+              ),
+            ),
+          if (expanded && !ended && !d.isQuestion && (can || waiting))
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+              child: ApprovalActions(
+                text: answers[key] ?? '',
+                onDecision: can
+                    ? (allow) => send(r, allow ? 'allow' : 'deny')
+                    : null,
               ),
             ),
           if (expanded && d.isQuestion && (can || waiting))
@@ -443,48 +471,6 @@ class _RequestsState extends State<_Requests> {
               child: Semantics(
                 liveRegion: true,
                 child: Text(t('mobile.answered')),
-              ),
-            ),
-          if (expanded && !ended && !d.isQuestion && can)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: FilledButton(
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size(48, 48),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 4,
-                          vertical: 8,
-                        ),
-                      ),
-                      onPressed: () => send(r, 'allow'),
-                      child: Text(
-                        t('mobile.allow'),
-                        textAlign: TextAlign.center,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: OutlinedButton(
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: const Size(48, 48),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 4,
-                          vertical: 8,
-                        ),
-                        foregroundColor: AppTokens.of(context).destructive,
-                      ),
-                      onPressed: () => send(r, 'deny'),
-                      child: Text(
-                        t('mobile.deny'),
-                        textAlign: TextAlign.center,
-                      ),
-                    ),
-                  ),
-                ],
               ),
             ),
         ],

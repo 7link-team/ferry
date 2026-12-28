@@ -15,8 +15,9 @@ const actionLabels = {
     'abandon': 'mobile.abandon',
   },
   InboxKind.actionCard: {
-    'submit': 'mobile.submit',
+    'submit': 'conversations.actionCardCreateGroup',
     'reject': 'conversations.actionCardReject',
+    'feedback': 'conversations.actionCardSendFeedback',
   },
   InboxKind.reminder: {
     'complete': 'conversations.reminderComplete',
@@ -54,7 +55,13 @@ Future<void> submitChoice(
   ApiClient client() => ref.read(apiClientProvider(scope.serverId));
   switch (item.kind) {
     case InboxKind.approval:
-      await chats().decide(id, turn, request, allow: action == 'allow');
+      await chats().decide(
+        id,
+        turn,
+        request,
+        allow: action == 'allow',
+        instruction: answer,
+      );
     case InboxKind.endedApproval:
       await chats().resolveDecision(id, turn, request, action: action);
     case InboxKind.question:
@@ -68,10 +75,18 @@ Future<void> submitChoice(
         nativeAnswers: nativeAnswers,
       );
     case InboxKind.actionCard:
+      final feedback = action == 'feedback';
+      if (feedback &&
+          (answer.trim().isEmpty || !validApprovalInstruction(answer))) {
+        throw const ApiException(ApiErrorKind.invalid);
+      }
+      final resource = feedback ? 'feedback' : 'decisions';
       await client().send(
         'POST',
-        '$base/action-cards/${item.str('card_id')}/decisions',
-        body: {'submit': action == 'submit'},
+        '$base/action-cards/${item.str('card_id')}/$resource',
+        body: feedback
+            ? {'text': answer.trim()}
+            : {'submit': action == 'submit'},
       );
     case InboxKind.reminder:
       final version = item.raw['version'];

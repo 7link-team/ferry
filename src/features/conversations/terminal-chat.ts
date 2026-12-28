@@ -2,7 +2,7 @@ export type ChatBlock = "unsupported" | "unknown" | "waiting" | "busy" | "draft"
   "alternate" | "pending" | "stopped" | "slash" | "invalid_text" | "echo" | "limit";
 
 export type ChatReceipt = { send_id: string; result:
-  | { status: "sending" | "unconfirmed" | "never_admitted" }
+  | { status: "sending" | "unconfirmed" | "never_admitted" | "dismissed" }
   | { status: "sent"; line_offset: number | null }
   | { status: "not_sent"; reason: ChatBlock } };
 

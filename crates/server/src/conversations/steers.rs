@@ -195,12 +195,26 @@ pub(super) async fn take(
     owner: &str,
     machine: bool,
 ) -> Result<Vec<(i64, String)>> {
+    let pending = steers::Entity::find()
+        .filter(steers::Column::TurnId.eq(turn))
+        .filter(steers::Column::State.eq("pending"));
+    // The dispatch loop polls even when no user has sent an interruption.
+    // Acquire the workspace write lock only when there may be work to claim.
+    if pending
+        .clone()
+        .select_only()
+        .column(steers::Column::Id)
+        .into_tuple::<i64>()
+        .one(&s.db)
+        .await?
+        .is_none()
+    {
+        return Ok(Vec::new());
+    }
     let Some(tx) = lease(s, turn, owner, false).await? else {
         return Ok(Vec::new());
     };
-    let pending = steers::Entity::find()
-        .filter(steers::Column::TurnId.eq(turn))
-        .filter(steers::Column::State.eq("pending"))
+    let pending = pending
         .order_by_asc(steers::Column::CreatedAt)
         .order_by_asc(steers::Column::Id)
         .all(&tx)

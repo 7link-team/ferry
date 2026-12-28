@@ -35,18 +35,23 @@ class Backend extends Fake implements InboxRepository {
 
 class Chats extends Fake implements ConversationRepository {
   final calls = <String>[];
+  final instructions = <String>[];
   final nativeReplies = <List<Json>>[];
   bool lost = false;
   bool alreadyAnswered = false;
   bool busy = false;
+  ApiException? approvalError;
   @override
   Future<void> decide(
     String conversationId,
     String turnId,
     String requestId, {
     required bool allow,
+    String instruction = '',
   }) async {
     calls.add('$conversationId/$turnId/$requestId/$allow');
+    instructions.add(instruction);
+    if (approvalError != null) throw approvalError!;
     if (lost) {
       throw const ApiException(ApiErrorKind.timeout, maybeDelivered: true);
     }
@@ -473,6 +478,29 @@ void main() {
     expect(chats.calls, ['10/9/q/true']);
     expect(find.textContaining('No response'), findsWidgets);
   });
+  testWidgets('inbox retains approval notes and submits only on a decision', (
+    tester,
+  ) async {
+    chats.approvalError = const ApiException(ApiErrorKind.unavailable);
+    await show(
+      tester,
+      items: [
+        item('approval', ['allow', 'deny']),
+      ],
+    );
+    await tap(tester, 'Room 10');
+    final field = find.widgetWithText(TextFormField, 'Or type your own');
+    await tester.ensureVisible(field);
+    await tester.enterText(field, ' Use staging ');
+    await tester.pumpAndSettle();
+    expect(chats.calls, isEmpty);
+    await tap(tester, 'Deny');
+    expect(find.text(' Use staging '), findsOneWidget);
+    chats.approvalError = null;
+    await tap(tester, 'Deny');
+    expect(chats.calls, ['10/9/q/false', '10/9/q/false']);
+    expect(chats.instructions, ['Use staging', 'Use staging']);
+  });
   for (final sent in [true, false]) {
     testWidgets('resume records only after conversation sent=$sent', (
       tester,
@@ -495,6 +523,67 @@ void main() {
       expect(chats.calls, sent ? ['resumed'] : isEmpty);
     });
   }
+  testWidgets('group proposal shows agent and human names from the inbox API', (
+    tester,
+  ) async {
+    await show(
+      tester,
+      items: [
+        {
+          'kind': 'action_card',
+          'conversation_id': '10',
+          'conversation_title': 'Room 10',
+          'turn_id': '9',
+          'request_id': 'q',
+          'created_at': 0,
+          'approximate': false,
+          'host_id': null,
+          'actions': ['submit', 'reject'],
+          'reason': null,
+          'card_id': '71',
+          'title': 'Release coordination',
+          'targets': [
+            {'id': '13', 'revision_id': '4', 'name': 'Release agent'},
+          ],
+          'members': ['Alex Chen', 'Sam Lee'],
+        },
+      ],
+    );
+    await tap(tester, 'Room 10');
+    expect(find.text('Release coordination'), findsOneWidget);
+    expect(find.text('Release agent'), findsOneWidget);
+    expect(find.text('Alex Chen'), findsOneWidget);
+    expect(find.text('Sam Lee'), findsOneWidget);
+    expect(client.writes, isEmpty);
+  });
+  testWidgets(
+    'group proposal feedback sends independently and keeps decisions',
+    (tester) async {
+      await show(
+        tester,
+        items: [
+          {
+            ...item('action_card', ['reject', 'feedback']),
+            'card_id': '71',
+          },
+        ],
+      );
+      await tap(tester, 'Room 10');
+      final field = find.widgetWithText(TextFormField, 'Or type your own');
+      await tester.ensureVisible(field);
+      await tester.enterText(field, ' Try a smaller group ');
+      await tester.pumpAndSettle();
+
+      await tap(tester, 'Send feedback to the agent');
+      final (method, path, body) = client.writes.single;
+      expect(method, 'POST');
+      expect(path, '/workspaces/2/conversations/10/action-cards/71/feedback');
+      expect(body, {'text': 'Try a smaller group'});
+      expect(find.text('Feedback submitted.'), findsOneWidget);
+      expect(find.text('Decline'), findsOneWidget);
+      expect(find.text('Create group chat'), findsNothing);
+    },
+  );
   testWidgets('card and reminder use exact server actions and version', (
     tester,
   ) async {
@@ -601,8 +690,8 @@ void main() {
     final action = find.text('Deny');
     await tester.ensureVisible(action);
     await tester.pumpAndSettle();
-    final button = tester.widget<AppButton>(
-      find.widgetWithText(AppButton, 'Deny'),
+    final button = tester.widget<OutlinedButton>(
+      find.widgetWithText(OutlinedButton, 'Deny'),
     );
     button.onPressed!();
     button.onPressed!();
@@ -622,7 +711,7 @@ void main() {
     await tap(tester, 'Room 10');
     expect(
       tester
-          .widget<AppButton>(find.widgetWithText(AppButton, 'Allow'))
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Allow'))
           .onPressed,
       isNull,
     );

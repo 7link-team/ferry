@@ -1469,6 +1469,8 @@ pub(crate) async fn activity_in(
                 matches!(
                     key.as_str(),
                     "turn_id"
+                        | "stop_turn_id"
+                        | "stop_sequence"
                         | "worktree_id"
                         | "operation_id"
                         | "agent_id"

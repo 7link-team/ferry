@@ -3,6 +3,74 @@ use sha2::{Digest, Sha256};
 const LIMIT: usize = 1024 * 1024;
 const FILE_LIMIT: usize = 256 * 1024;
 const MAX_FILES: usize = 200;
+/// Read path evidence without writing a tree or generating patches.
+pub(super) fn status(r: &Record) -> Result<Response> {
+    use std::io::Read;
+    let head = r.verify()?;
+    let index_path = r.admin()?.join("index");
+    let mut file = identity::open(&index_path)?;
+    let modified = file.metadata()?.modified()?;
+    let mut index = Vec::new();
+    file.read_to_end(&mut index)?;
+    let git = git::ResultGit::new(r, &head)?;
+    let copy = git.copy_index(&index, modified)?;
+    let paths = |args: &[&str], unmerged| {
+        git.read(&copy, args, Some(w::STATUS_BYTE_LIMIT))
+            .and_then(|(bytes, clipped)| status_paths(&bytes, clipped, unmerged))
+            .unwrap_or(w::StatusPaths::Unknown)
+    };
+    let conflicts = paths(&["ls-files", "--unmerged", "-z"], true);
+    let mut staged_args = diff_args(&["--cached", &head]);
+    staged_args.extend(["--diff-filter=u", "--name-only", "-z", "--"]);
+    let staged = paths(&staged_args, false);
+    let untracked = paths(&["ls-files", "--others", "--exclude-standard", "-z"], false);
+    ensure!(
+        r.verify()? == head && identity::read(&index_path)? == index,
+        w::STALE_PREVIEW
+    );
+    Ok(Response {
+        head_oid: Some(head),
+        worktree_status: Some(w::WorktreeStatus {
+            conflicts,
+            staged,
+            untracked,
+        }),
+        ..Default::default()
+    })
+}
+
+fn status_paths(bytes: &[u8], clipped: bool, unmerged: bool) -> Result<w::StatusPaths> {
+    let mut paths = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for record in bytes.split_inclusive(|b| *b == 0) {
+        let Some(record) = record.strip_suffix(b"\0") else {
+            ensure!(clipped, "failed");
+            break;
+        };
+        let record = std::str::from_utf8(record)?;
+        let path = if unmerged {
+            record.split_once('\t').context("failed")?.1
+        } else {
+            record
+        };
+        identity::valid_name(path)?;
+        ensure!(
+            path.len() <= 4096 && !path.chars().any(char::is_control),
+            "unsafe"
+        );
+        if seen.insert(path) {
+            if paths.len() == w::STATUS_PATH_LIMIT {
+                return Ok(w::StatusPaths::Truncated { paths });
+            }
+            paths.push(path.to_owned());
+        }
+    }
+    Ok(if clipped {
+        w::StatusPaths::Truncated { paths }
+    } else {
+        w::StatusPaths::Complete { paths }
+    })
+}
 
 pub(super) fn evidence_token(token: &str) -> String {
     format!("{}{}", w::EVIDENCE_INDEX_PREFIX, w::digest(&json!(token)))

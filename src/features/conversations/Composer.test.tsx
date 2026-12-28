@@ -425,6 +425,99 @@ it("keeps typing while files upload, adds each as it lands and sends only when a
   expect(send).toHaveBeenCalledTimes(1);
 });
 
+it("cleans up a cancelled upload and skips a cancelled file that has not started", async () => {
+  let finishUpload: (response: Response) => void = () => {};
+  const upload = vi.fn((_url: string, init: RequestInit) => {
+    if (init.method === "DELETE") return Promise.resolve(new Response(null, { status: 204 }));
+    return new Promise<Response>(resolve => { finishUpload = resolve; });
+  });
+  vi.stubGlobal("fetch", upload);
+  const change = vi.fn();
+  const send = vi.fn(async () => {});
+  await act(async () => root.render(<Composer endpoint="/workspaces/1/conversations/2"
+    draft={{ prompt: "Kept text", attachments: [] }} onChange={change} onSend={send}
+    disabled={false} busy={false} onStop={() => {}} group={false} agents={[]} />));
+  const files = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  Object.defineProperty(files, "files", { value: [new File(["a"], "active.txt"), new File(["b"], "waiting.txt")] });
+  await act(async () => { files.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect(upload).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    host.querySelector<HTMLButtonElement>('button[aria-label$="waiting.txt"]')!.click();
+    host.querySelector<HTMLButtonElement>('button[aria-label$="active.txt"]')!.click();
+  });
+  expect(host.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(false);
+  await act(async () => finishUpload(new Response(JSON.stringify({ file_id: "22", name: "active.txt" }), {
+    headers: { "content-type": "application/json" },
+  })));
+  const [post, cancel] = upload.mock.calls;
+  expect(post![0]).toMatch(/\/api\/workspaces\/1\/conversations\/2\/file-uploads\/[a-f0-9-]+$/);
+  expect(post![1].method).toBe("POST");
+  expect(cancel![0]).toBe(post![0]);
+  expect(cancel![1].method).toBe("DELETE");
+  expect(upload).toHaveBeenCalledTimes(2);
+  expect(change).not.toHaveBeenCalled();
+});
+
+it("recovers a committed upload after its response is lost", async () => {
+  const transfer = vi.fn(async (_url: string, options: RequestInit) => {
+    if (options.method === "POST") throw new TypeError("lost upload response");
+    return new Response(JSON.stringify({ state: "uploaded", attachment: { file_id: "42", name: "recovered.txt" } }), {
+      headers: { "content-type": "application/json" },
+    });
+  });
+  vi.stubGlobal("fetch", transfer);
+  const { drafts } = await mountGroup("Kept");
+  const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  Object.defineProperty(fileInput, "files", { value: [new File(["x"], "recovered.txt")] });
+  await act(async () => { fileInput.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect(drafts.at(-1)?.attachments).toEqual([{ file_id: "42", name: "recovered.txt" }]);
+  expect(transfer).toHaveBeenCalledTimes(2);
+  expect(transfer.mock.calls[0]![0]).toBe(transfer.mock.calls[1]![0]);
+});
+
+it("recovers an upload receipt after reloading without uploading the bytes again", async () => {
+  const path = "/workspaces/1/conversations/2";
+  const id = "00000000-0000-4000-8000-000000000001";
+  const journal = `ui.chat.uploads:3:${path}`;
+  sessionStorage.setItem(journal, JSON.stringify({ [id]: "upload" }));
+  const transfer = vi.fn(async () => new Response(JSON.stringify({
+    state: "uploaded", attachment: { file_id: "42", name: "reopened.txt" },
+  }), { headers: { "content-type": "application/json" } }));
+  vi.stubGlobal("fetch", transfer);
+  const change = vi.fn();
+  await act(async () => root.render(<Composer endpoint={path} uploadOwner="3"
+    draft={{ prompt: "Kept", attachments: [] }} onChange={change} onSend={async () => {}}
+    disabled={false} busy={false} onStop={() => {}} group={false} agents={[]}
+  />));
+  expect(change).toHaveBeenCalledWith({ prompt: "Kept", attachments: [{ file_id: "42", name: "reopened.txt" }] });
+  expect(transfer).toHaveBeenCalledTimes(1);
+  expect(transfer).toHaveBeenCalledWith(`/api${path}/file-uploads/${id}`, expect.objectContaining({ credentials: "same-origin" }));
+  expect(sessionStorage.getItem(journal)).toBeNull();
+});
+
+it("removes a draft attachment without overwriting text typed during deletion", async () => {
+  let finish: (() => void) | undefined;
+  vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(resolve => {
+    finish = () => resolve(new Response(null, { status: 204 }));
+  })));
+  let latest: ComposerDraft = {
+    prompt: "Original",
+    attachments: [{ file_id: "1", name: "first.txt" }, { file_id: "2", name: "second.txt" }],
+  };
+  function Harness() {
+    const [draft, setDraft] = useState(latest);
+    return <Composer endpoint="/workspaces/1/conversations/2" draft={draft}
+      onChange={next => { latest = next; setDraft(next); }} onSend={async () => {}}
+      disabled={false} busy={false} onStop={() => {}} group={false} agents={[]} />;
+  }
+  await act(async () => root.render(<Harness />));
+  await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label$="first.txt"]')!.click());
+  await write(host.querySelector("textarea")!, "Edited while removing");
+  await act(async () => finish!());
+  expect(latest.prompt).toBe("Edited while removing");
+  expect(latest.attachments.map(file => file.file_id)).toEqual(["2"]);
+});
+
 it.each([
   ["enter", "queue", {}, { metaKey: true }, ["queue", "steer"]],
   ["ctrl-enter", "steer", { ctrlKey: true }, { ctrlKey: true, altKey: true }, ["steer", "queue"]],

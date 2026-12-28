@@ -1,4 +1,5 @@
 import { Dialog } from "radix-ui";
+import { CopyPlus, Pencil } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { errorText } from "../../../shared/api/api";
 import { AutoForm } from "../../../shared/forms/auto-form/auto-form";
@@ -11,6 +12,7 @@ import { Button } from "../../../shared/ui/button";
 import { InlineAlert, RetryButton } from "../../../shared/ui/inline-alert";
 import { Input } from "../../../shared/ui/input";
 import { LoadingSkeleton } from "../../../shared/ui/loading-skeleton";
+import { RowActions, type RowActionItem } from "../../../shared/ui/row-actions";
 import { today } from "../dates";
 import { ct } from "../types";
 import { goalsApi, measures, periods, scopes, states, type DeliveryLink, type Goal, type KeyResult, type Observation, type Team, type TeamMember } from "./api";
@@ -47,13 +49,14 @@ function Field({ name, label, value, limit, type = "text", required, min, max }:
   </label>;
 }
 
-function Panel({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
+function Panel({ title, close, actions, children }: { title: string; close: () => void; actions?: ReactNode; children: ReactNode }) {
   return <Dialog.Root open onOpenChange={open => { if (!open) close(); }}>
     <Dialog.Portal>
       <Dialog.Overlay className="fixed inset-0 z-40 bg-black/40" />
       <Dialog.Content aria-describedby={undefined} className="fixed inset-0 z-50 flex min-w-0 flex-col bg-background shadow-xl md:left-auto md:w-[min(48rem,calc(100vw-2rem))] md:border-l">
         <div className="flex min-w-0 items-center gap-3 border-b px-4 py-3">
-          <Dialog.Title className="min-w-0 flex-1 break-words font-semibold">{title}</Dialog.Title>
+          <Dialog.Title className="min-w-0 flex-1 font-semibold [overflow-wrap:anywhere]">{title}</Dialog.Title>
+          {actions}
           <Dialog.Close asChild><Button type="button" variant="ghost" className="min-h-11 xl:min-h-9">{commonText("common.close")}</Button></Dialog.Close>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))]">{children}</div>
@@ -217,6 +220,7 @@ export function GoalsPage({ workspace, permissions, me, renderTable }: { workspa
   const [teams, setTeams] = useState<Team[]>([]);
   const [people, setPeople] = useState<Person[]>([]);
   const [detail, setDetail] = useState<Detail>();
+  const [selectedAction, setSelectedAction] = useState<{ detail: Detail; action: string }>();
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
   const refreshLists = useCallback(() => {
@@ -246,6 +250,19 @@ export function GoalsPage({ workspace, permissions, me, renderTable }: { workspa
   const actions = inPlaceActions<Goal>("okr", { view: goal => view(goal.id), edit: goal => { setEditing(true); setId(goal.id); }, editable: goal => goal.can_edit && ["active", "draft"].includes(goal.state), clone })
     .map(action => action.permission ? { ...action, permission: "okr.write" } : action);
   const owners = people.some(person => person.id === me) ? people : [{ id: me, name: ct("me") }, ...people];
+  const current = !creating && !error && detail?.item.id === id ? detail : undefined;
+  const action = current && selectedAction?.detail === current ? selectedAction.action : editing ? "edit" : "";
+  const editable = !!(current && write && current.item.can_edit && ["active", "draft"].includes(current.item.state));
+  const toggleAction = (next: string) => {
+    if (current) setSelectedAction({ detail: current, action: next === action ? "" : next });
+  };
+  const headerActions: RowActionItem[] = [];
+  if (current && write) {
+    if (editable) {
+      headerActions.push({ key: "edit", label: commonText("common.edit"), icon: <Pencil />, pressed: action === "edit", onSelect: () => toggleAction("edit") });
+    }
+    headerActions.push({ key: "clone", label: commonText("common.clone"), icon: <CopyPlus />, onSelect: () => clone(current.item) });
+  }
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
     {!id && error && <InlineAlert onDismiss={() => setError("")}>{error}</InlineAlert>}
     <div className="flex flex-wrap gap-2">
@@ -255,28 +272,27 @@ export function GoalsPage({ workspace, permissions, me, renderTable }: { workspa
     {mode === "tree" ? <AlignmentTree key={refresh} api={api} open={setId} /> :
       mode === "teams" && manage ? <TeamsView api={api} teams={teams} people={owners} changed={changed} /> :
       renderTable(goalConfig(view, actions, teams, owners), refresh)}
-    {(creating || id) && <Panel title={creating ? t("new") : detail?.item.title ?? t("title")} close={close}>
+    {(creating || id) && <Panel title={creating ? t("new") : current?.item.title ?? t("title")} close={close}
+      actions={current && <RowActions items={headerActions} name={current.item.title} />}>
       {creating ? <GoalFields from={source} api={api} me={me} teams={teams} people={owners} manage={manage} save={async body => {
         const goal = await api.send<Goal>(objectives, "POST", body);
         setCreating(false);
         setId(goal.id);
         changed();
       }} /> : error ? <InlineAlert action={<RetryButton onClick={changed} />}>{error}</InlineAlert> :
-        detail ? <GoalDetail detail={detail} api={api} me={me} teams={teams} people={owners} manage={manage}
-          delivery={permissions.has("collaboration.read")} write={write} changed={changed} startEditing={editing} clone={write ? clone : undefined} /> : <LoadingSkeleton />}
+        current ? <GoalDetail detail={current} api={api} me={me} teams={teams} people={owners} manage={manage}
+          delivery={permissions.has("collaboration.read")} write={write} editable={editable} changed={changed} action={action} toggleAction={toggleAction} /> : <LoadingSkeleton />}
     </Panel>}
   </div>;
 }
 
-function GoalDetail({ detail, api, me, teams, people, manage, delivery, write, changed, startEditing = false, clone }: {
+function GoalDetail({ detail, api, me, teams, people, manage, delivery, write, editable, changed, action, toggleAction }: {
   detail: Detail; api: Api; me: string; teams: Team[]; people: Person[];
-  manage: boolean; delivery: boolean; write: boolean; changed: () => void;
-  startEditing?: boolean; clone?: ((goal: Goal) => void) | undefined;
+  manage: boolean; delivery: boolean; write: boolean; editable: boolean; changed: () => void;
+  action: string; toggleAction: (next: string) => void;
 }) {
   const { item, results } = detail;
-  const [action, setAction] = useState(startEditing ? "edit" : "");
   const path = `${objectives}/${item.id}`;
-  const editable = write && item.can_edit && ["active", "draft"].includes(item.state);
   const canMeasure = write && item.state === "active" && (item.can_edit || (item.scope === "company" && item.owner_id === me));
   const actions = item.state === "draft" && editable ? ["active"] : item.state === "active" && editable ? ["closed"] :
     item.state === "closed" && manage ? ["archived"] : [];
@@ -288,9 +304,7 @@ function GoalDetail({ detail, api, me, teams, people, manage, delivery, write, c
       {item.closure_note && <p className="whitespace-pre-wrap break-words text-sm">{item.closure_note}</p>}
       <div className="flex flex-wrap items-center gap-2">
         <span className="rounded-md bg-muted px-2 py-1 text-sm">{t(item.state)}</span>
-        {editable && <Button variant="outline" className="min-h-11 xl:min-h-9" onClick={() => setAction(action === "edit" ? "" : "edit")}>{commonText("common.edit")}</Button>}
-        {clone && <Button variant="outline" className="min-h-11 xl:min-h-9" onClick={() => clone(item)}>{commonText("common.clone")}</Button>}
-        {actions.map(step => <Button key={step} variant="outline" className="min-h-11 xl:min-h-9" disabled={step === "active" && !active.length} onClick={() => setAction(action === step ? "" : step)}>{t(`to.${step}`)}</Button>)}
+        {actions.map(step => <Button key={step} variant="outline" className="min-h-11 xl:min-h-9" disabled={step === "active" && !active.length} onClick={() => toggleAction(step)}>{t(`to.${step}`)}</Button>)}
       </div>
     </div>
     {action === "edit" && editable && <GoalFields goal={item} api={api} me={me} teams={teams} people={people} manage={manage} save={async data => {
@@ -307,7 +321,7 @@ function GoalDetail({ detail, api, me, teams, people, manage, delivery, write, c
     <section className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-semibold">{t("keyResults")}</h2>
-        {editable && <Button variant="outline" className="min-h-11 xl:min-h-9" onClick={() => setAction(action === "result" ? "" : "result")}>{t("newResult")}</Button>}
+        {editable && <Button variant="outline" className="min-h-11 xl:min-h-9" onClick={() => toggleAction("result")}>{t("newResult")}</Button>}
       </div>
       {!!active.length && <p className="text-sm text-muted-foreground">{t("attained")} {active.filter(row => row.progress?.attained).length}/{active.length} · {t("noData")} {active.filter(row => !row.progress).length}</p>}
       {action === "result" && <ResultFields submit={async data => { await api.send(`${path}/key-results`, "POST", { ...data, goal_version: item.version }); changed(); }} />}

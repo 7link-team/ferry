@@ -11,6 +11,7 @@ import { CollapsibleMessage } from "./CollapsibleMessage";
 import { ConversationResourceLink, conversationResource } from "./ConversationResourceLink";
 import { currentLocale, localizedPath } from "../../shared/i18n/locale";
 import { sourceLinePlugins } from "../result-review/source-lines";
+import { AttachmentView, previewableImage, type Attachment } from "./AttachmentView";
 const MarkdownEndpoint = createContext<string | undefined>(undefined);
 function MessageLink({ href, children }: { href?: string | undefined; children?: ReactNode }) {
   const endpoint = useContext(MarkdownEndpoint);
@@ -101,7 +102,12 @@ function MermaidDiagram({ source }: { source: string }) {
 // Stable renderers retain diagram state and table scroll position during polling.
 const markdownComponents: Components = {
     a: MessageLink,
-    img: ({ alt }) => <span>{alt}</span>,
+    img: ({ node, src, alt }) => {
+      if (node?.properties.dataInlineImage === "repeat") return null;
+      if (node?.properties.dataInlineImage !== "attachment") return <span>{alt}</span>;
+      return <img src={src} alt={alt} loading="lazy"
+        className="inline-block max-h-64 max-w-full rounded-lg object-contain align-middle" />;
+    },
     pre: ({ children, ...props }) => {
       const { "data-source-start": start, "data-source-end": end } = props as { "data-source-start"?: number; "data-source-end"?: number };
       const code = Children.toArray(children)[0];
@@ -121,20 +127,115 @@ export function ConversationMarkdown({ children, endpoint, sourceLines = false }
   return <MarkdownEndpoint.Provider value={endpoint}><div className="conversation-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={sourceLines ? sourceLinePlugins : null} components={markdownComponents} urlTransform={messageUrl}>{children}</ReactMarkdown></div></MarkdownEndpoint.Provider>;
 }
 
-/** Keep deliverable cards reachable even when the accompanying answer is folded. */
-/** Memoized: an unchanged message is not re-parsed when the conversation polls. */
-export const ConversationMessage = memo(function ConversationMessage({ children, endpoint, streaming, expandForReading = false }: {
+interface MessageTree {
+  type: string;
+  tagName?: string;
+  properties?: Record<string, unknown>;
+  children?: MessageTree[];
+}
+
+function rehypeMessageLayout(endpoint: string, attachments: readonly Attachment[]) {
+  const prefix = `/api${endpoint}/files/`;
+  const previews = new Map<string, Attachment>();
+  for (const attachment of attachments) {
+    if (attachment.file_id && /^\d+$/.test(attachment.file_id) && previewableImage(attachment)) {
+      previews.set(prefix + attachment.file_id, attachment);
+    }
+  }
+  return () => (tree: unknown) => {
+    const root = tree as MessageTree;
+    const inline = new Set<string>();
+    function visit(node: MessageTree) {
+      if (node.type === "element" && node.tagName === "img" && typeof node.properties?.src === "string") {
+        const attachment = previews.get(node.properties.src);
+        if (attachment?.file_id) {
+          node.properties.dataInlineImage = inline.has(attachment.file_id) ? "repeat" : "attachment";
+          node.properties.alt ||= attachment.name;
+          inline.add(attachment.file_id);
+        }
+      }
+      for (const child of node.children ?? []) visit(child);
+    }
+    visit(root);
+    // Pass the IDs from the rendered Markdown tree to its sibling attachment list.
+    root.children = [{
+      type: "element",
+      tagName: "div",
+      properties: { dataMessageImages: [...inline].join(",") },
+      children: root.children ?? [],
+    }];
+  };
+}
+
+interface MessageLayout {
+  endpoint: string;
+  attachments: readonly Attachment[];
+  reports: { name: string; href: string }[];
+  streaming: boolean;
+  expandForReading: boolean;
+  agentDelivery: boolean;
+  hideText: boolean;
+}
+
+const MarkdownMessageLayout = createContext<MessageLayout | undefined>(undefined);
+const messageComponents: Components = {
+  ...markdownComponents,
+  div: function MessageBody({ node, children }) {
+    const layout = useContext(MarkdownMessageLayout);
+    const images = node?.properties.dataMessageImages;
+    if (!layout || typeof images !== "string") return <div>{children}</div>;
+    const { endpoint, attachments, reports, streaming, expandForReading, agentDelivery, hideText } = layout;
+    const inline = new Set(images.split(","));
+    const body = <>
+      <CollapsibleMessage streaming={streaming} expandForReading={expandForReading}>
+        <div className="conversation-markdown">{children}</div>
+      </CollapsibleMessage>
+      {reports.map(report => <ConversationReport key={report.href} {...report}
+        renderContent={value => <ConversationMarkdown endpoint={endpoint}>{value}</ConversationMarkdown>} />)}
+    </>;
+    const files = attachments.map((attachment, index) =>
+      <AttachmentView key={attachment.file_id ?? index} attachment={attachment} endpoint={endpoint}
+        renderReport={agentDelivery ? text => <ConversationMarkdown endpoint={endpoint}>{text}</ConversationMarkdown> : undefined}
+        imageInline={!!attachment.file_id && inline.has(attachment.file_id)} />);
+    return <>
+      {!hideText && (agentDelivery
+        ? <div data-agent-text className="min-w-0 text-sm leading-relaxed break-words">{body}</div>
+        : body)}
+      {files.length > 0 && (agentDelivery
+        ? <div className="grid max-w-xl gap-2" data-agent-files>{files}</div>
+        : files)}
+    </>;
+  },
+};
+
+const NO_ATTACHMENTS: readonly Attachment[] = [];
+
+/** Keep deliverables reachable even when the accompanying answer is folded. */
+export const ConversationMessage = memo(function ConversationMessage({
+  children, endpoint, streaming, expandForReading = false, attachments = NO_ATTACHMENTS,
+  inlineImages = false, agentDelivery = false, hideText = false,
+}: {
   children: string;
   endpoint: string;
   streaming: boolean;
   expandForReading?: boolean;
+  attachments?: readonly Attachment[] | undefined;
+  inlineImages?: boolean;
+  agentDelivery?: boolean;
+  hideText?: boolean;
 }) {
   const reports: { name: string; href: string }[] = [];
   const prefix = `/api${endpoint}/files/`;
-  const text = children.replace(/\[([^\]\n]+\.md)\]\(([^)\s]+)\)/gi, (original, name: string, href: string) => {
+  const text = hideText ? "" : children.replace(/(?<!!)\[([^\]\n]+\.md)\]\(([^)\s]+)\)/gi, (original, name: string, href: string) => {
     if (!href.startsWith(prefix) || !/^\d+$/.test(href.slice(prefix.length))) return original;
     if (!reports.some(item => item.href === href)) reports.push({name,href});
     return "";
   });
-  return <><CollapsibleMessage streaming={streaming} expandForReading={expandForReading}><ConversationMarkdown endpoint={endpoint}>{text}</ConversationMarkdown></CollapsibleMessage>{reports.map(report => <ConversationReport key={report.href} {...report} renderContent={value => <ConversationMarkdown endpoint={endpoint}>{value}</ConversationMarkdown>} />)}</>;
+  return <MarkdownEndpoint.Provider value={endpoint}>
+    <MarkdownMessageLayout.Provider value={{ endpoint, attachments, reports, streaming, expandForReading, agentDelivery, hideText }}>
+      <ReactMarkdown remarkPlugins={[remarkGfm]}
+        rehypePlugins={[rehypeMessageLayout(endpoint, inlineImages ? attachments : NO_ATTACHMENTS)]}
+        components={messageComponents} urlTransform={messageUrl}>{text}</ReactMarkdown>
+    </MarkdownMessageLayout.Provider>
+  </MarkdownEndpoint.Provider>;
 });

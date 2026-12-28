@@ -227,6 +227,7 @@
   "workflow.agentCause.cli_request_failed": "CLI 拒绝了协议请求",
   "workflow.agentCause.prompt_unconfirmed": "CLI 未确认收到提示词，请先检查会话再发送",
   "workflow.agentCause.handshake_timeout": "CLI 未在限定时间内响应初始握手",
+  "workflow.agentCause.native_session_missing": "CLI 找不到已保存的会话",
   "workflow.agentCause.context_too_long": "输入内容超过模型上限",
   "workflow.agentCause.usage_limit": "账号用量已达上限",
   "workflow.agentCause.rate_limited": "模型服务限流",

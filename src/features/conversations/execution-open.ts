@@ -41,6 +41,10 @@ export function writeExecutionOpen(key: string, records: readonly ExecutionOpenR
 
 export interface ExecutionOpen {
   get: (key: ExecutionRowKey) => boolean | undefined;
+  group: (turn: string, node: string, group: { id: string; group: string; steps: readonly string[] }) => {
+    key: ExecutionRowKey;
+    open: boolean | undefined;
+  };
   set: (key: ExecutionRowKey, open: boolean) => void;
 }
 
@@ -52,6 +56,18 @@ export function useExecutionOpen(scope: string | undefined): ExecutionOpen {
   }, [saved, scope]);
   return {
     get: ([turn, node, row]) => records.find(r => r[0] === turn && r[1] === node && r[2] === row)?.[3],
+    group: (turn, node, group) => {
+      const prefix = `group:${group.group}:`;
+      // A page can prepend members or split a group. Keep the choice with the
+      // group that still contains the member present when the user chose it.
+      for (let i = records.length - 1; i >= 0; i--) {
+        const [savedTurn, savedNode, row, open] = records[i]!;
+        if (savedTurn === turn && savedNode === node && row.startsWith(prefix)
+          && group.steps.includes(row.slice(prefix.length))) return { key: [turn, node, row], open };
+      }
+      const legacy = records.find(r => r[0] === turn && r[1] === node && r[2] === group.id);
+      return { key: [turn, node, prefix + group.steps[0]], open: legacy?.[3] };
+    },
     set: (key, open) => {
       setSaved(previous => ({
         scope,

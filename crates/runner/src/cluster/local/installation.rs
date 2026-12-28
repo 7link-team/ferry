@@ -582,6 +582,7 @@ pub(crate) fn worker() -> anyhow::Result<()> {
                     server: node.arguments.local_url(),
                     token: Some(node.host_token),
                     state_dir: root,
+                    terminal_conversations: false,
                     managed: false,
                     installation_scope: None,
                     confirmation: None,

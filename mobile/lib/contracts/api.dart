@@ -151,6 +151,12 @@ abstract interface class ApiClient {
   Future<void> close();
 }
 
+/// Transport for a terminal conversation's live connection.
+abstract interface class TerminalConnectionApi {
+  Future<ByteSocket> terminalSocket(String path);
+  Future<Json> terminalMessage(String path, String connection, Json body);
+}
+
 enum LoginStep { done, challenge, otp }
 
 class LoginResult {

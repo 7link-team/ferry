@@ -19,11 +19,22 @@ String _choiceError(Object e) => switch (e) {
 };
 
 class _RequestSheet extends ConsumerStatefulWidget {
-  const _RequestSheet(this.scope, this.requests, this.revision, this.verified);
+  const _RequestSheet(
+    this.scope,
+    this.requests,
+    this.revision,
+    this.verified, {
+    required this.approvalListed,
+    required this.submitApproval,
+    required this.submitFeedback,
+  });
   final bool verified;
   final ServerScope scope;
   final List<InboxItem> requests;
   final ValueNotifier<int> revision;
+  final bool Function(InboxItem) approvalListed;
+  final Future<void> Function(InboxChoice) submitApproval;
+  final Future<void> Function(InboxChoice) submitFeedback;
   @override
   ConsumerState<_RequestSheet> createState() => _RequestSheetState();
 }
@@ -57,7 +68,13 @@ class _RequestSheetState extends ConsumerState<_RequestSheet> {
     return ValueListenableBuilder(
       valueListenable: widget.revision,
       builder: (context, current, _) {
-        if (current != revision && online) {
+        final changed = current != revision && online;
+        if (changed &&
+            !widget.requests.any(
+              (item) =>
+                  item.kind == InboxKind.approval ||
+                  item.actions.contains('feedback'),
+            )) {
           return EmptyState(
             title: t('mobile.unknownResult'),
             action: AppButton(
@@ -76,10 +93,26 @@ class _RequestSheetState extends ConsumerState<_RequestSheet> {
                 style: Theme.of(context).textTheme.titleLarge,
               ),
               if (!online) Text(t('mobile.offlineAction')),
-              if (online && !widget.verified) Text(t('mobile.unknownResult')),
+              if (online &&
+                  (!widget.verified ||
+                      changed &&
+                          widget.requests.any(
+                            (item) => item.kind != InboxKind.approval,
+                          )))
+                Text(t('mobile.unknownResult')),
               for (final item in widget.requests) ...[
                 const Divider(height: 24),
-                _Request(item, online && widget.verified ? pick : null),
+                _Request(
+                  item,
+                  online && widget.verified && !changed ? pick : null,
+                  approvalListed: widget.approvalListed(item),
+                  submitApproval: online && widget.verified
+                      ? widget.submitApproval
+                      : null,
+                  submitFeedback: online && widget.verified
+                      ? widget.submitFeedback
+                      : null,
+                ),
               ],
             ],
           ),
@@ -89,10 +122,102 @@ class _RequestSheetState extends ConsumerState<_RequestSheet> {
   }
 }
 
-class _Request extends StatelessWidget {
-  const _Request(this.item, this.pick);
+class _Request extends StatefulWidget {
+  const _Request(
+    this.item,
+    this.pick, {
+    required this.approvalListed,
+    required this.submitApproval,
+    required this.submitFeedback,
+  });
   final InboxItem item;
   final ValueChanged<InboxChoice>? pick;
+  final bool approvalListed;
+  final Future<void> Function(InboxChoice)? submitApproval;
+  final Future<void> Function(InboxChoice)? submitFeedback;
+  @override
+  State<_Request> createState() => _RequestState();
+}
+
+class _RequestState extends State<_Request> {
+  InboxItem get item => widget.item;
+  ValueChanged<InboxChoice>? get pick => widget.pick;
+  String instruction = '';
+  String feedback = '';
+  String? feedbackError;
+  int feedbackRevision = 0;
+  bool sendingFeedback = false, feedbackSent = false;
+  String? approvalError;
+  bool sendingApproval = false, approvalUncertain = false;
+
+  Future<void> decide(bool allow) async {
+    final submit = widget.submitApproval;
+    if (submit == null ||
+        !widget.approvalListed ||
+        sendingApproval ||
+        approvalUncertain ||
+        !validApprovalInstruction(instruction)) {
+      return;
+    }
+    setState(() {
+      sendingApproval = true;
+      approvalError = null;
+    });
+    try {
+      await submit((
+        item: item,
+        action: allow ? 'allow' : 'deny',
+        answer: instruction.trim(),
+        option: null,
+        nativeAnswers: null,
+      ));
+      if (mounted) Navigator.pop(context);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        approvalError = _choiceError(error);
+        approvalUncertain = error is ApiException && error.maybeDelivered;
+      });
+    } finally {
+      if (mounted) setState(() => sendingApproval = false);
+    }
+  }
+
+  Future<void> sendFeedback() async {
+    final submit = widget.submitFeedback;
+    if (submit == null ||
+        sendingFeedback ||
+        feedback.trim().isEmpty ||
+        !validApprovalInstruction(feedback)) {
+      return;
+    }
+    setState(() {
+      sendingFeedback = true;
+      feedbackError = null;
+      feedbackSent = false;
+    });
+    try {
+      await submit((
+        item: item,
+        action: 'feedback',
+        answer: feedback.trim(),
+        option: null,
+        nativeAnswers: null,
+      ));
+      if (mounted) {
+        setState(() {
+          feedback = '';
+          feedbackRevision++;
+          feedbackSent = true;
+        });
+      }
+    } catch (error) {
+      if (mounted) setState(() => feedbackError = _choiceError(error));
+    } finally {
+      if (mounted) setState(() => sendingFeedback = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = AppStrings.of(context).t;
@@ -100,6 +225,12 @@ class _Request extends StatelessWidget {
     final question = item.kind == InboxKind.question;
     final native = question ? NativeQuestion.fromInput(input) : null;
     final labels = actionLabels[item.kind] ?? const <String, String>{};
+    final approval = item.kind == InboxKind.approval;
+    final editableApproval =
+        widget.submitApproval != null &&
+        widget.approvalListed &&
+        !sendingApproval &&
+        !approvalUncertain;
     final env = input['environment'] ?? input['env'] ?? item.raw['environment'];
     final command = input['command'] ?? input['cmd'];
     final details = Map<String, dynamic>.of(input);
@@ -155,6 +286,9 @@ class _Request extends StatelessWidget {
           for (final key in ['targets', 'members'])
             for (final target in item.list(key))
               Text((target['name'] ?? target['id'] ?? full(target)).toString()),
+          if (item.raw['members'] case final List<Object?> members)
+            for (final member in members.whereType<String>())
+              if (member.isNotEmpty) Text(member),
           if (due != null) field('mobile.dueDate', _time(context, due)),
         ] else ...[
           for (final key in ['title', 'question', 'reason'])
@@ -177,9 +311,27 @@ class _Request extends StatelessWidget {
           }),
         if (_canAnswer(item))
           button('mobile.answer', 'edit_question')
-        else
+        else if (approval &&
+            item.actions.any((action) => labels.containsKey(action))) ...[
+          ApprovalActions(
+            allow: item.actions.contains('allow'),
+            deny: item.actions.contains('deny'),
+            text: instruction,
+            onDecision: editableApproval ? decide : null,
+          ),
+          ApprovalInstructionField(
+            text: instruction,
+            onChanged: editableApproval
+                ? (value) => setState(() => instruction = value)
+                : null,
+          ),
+          if (approvalError != null)
+            Semantics(liveRegion: true, child: Text(t(approvalError!))),
+          if (!widget.approvalListed && !sendingApproval)
+            Text(t('mobile.approvalExpired')),
+        ] else ...[
           for (final action in item.actions)
-            if (labels.containsKey(action))
+            if (action != 'feedback' && labels.containsKey(action))
               button(
                 labels[action]!,
                 action,
@@ -191,6 +343,39 @@ class _Request extends StatelessWidget {
                   'cancel',
                 }.contains(action),
               ),
+          if (item.kind == InboxKind.actionCard &&
+              item.actions.contains('feedback')) ...[
+            ApprovalInstructionField(
+              key: ValueKey(feedbackRevision),
+              text: feedback,
+              onChanged: widget.submitFeedback == null || sendingFeedback
+                  ? null
+                  : (value) => setState(() {
+                      feedback = value;
+                      feedbackSent = false;
+                    }),
+            ),
+            Text(t('conversations.actionCardFeedbackHelp')),
+            AppButton(
+              label: t('conversations.actionCardSendFeedback'),
+              secondary: true,
+              onPressed:
+                  widget.submitFeedback != null &&
+                      !sendingFeedback &&
+                      feedback.trim().isNotEmpty &&
+                      validApprovalInstruction(feedback)
+                  ? sendFeedback
+                  : null,
+            ),
+            if (feedbackError != null)
+              Semantics(liveRegion: true, child: Text(t(feedbackError!))),
+            if (feedbackSent)
+              Semantics(
+                liveRegion: true,
+                child: Text(t('conversations.actionCardFeedbackAccepted')),
+              ),
+          ],
+        ],
       ],
     );
   }
@@ -202,7 +387,7 @@ class _Request extends StatelessWidget {
           child: AppButton(
             label: AppStrings.of(context).t(label),
             secondary: secondary,
-            onPressed: pick == null
+            onPressed: pick == null || sendingFeedback
                 ? null
                 : () => pick!((
                     item: item,

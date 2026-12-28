@@ -418,6 +418,9 @@ pub enum ViewerAction {
     ChatLookup {
         send_id: String,
     },
+    ChatDismiss {
+        send_id: String,
+    },
     ChatPoll {
         send_id: String,
     },
@@ -481,6 +484,7 @@ pub enum ChatResult {
     NotSent { reason: ChatBlock },
     Unconfirmed,
     NeverAdmitted,
+    Dismissed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -650,6 +654,7 @@ impl Message for ToRunner {
                     }
                     ViewerAction::ChatPoll { send_id }
                     | ViewerAction::ChatLookup { send_id }
+                    | ViewerAction::ChatDismiss { send_id }
                     | ViewerAction::ChatTrial { send_id, .. } => channel_request(send_id)?,
                     ViewerAction::ChatPermit { send_id, challenge } => {
                         channel_request(send_id)?;

@@ -229,6 +229,62 @@ it.each([
   else expect(posts.at(-1)!.body).toEqual({ request_id: "r1", allow: false });
 });
 
+it("explicitly continues a missing native session with the same receipt and keeps the draft", async () => {
+  const original = { ...turn("failed"), can_continue_missing_session: true };
+  const interrupted = { ...row("failed"), state: "interrupted", turns: [original] };
+  let snapshot = interrupted;
+  const posts: unknown[] = [];
+  let loseResponse: () => void = () => {};
+  const rpc = serve(() => snapshot, () => ({ items: [] }));
+  const normal = rpc.getMockImplementation()!;
+  rpc.mockImplementation(async (path, options) => {
+    if (options?.method !== "POST") return normal(path, options);
+    posts.push([path, JSON.parse(String(options.body))]);
+    if (posts.length === 1) {
+      await new Promise<void>(resolve => { loseResponse = resolve; });
+      throw new apiModule.ApiError("Lost response", 0);
+    }
+    snapshot = { ...interrupted, state: "active", turns: [original, { ...original, id: "12", state: "queued" }] };
+    return { id: "12" } as never;
+  });
+  await act(async () => root.render(<Conversation workspace="1" id="2"
+    permissions={new Set([...permissions, "conversations.update"])}
+    initialDraft={{ prompt: "My unsent draft", attachments: [] }} />));
+  const findButton = (key: string) => [...host.querySelectorAll("button")]
+    .find(button => button.textContent === conversationText(key));
+  const action = () => findButton("continueInNewSession");
+  expect(action()?.closest("[data-turn-failure]")?.getAttribute("data-turn-failure")).toBe("10");
+  expect(findButton("retryLastTurn")).toBeUndefined();
+  await act(async () => action()!.click());
+  expect(action()?.disabled).toBe(true);
+  await act(async () => loseResponse());
+  expect(host.textContent).toContain("Lost response");
+  expect(action()?.disabled).toBe(false);
+  await act(async () => action()!.click());
+  expect(posts).toEqual(Array.from({ length: 2 }, () => [
+    "/workspaces/1/conversations/2/turns/10/continuations", { client_id: "native-continuation-10" },
+  ]));
+  expect(action()).toBeUndefined();
+  expect(host.querySelector("textarea")?.value).toBe("My unsent draft");
+});
+
+it.each(["group", "not-owner", "older-turn", "no-update"])(
+  "hides missing native session continuation when %s", async mismatch => {
+    const eligible = { ...turn("failed"), can_continue_missing_session: true };
+    serve(() => ({
+      ...row("failed"),
+      state: "interrupted",
+      kind: mismatch === "group" ? "group" : "private",
+      owner_id: mismatch === "not-owner" ? "3" : "2",
+      turns: mismatch === "older-turn" ? [eligible, { ...turn("failed"), id: "12" }] : [eligible],
+    }), () => ({ items: [] }));
+    await act(async () => root.render(<Conversation workspace="1" id="2"
+      permissions={new Set([...permissions, ...(mismatch === "no-update" ? [] : ["conversations.update"])])} />));
+    expect([...host.querySelectorAll("button")].some(button =>
+      button.textContent === conversationText("continueInNewSession"))).toBe(false);
+  },
+);
+
 it("shows the plain reply once the turn has finished", async () => {
   serve(() => row("completed"));
   await act(async () => root.render(<Conversation workspace="1" id="2" permissions={new Set(["conversations.read"])} />));
@@ -355,7 +411,7 @@ it("follows new steps only while the reader is at the bottom", async () => {
   }
 });
 
-it("opens the run thread from the address and removes it on close", async () => {
+it.each(["feed", "existing control"])("restores %s focus after closing a run thread opened from the address", async destination => {
   history.replaceState({}, "", "/?run=10&node=turn%3A10");
   try {
     serve(() => row("running"), () => ({ nodes: [runNode("turn:10")] }));
@@ -364,9 +420,15 @@ it("opens the run thread from the address and removes it on close", async () => 
     expect(panel).not.toBeNull();
     expect(panel!.querySelector("[data-node-timeline]")?.textContent).toContain("Checking.");
     const close = [...panel!.querySelectorAll("button")].find(b => b.getAttribute("aria-label") === conversationText("closeRunThread"))!;
+    expect(panel!.contains(document.activeElement)).toBe(true);
+    const feed = host.querySelector(".conversation-feed")!;
+    const control = host.querySelector<HTMLButtonElement>("[data-conversation-header] button")!;
+    if (destination === "existing control") control.focus();
+    const expected = destination === "feed" ? feed : control;
     await act(async () => close.click());
     expect(document.querySelector("[data-run-thread]")).toBeNull();
     expect(new URLSearchParams(location.search).get("run")).toBeNull();
+    expect(document.activeElement === expected).toBe(true);
   } finally {
     history.replaceState({}, "", "/");
   }

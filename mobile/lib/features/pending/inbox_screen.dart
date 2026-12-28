@@ -11,6 +11,7 @@ import '../../contracts/routes.dart';
 import '../../core/design/design.dart';
 import '../../rendering/rendering.dart' show commandText, toolLabel;
 import '../conversations/data/native_questions.dart';
+import '../conversations/ui/approval_fields.dart';
 import '../conversations/ui/question_fields.dart';
 import 'inbox_actions.dart';
 
@@ -239,6 +240,9 @@ class _InboxState extends ConsumerState<_Inbox> {
         items,
         revision,
         verified && !awaitingUpdate,
+        approvalListed: _listsApproval,
+        submitApproval: _submitApproval,
+        submitFeedback: _submitFeedback,
       ),
     );
     if (!current) return;
@@ -258,8 +262,9 @@ class _InboxState extends ConsumerState<_Inbox> {
       return;
     }
     if (choice.action == 'open_conversation') {
-      if (mounted)
+      if (mounted) {
         await context.push(Routes.conversation(choice.item.conversationId));
+      }
       return;
     }
     setState(() {
@@ -306,6 +311,64 @@ class _InboxState extends ConsumerState<_Inbox> {
             other.requestId == item.requestId,
       ) ==
       true;
+
+  bool _listsApproval(InboxItem item) =>
+      data?.items.any(
+        (other) => jsonEncode(other.raw) == jsonEncode(item.raw),
+      ) ??
+      false;
+
+  Future<void> _submitApproval(InboxChoice choice) async {
+    if (submitting) throw const ApiException(ApiErrorKind.conflict);
+    if (!verified || awaitingUpdate) await refresh();
+    if (!current || !online || !verified || refreshing || submitting) {
+      throw const ApiException(ApiErrorKind.network);
+    }
+    if (!_listsApproval(choice.item)) {
+      throw const ApiException(ApiErrorKind.conflict, code: 'approval_expired');
+    }
+    setState(() {
+      submitting = true;
+      awaitingUpdate = true;
+    });
+    try {
+      await submitChoice(ref, widget.scope, choice);
+    } finally {
+      if (current) {
+        setState(() {
+          submitting = false;
+          verified = false;
+        });
+        await refresh();
+      }
+    }
+  }
+
+  Future<void> _submitFeedback(InboxChoice choice) async {
+    if (!current || !online || !verified || awaitingUpdate || submitting) {
+      throw const ApiException(ApiErrorKind.network);
+    }
+    final item = choice.item;
+    final listed =
+        data?.items.any(
+          (other) =>
+              other.kind == InboxKind.actionCard &&
+              other.conversationId == item.conversationId &&
+              other.turnId == item.turnId &&
+              other.str('card_id') == item.str('card_id') &&
+              other.actions.contains('feedback'),
+        ) ??
+        false;
+    if (!listed) {
+      throw const ApiException(ApiErrorKind.conflict);
+    }
+    setState(() => submitting = true);
+    try {
+      await submitChoice(ref, widget.scope, choice);
+    } finally {
+      if (current) setState(() => submitting = false);
+    }
+  }
 
   Future<void> answerQuestion(InboxItem item) async {
     var attempted = false;

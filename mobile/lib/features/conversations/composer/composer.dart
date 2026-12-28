@@ -47,6 +47,7 @@ class Composer extends StatefulWidget {
     required this.pick,
     required this.startRecording,
     required this.upload,
+    this.cancelUpload,
     this.targets = const [],
     this.reply,
     this.onReplyCleared,
@@ -63,6 +64,7 @@ class Composer extends StatefulWidget {
   final ComposerPicker pick;
   final StartRecording startRecording;
   final ComposerUpload upload;
+  final Future<void> Function(DraftAttachment)? cancelUpload;
   final List<MentionTarget> targets;
   final ChatMessage? reply;
   final VoidCallback? onReplyCleared;
@@ -77,6 +79,7 @@ class _File {
   DraftAttachment data;
   double? progress;
   String? error;
+  bool removing = false;
 }
 
 class _ComposerState extends State<Composer> with WidgetsBindingObserver {
@@ -116,7 +119,9 @@ class _ComposerState extends State<Composer> with WidgetsBindingObserver {
       !picking &&
       !composing &&
       !draft.isEmpty &&
-      files.every((f) => f.data.uploaded != null && f.progress == null);
+      files.every(
+        (f) => f.data.uploaded != null && f.progress == null && !f.removing,
+      );
   List<Turn> get queued => widget.view.detail.turns
       .where((t) => t.ownerId == widget.scope.userId && t.state == "queued")
       .toList();
@@ -545,8 +550,27 @@ class _ComposerState extends State<Composer> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> removeAttachment(_File item) async {
+    if (item.removing) return;
+    redraw(() => item.removing = true);
+    try {
+      // A purely local selection has no server state while offline.
+      if (connected && item.data.localPath.endsWith('.stage')) {
+        await widget.cancelUpload?.call(item.data);
+      }
+      if (!mounted) return;
+      redraw(() => files.remove(item));
+      await save();
+    } catch (e) {
+      if (mounted) redraw(() => item.error = failure(e));
+    } finally {
+      if (mounted) redraw(() => item.removing = false);
+    }
+  }
+
   Future<void> upload(_File item) async {
     if (!connected ||
+        item.removing ||
         item.progress != null ||
         !files.contains(item) ||
         item.data.uploaded != null)

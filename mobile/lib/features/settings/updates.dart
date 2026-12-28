@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../contracts/storage.dart';
 import '../../core/design/design.dart';
@@ -30,6 +31,99 @@ int compareVersions(String a, String b) {
 String releasesUrl = const String.fromEnvironment('UPDATE_URL');
 
 Uri _release(String version) => Uri.parse('$releasesUrl/tag/v$version');
+
+@visibleForTesting
+Uri? updateFeedbackUri(String releaseAddress) {
+  final uri = Uri.tryParse(releaseAddress);
+  if (uri == null ||
+      uri.scheme != 'https' ||
+      uri.host != 'github.com' ||
+      uri.hasPort ||
+      uri.authority.contains('@') ||
+      uri.hasQuery ||
+      uri.hasFragment) {
+    return null;
+  }
+  final match = RegExp(
+    r'^/([A-Za-z0-9-]+)/([A-Za-z0-9_.-]+)/releases/?$',
+  ).firstMatch(uri.path);
+  if (match == null || const {'.', '..'}.contains(match[2])) return null;
+  return uri.replace(path: '/${match[1]}/${match[2]}/issues/new');
+}
+
+Future<void> _showUpdateFeedback(BuildContext context) async {
+  final destination = updateFeedbackUri(releasesUrl);
+  var draft = '';
+  await showDialog<void>(
+    context: context,
+    builder: (dialog) => StatefulBuilder(
+      builder: (dialog, setState) {
+        final t = AppStrings.of(dialog).t;
+        return AlertDialog(
+          scrollable: true,
+          title: Text(t('security.updates.feedbackTitle')),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (destination != null) Text(t('security.updates.feedbackHelp')),
+              TextField(
+                minLines: 3,
+                maxLines: 6,
+                decoration: InputDecoration(
+                  labelText: t('security.updates.feedbackLabel'),
+                ),
+                onChanged: (value) => setState(() => draft = value),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: Text(t('security.close')),
+            ),
+            TextButton(
+              onPressed: draft.trim().isEmpty
+                  ? null
+                  : () async {
+                      try {
+                        await Clipboard.setData(ClipboardData(text: draft));
+                        if (dialog.mounted) {
+                          Toast.show(dialog, t('mobile.copied'));
+                        }
+                      } catch (_) {
+                        if (dialog.mounted) {
+                          Toast.show(dialog, t('security.copyFailed'));
+                        }
+                      }
+                    },
+              child: Text(t('security.updates.feedbackCopy')),
+            ),
+            if (destination != null)
+              TextButton(
+                onPressed: () async {
+                  try {
+                    if (await launchUrl(
+                      destination,
+                      mode: LaunchMode.externalApplication,
+                    )) {
+                      return;
+                    }
+                  } catch (_) {
+                    // Keep the draft available when a browser cannot open.
+                  }
+                  if (dialog.mounted) {
+                    Toast.show(dialog, t('mobile.unavailable'));
+                  }
+                },
+                child: Text(t('security.updates.feedbackOpen')),
+              ),
+          ],
+        );
+      },
+    ),
+  );
+}
 
 class UpdateResult {
   const UpdateResult(
@@ -382,6 +476,11 @@ class ClientUpdates extends ChangeNotifier {
               style: AppType.title,
             ),
           AppButton(label: label('check'), onPressed: () => check()),
+          AppButton(
+            secondary: true,
+            label: t('security.updates.feedbackTitle'),
+            onPressed: () => _showUpdateFeedback(context),
+          ),
           if (latest != null) ...[
             Text('${label("target")} · $latest'),
             Text(

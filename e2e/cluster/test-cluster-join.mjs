@@ -64,8 +64,14 @@ try {
   assert.equal(one.must('stat', '-c', '%a', '/recovery.ferry'), '600');
   const recovery = Buffer.from(one.must('base64', '-w0', '/recovery.ferry'), 'base64');
   assert(!recovery.includes(state.master_key));
-  const token = (...args) => {
-    const result = one.ferry('token', ...args);
+  const token = async (...args) => {
+    let result;
+    await until(() => {
+      result = one.ferry('token', ...args);
+      // The initial plan can replace the Server after the first ready response.
+      // Retry a refused connection, which did not reach the token endpoint.
+      return result.status === 0 || !result.stderr.includes('Connection refused (os error 111)');
+    }, 'cluster token endpoint', 90);
     assert.equal(result.status, 0, result.stderr);
     assert(result.stderr.includes(`${at('private', 11)}:7443`), 'it says where to join');
     return result.stdout.trim();
@@ -73,7 +79,7 @@ try {
   passed('the first machine is a cluster of one');
 
   // ----------------------------------------------------------- joining
-  const second = token();
+  const second = await token();
   // By the private address; other ports; IPv6 among its own addresses.
   Object.assign(two, { port: 8443, args: ['--private-ip', at('private', 12), '--public-ip', `${at('public', 12)},${six(12)}`, '--port', '8443', '--cluster-port', '8444'] });
   two.writeJoinToken(second);
@@ -83,7 +89,7 @@ try {
   const primaryBeforeThird = databaseIdentity(one, primaryDatabase);
   // The first address is dead, the second one IPv6 with a port, and it leads
   // to a member that has no database of its own.
-  const third = token();
+  const third = await token();
   three.args = ['--public-ip', at('public', 13)];
   three.writeJoinToken(third);
   three.start([...three.args, '--join', `${at('private', 11)},[${six(12)}]:8444`, '--token', joinTokenFile]);
@@ -117,10 +123,10 @@ try {
     return result.stderr;
   };
   assert.match(attempt(second, at('public', 11)), /另一台主机/);
-  const late = token();
+  const late = await token();
   one.must('docker', 'exec', 'ferry-cluster-database', 'psql', '-U', 'postgres', '-d', 'ferry', '-c', 'update cluster_tokens set expires_at = 1 where used_at = 0');
   assert.match(attempt(late, at('public', 11)), /过期/);
-  const good = token();
+  const good = await token();
   assert.match(attempt(`${'0'.repeat(64)}.${good.split('.')[1]}`, at('public', 11)), /不是令牌所属的集群/);
   assert.match(attempt(`${good.split('.')[0]}.${'0'.repeat(64)}`, at('public', 11)), /不认识/);
   // Somebody else at the address: hears nothing at all.
@@ -406,7 +412,7 @@ try {
     assert.equal(one.status().node.members.length, 2);
     await sleep(1000);
   }
-  const returning = token();
+  const returning = await token();
   two.writeJoinToken(returning);
   two.start([...two.args, '--join', at('private', 11), '--token', joinTokenFile]);
   const rejoined = await two.ready();
@@ -419,7 +425,7 @@ try {
 
   const survivor = one.status().node.members.find(member => member.name === three.name).id;
   assert.deepEqual(one.status().node.replicas.map(copy => copy.member), [survivor]);
-  other.writeJoinToken(token('--replace', gone));
+  other.writeJoinToken(await token('--replace', gone));
   other.args = ['--public-ip', at('public', 14)];
   other.start(['replace', gone, ...other.args, '--join', at('public', 11), '--token', joinTokenFile]);
   const replacement = await other.ready();

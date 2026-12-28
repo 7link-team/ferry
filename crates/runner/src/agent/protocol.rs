@@ -2,14 +2,16 @@
 //! Codex: https://developers.openai.com/codex/app-server/
 use anyhow::{Result, bail, ensure};
 use ferry_protocol::agent::{
-    ClaudeBackground, Event, FailureCause, Input, NativeQuestions, Outcome, Permission,
-    QuestionAnswer, Request, Runtime, ToolOutput, Usage,
+    ClaudeBackground, Event, FailureCause, Input, NativeGoal, NativeGoalStatus, NativeQuestions,
+    Outcome, Permission, QuestionAnswer, Request, Runtime, ToolOutput, Usage,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
 mod acp;
 mod claude_background;
 mod claude_text;
+mod claude_thinking;
+
 mod pi;
 mod usage_reset;
 
@@ -19,11 +21,35 @@ pub(super) fn claude_line_reset(text: &str, now: u64) -> Option<u64> {
     usage_reset::claude_line(text, now)?.1
 }
 
-/// CLIs driven through the Agent Client Protocol.
+const CODEX_GOAL_GET_ID: u64 = 3;
+
 /// JSON-RPC ids at and above this are steering requests, never lifecycle ones.
 const STEER_IDS: u64 = 1_000_000;
 
 /// The sub-agent tool a Claude stream message belongs to.
+fn thinking_event(item_id: String, state: &str, text: &str, parent: Option<String>) -> Event {
+    let text = text.trim();
+    let output = (!text.is_empty()).then(|| {
+        let (text, truncated) = super::output::clip_output(text);
+        ToolOutput {
+            text,
+            truncated,
+            exit_code: None,
+            diff: None,
+        }
+    });
+    Event::Tool {
+        item_id,
+        name: "thinking".into(),
+        input: None,
+        state: state.into(),
+        background: None,
+        duration_ms: None,
+        output,
+        parent_item_id: parent,
+    }
+}
+
 fn parent_tool(value: &Value) -> Option<String> {
     value["parent_tool_use_id"]
         .as_str()
@@ -145,6 +171,7 @@ pub(super) struct Protocol {
     pending: HashMap<String, Pending>,
     streamed: HashMap<String, String>,
     claude_text: claude_text::TextBlocks,
+    claude_thinking: claude_thinking::Thinking,
     claude_tasks: claude_background::Tasks,
     claude_waiting: Option<usize>,
     claude_result: Option<Outcome>,
@@ -154,6 +181,8 @@ pub(super) struct Protocol {
     started: HashMap<String, (std::time::Instant, String)>,
     /// Codex sub-agent threads, each mapped to the call that spawned it.
     codex_children: HashMap<String, CodexChild>,
+    /// A newer goal notification supersedes the initial read.
+    codex_goal_pending: bool,
     /// Thinking blocks seen so far: each becomes its own step.
     thoughts: u64,
     next_steer: u64,
@@ -198,6 +227,7 @@ impl Protocol {
             pending: HashMap::new(),
             streamed: HashMap::new(),
             claude_text: claude_text::TextBlocks::default(),
+            claude_thinking: claude_thinking::Thinking::default(),
             live_output: super::live_output::LiveOutput::default(),
             claude_tasks: claude_background::Tasks::default(),
             claude_waiting: None,
@@ -206,6 +236,7 @@ impl Protocol {
             claude_background_deadline: None,
             started: HashMap::new(),
             codex_children: HashMap::new(),
+            codex_goal_pending: false,
             thoughts: 0,
             next_steer: STEER_IDS,
             held: Vec::new(),
@@ -659,22 +690,12 @@ impl Protocol {
             return None;
         }
         self.thoughts += 1;
-        let (text, truncated) = super::output::clip_output(text);
-        Some(Event::Tool {
-            item_id: format!("{id}:thinking:{}", self.thoughts),
-            name: "thinking".into(),
-            input: None,
-            state: "finished".into(),
-            background: None,
-            duration_ms: None,
-            output: Some(ToolOutput {
-                text,
-                truncated,
-                exit_code: None,
-                diff: None,
-            }),
-            parent_item_id: parent,
-        })
+        Some(thinking_event(
+            format!("{id}:thinking:{}", self.thoughts),
+            "finished",
+            text,
+            parent,
+        ))
     }
 
     fn codex_parent(&self, params: &Value) -> Option<String> {
@@ -805,13 +826,33 @@ impl Protocol {
         }
         if !matches!(
             kind,
-            "commandExecution" | "fileChange" | "mcpToolCall" | "collabAgentToolCall"
+            "commandExecution"
+                | "fileChange"
+                | "mcpToolCall"
+                | "dynamicToolCall"
+                | "plan"
+                | "webSearch"
+                | "collabAgentToolCall"
         ) {
             return Ok(step);
         }
         let completed = method == "item/completed";
+        if id.is_empty()
+            || (kind == "plan"
+                && (!completed
+                    || item["text"]
+                        .as_str()
+                        .is_none_or(|text| text.trim().is_empty())))
+        {
+            return Ok(step);
+        }
+        // The built-in bridge records its own authorized result on the server.
+        let mcp_details = kind == "mcpToolCall"
+            && !(self.request.platform_tools && item["server"].as_str() == Some("ferry"));
         let failed = matches!(item["status"].as_str(), Some("failed" | "declined"))
-            || item["exitCode"].as_i64().is_some_and(|code| code != 0);
+            || item["exitCode"].as_i64().is_some_and(|code| code != 0)
+            || (mcp_details && item["error"].is_object())
+            || (kind == "dynamicToolCall" && item["success"].as_bool() == Some(false));
         if self.request.live_output && kind == "commandExecution" {
             if completed {
                 self.live_output.finish(id);
@@ -819,47 +860,84 @@ impl Protocol {
                 self.live_output.start(id);
             }
         }
-        let output = match kind {
-            "commandExecution" if completed => {
-                let raw = item["aggregatedOutput"].as_str().unwrap_or("");
-                let redacted;
-                let raw = if !self.request.live_output_secrets.is_empty()
-                    || self.request.execution.is_some()
-                {
-                    let mut secrets: Vec<&str> = self
-                        .request
-                        .live_output_secrets
-                        .iter()
-                        .map(String::as_str)
-                        .collect();
-                    if self.request.execution.is_some() {
-                        secrets.extend(self.session.as_deref());
-                        secrets.extend(params["threadId"].as_str());
-                    }
-                    redacted = super::live_output::final_text(raw, &secrets);
-                    &redacted
-                } else {
-                    raw
-                };
-                let (text, truncated) = super::output::clip_output(raw);
-                Some(ToolOutput {
-                    text,
-                    truncated,
-                    exit_code: item["exitCode"].as_i64().map(|code| code as i32),
-                    diff: None,
-                })
+        let text_output = |raw: &str, exit_code| {
+            let redacted;
+            let raw = if !self.request.live_output_secrets.is_empty()
+                || self.request.execution.is_some()
+            {
+                let mut secrets: Vec<&str> = self
+                    .request
+                    .live_output_secrets
+                    .iter()
+                    .map(String::as_str)
+                    .collect();
+                if self.request.execution.is_some() {
+                    secrets.extend(self.session.as_deref());
+                    secrets.extend(params["threadId"].as_str());
+                }
+                redacted = super::live_output::final_text(raw, &secrets);
+                &redacted
+            } else {
+                raw
+            };
+            let (text, truncated) = super::output::clip_output(raw);
+            ToolOutput {
+                text,
+                truncated,
+                exit_code,
+                diff: None,
             }
+        };
+        let output = match kind {
+            "commandExecution" if completed => Some(text_output(
+                item["aggregatedOutput"].as_str().unwrap_or(""),
+                item["exitCode"].as_i64().map(|code| code as i32),
+            )),
+            "mcpToolCall" if completed && mcp_details => {
+                let text = item["error"]["message"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| {
+                        item["result"]["content"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|part| part["type"].as_str() == Some("text"))
+                            .filter_map(|part| part["text"].as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    });
+                (!text.is_empty()).then(|| text_output(&text, None))
+            }
+            "dynamicToolCall" if completed => {
+                let text = item["contentItems"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|part| part["type"].as_str() == Some("inputText"))
+                    .filter_map(|part| part["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                (!text.is_empty()).then(|| text_output(&text, None))
+            }
+            "plan" => item["text"].as_str().map(|text| text_output(text, None)),
             "fileChange" if completed => {
                 let diff = item["changes"]
                     .as_array()
                     .into_iter()
                     .flatten()
                     .map(|change| {
-                        format!(
-                            "--- {}\n{}",
-                            change["path"].as_str().unwrap_or(""),
-                            change["diff"].as_str().unwrap_or("")
-                        )
+                        let path = change["path"].as_str().unwrap_or("");
+                        let diff = change["diff"].as_str().unwrap_or("");
+                        if path.is_empty() || path.contains(['\t', '\r', '\n']) {
+                            return diff.to_owned();
+                        }
+                        if change["kind"]["type"].as_str() == Some("update")
+                            && diff.starts_with("@@ ")
+                        {
+                            return format!("--- a/{path}\n+++ b/{path}\n{diff}");
+                        }
+                        format!("--- {path}\n{diff}")
                     })
                     .collect::<Vec<_>>()
                     .join("\n");
@@ -873,22 +951,61 @@ impl Protocol {
             }
             _ => None,
         };
+        let web_search_input = (kind == "webSearch")
+            .then(|| {
+                let action = &item["action"];
+                let query = item["query"]
+                    .as_str()
+                    .filter(|query| !query.trim().is_empty())
+                    .or_else(|| action["query"].as_str());
+                Value::Object(
+                    [
+                        ("query", query.map(Value::from)),
+                        ("url", action["url"].as_str().map(Value::from)),
+                        ("pattern", action["pattern"].as_str().map(Value::from)),
+                        (
+                            "action",
+                            action["type"].as_str().map(|kind| json!({"type": kind})),
+                        ),
+                    ]
+                    .into_iter()
+                    .filter_map(|(key, value)| value.map(|value| (key.into(), value)))
+                    .collect(),
+                )
+            })
+            .filter(|input| input.as_object().is_some_and(|fields| !fields.is_empty()));
         step.events.push(Event::Tool {
             item_id: id.into(),
             name: match kind {
-                "collabAgentToolCall" => item["tool"].as_str().unwrap_or(kind),
-                _ => kind,
-            }
-            .into(),
+                "collabAgentToolCall" => item["tool"].as_str().unwrap_or(kind).into(),
+                "webSearch" => "WebSearch".into(),
+                "mcpToolCall" if mcp_details => {
+                    match (item["server"].as_str(), item["tool"].as_str()) {
+                        (Some(server), Some(tool)) if !server.is_empty() && !tool.is_empty() => {
+                            format!("mcp__{server}__{tool}")
+                        }
+                        _ => kind.into(),
+                    }
+                }
+                "dynamicToolCall" => match (item["namespace"].as_str(), item["tool"].as_str()) {
+                    (Some(namespace), Some(tool)) if !namespace.is_empty() && !tool.is_empty() => {
+                        format!("dynamic/{namespace}/{tool}")
+                    }
+                    (_, Some(tool)) if !tool.is_empty() => format!("dynamic/{tool}"),
+                    _ => kind.into(),
+                },
+                _ => kind.into(),
+            },
             input: match kind {
                 "commandExecution" => item.get("command"),
                 "fileChange" => item.get("changes"),
-                "mcpToolCall" => item.get("arguments"),
+                "mcpToolCall" | "dynamicToolCall" => item.get("arguments"),
                 "collabAgentToolCall" => item.get("prompt"),
                 _ => None,
             }
             .filter(|value| !value.is_null())
-            .cloned(),
+            .cloned()
+            .or(web_search_input),
             state: if !completed {
                 "running"
             } else if failed {
@@ -905,8 +1022,64 @@ impl Protocol {
         Ok(step)
     }
 
+    fn codex_goal_response(&mut self, value: &Value) -> Step {
+        if !std::mem::take(&mut self.codex_goal_pending) || value.get("error").is_some() {
+            return Step::default();
+        }
+        let (Some(thread), Some(result)) = (self.session.as_deref(), value["result"].as_object())
+        else {
+            return Step::default();
+        };
+        let goal = match result.get("goal") {
+            None | Some(Value::Null) => None,
+            Some(value) => match codex_goal(value, thread) {
+                Some(goal) => Some(goal),
+                None => return Step::default(),
+            },
+        };
+        Step {
+            events: vec![Event::NativeGoal {
+                native_session_id: thread.into(),
+                goal,
+            }],
+            ..Step::default()
+        }
+    }
+
+    fn codex_goal_notification(&mut self, method: &str, params: &Value) -> Step {
+        let Some(thread) = self.session.as_deref() else {
+            return Step::default();
+        };
+        if !self.request.codex_goal
+            || params["threadId"].as_str() != Some(thread)
+            || (!params["turnId"].is_null()
+                && (self.turn.is_none() || params["turnId"].as_str() != self.turn.as_deref()))
+        {
+            return Step::default();
+        }
+        let goal = if method == "thread/goal/updated" {
+            let Some(goal) = codex_goal(&params["goal"], thread) else {
+                return Step::default();
+            };
+            Some(goal)
+        } else {
+            None
+        };
+        self.codex_goal_pending = false;
+        Step {
+            events: vec![Event::NativeGoal {
+                native_session_id: thread.into(),
+                goal,
+            }],
+            ..Step::default()
+        }
+    }
+
     fn codex(&mut self, value: Value) -> Result<Step> {
         if value.get("method").is_none() {
+            if self.request.codex_goal && value["id"].as_u64() == Some(CODEX_GOAL_GET_ID) {
+                return Ok(self.codex_goal_response(&value));
+            }
             // Steering is best effort: a turn that already ended rejects it,
             // and that is no reason to fail the turn it was meant for.
             if value["id"].as_u64().is_some_and(|id| id >= STEER_IDS) {
@@ -928,7 +1101,19 @@ impl Protocol {
                     Some(2) if self.session.is_some() => "turn/start",
                     _ => bail!("unexpected Codex response"),
                 };
-                let cause = codex_startup_cause(method, error);
+                let cause = if method == "thread/resume"
+                    && let Some(id) = self.request.native_session_id.as_deref()
+                    && error["code"] == -32600
+                    && error["data"].is_null()
+                    && error["message"]
+                        .as_str()
+                        .and_then(|message| message.strip_prefix("no rollout found for thread id "))
+                        == Some(id)
+                {
+                    FailureCause::NativeSessionMissing
+                } else {
+                    codex_startup_cause(method, error)
+                };
                 if method != "turn/start"
                     && cause == FailureCause::CliBusy
                     && self.startup_retries < 2
@@ -1000,8 +1185,14 @@ impl Protocol {
                     if let Some(effort) = &self.request.effort {
                         params["effort"] = json!(effort);
                     }
+                    let mut writes = vec![json!({"id":2,"method":"turn/start","params":params})];
+                    if self.request.codex_goal {
+                        writes.push(json!({"id":CODEX_GOAL_GET_ID,"method":"thread/goal/get",
+                            "params":{"threadId":self.session}}));
+                        self.codex_goal_pending = true;
+                    }
                     Ok(Step {
-                        writes: vec![json!({"id":2,"method":"turn/start","params":params})],
+                        writes,
                         events: vec![event],
                         ..Step::default()
                     })
@@ -1021,6 +1212,11 @@ impl Protocol {
         let method = value["method"].as_str().unwrap_or("");
         let params = &value["params"];
         let thread = params["threadId"].as_str().unwrap_or("");
+        if matches!(method, "thread/goal/updated" | "thread/goal/cleared")
+            && value.get("id").is_none()
+        {
+            return Ok(self.codex_goal_notification(method, params));
+        }
         if method == "account/rateLimits/updated" && value.get("id").is_none() {
             // Unscoped account notifications belong to this invocation only once
             // its native turn starts. Scoped notifications must agree as well.
@@ -1276,6 +1472,17 @@ impl Protocol {
 
     fn claude(&mut self, value: Value) -> Result<Step> {
         let mut step = Step::default();
+        // This result echoes the requested session ID even though it never bound
+        // or received the prompt. Recognize it before publishing a session.
+        if !self.ready
+            && self.session.is_none()
+            && let Some(id) = self.request.native_session_id.as_deref()
+            && claude_missing_session(&value, id)
+        {
+            self.cause = Some(FailureCause::NativeSessionMissing);
+            step.done = Some(Outcome::Failed);
+            return Ok(step);
+        }
         if value["type"] == "stream_event" && (!self.ready || parent_tool(&value).is_some()) {
             return Ok(step);
         }
@@ -1324,7 +1531,17 @@ impl Protocol {
                     }
                 }
             }
-            Some("stream_event") => step.events.extend(self.claude_text.partial(&value)),
+            Some("stream_event") => {
+                if self
+                    .session
+                    .as_deref()
+                    .is_some_and(|id| value["session_id"] == id)
+                {
+                    self.claude_thinking
+                        .observe(&value, &mut self.thoughts, &mut step.events);
+                }
+                step.events.extend(self.claude_text.partial(&value));
+            }
             Some("control_response") => {
                 ensure!(
                     !self.ready && value["response"]["request_id"] == "initialize",
@@ -1439,10 +1656,18 @@ impl Protocol {
                 if let Some(content) = value["message"]["content"].as_array() {
                     let id = value["message"]["id"].as_str().unwrap_or("assistant");
                     // Thinking comes before what it led to.
-                    for block in content.iter().filter(|v| v["type"] == "thinking") {
-                        let thought = block["thinking"].as_str().unwrap_or("");
-                        step.events
-                            .extend(self.thinking(id, thought, parent.clone()));
+                    if parent.is_some()
+                        || !self
+                            .session
+                            .as_deref()
+                            .is_some_and(|id| value["session_id"] == id)
+                        || !self.claude_thinking.complete(&value, &mut step.events)
+                    {
+                        for block in content.iter().filter(|v| v["type"] == "thinking") {
+                            let thought = block["thinking"].as_str().unwrap_or("");
+                            step.events
+                                .extend(self.thinking(id, thought, parent.clone()));
+                        }
                     }
                     for text in content
                         .iter()
@@ -1632,6 +1857,7 @@ impl Protocol {
                     }
                     Outcome::Failed
                 };
+                self.claude_thinking.finish(&mut step.events);
                 self.claude_subagent_failed = false;
                 self.claude_failure = None;
                 self.claude_failure_line = None;
@@ -1683,6 +1909,45 @@ fn sum_reported(previous: Option<u64>, next: Option<u64>) -> Option<u64> {
 // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
+fn codex_goal(value: &Value, thread: &str) -> Option<NativeGoal> {
+    if value["threadId"].as_str()? != thread {
+        return None;
+    }
+    let status = match value["status"].as_str()? {
+        "active" => NativeGoalStatus::Active,
+        "paused" => NativeGoalStatus::Paused,
+        "blocked" => NativeGoalStatus::Blocked,
+        "usageLimited" => NativeGoalStatus::UsageLimited,
+        "budgetLimited" => NativeGoalStatus::BudgetLimited,
+        "complete" => NativeGoalStatus::Complete,
+        _ => return None,
+    };
+    let token_budget = match value.get("tokenBudget") {
+        None | Some(Value::Null) => None,
+        Some(budget) => Some(budget.as_u64()?),
+    };
+    let goal = NativeGoal {
+        objective: value["objective"].as_str()?.into(),
+        status,
+        tokens_used: value["tokensUsed"].as_u64()?,
+        token_budget,
+        time_used_seconds: value["timeUsedSeconds"].as_u64()?,
+    };
+    goal.valid().then_some(goal)
+}
+
+fn claude_missing_session(value: &Value, id: &str) -> bool {
+    value["type"] == "result"
+        && value["subtype"] == "error_during_execution"
+        && value["is_error"] == true
+        && value["parent_tool_use_id"].is_null()
+        && value["session_id"] == id
+        && value["errors"].as_array().is_some_and(|errors| {
+            matches!(errors.as_slice(), [error] if error.as_str()
+                .and_then(|message| message.strip_prefix("No conversation found with session ID: ")) == Some(id))
+        })
+}
+
 fn codex_startup_cause(method: &str, error: &Value) -> FailureCause {
     let code = error["code"].as_i64();
     let data = &error["data"];

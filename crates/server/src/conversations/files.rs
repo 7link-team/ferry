@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     artifact_store::ArtifactStore,
-    content_assets::{DEFAULT_QUOTA, Store},
+    content_assets::{DEFAULT_QUOTA, PreparedAsset, Store},
     entities::ai_chat_files as files,
 };
 use axum::{
@@ -9,6 +9,9 @@ use axum::{
     http::HeaderMap,
     response::Response,
 };
+use std::collections::BTreeMap;
+
+mod receipts;
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route(
@@ -19,6 +22,7 @@ pub(super) fn routes() -> Router<AppState> {
             "/{workspace}/conversations/{id}/files/{file}",
             get(download).delete(remove),
         )
+        .merge(receipts::routes())
 }
 fn store<'a>(s: &'a AppState, backend: &'a ArtifactStore) -> Store<'a> {
     Store {
@@ -48,6 +52,17 @@ pub(super) async fn upload_room(
     scope: Scope,
     c: conversations::Model,
     share: Option<Id>,
+    data: Multipart,
+) -> Result<(StatusCode, Json<Value>)> {
+    upload_with_receipt(s, scope, c, share, None, data).await
+}
+
+async fn upload_with_receipt(
+    s: AppState,
+    scope: Scope,
+    c: conversations::Model,
+    share: Option<Id>,
+    receipt: Option<uuid::Uuid>,
     mut data: Multipart,
 ) -> Result<(StatusCode, Json<Value>)> {
     if c.state != "active" {
@@ -99,12 +114,27 @@ pub(super) async fn upload_room(
         .await?;
     let prepared = storage.prepare(c.workspace_id, asset.id).await?;
     let tx = crate::variables::transaction(&s, c.workspace_id.into()).await?;
+    let scope = if receipt.is_some() {
+        crate::accounts::workspace_admin::authorize(&tx, &scope, "conversations.run").await?
+    } else {
+        scope
+    };
     let c = match share {
         Some(share) => super::shared::access(&tx, &scope, share).await?.1,
         None => find(&tx, &scope, c.id.into()).await?,
     };
     if c.state != "active" {
         return Err(conflict());
+    }
+    let receipt = receipt.map(|id| receipts::key(&c, scope.user.id, share, id));
+    if let Some(key) = &receipt {
+        if let Some(existing) = receipts::lookup(&tx, key).await? {
+            let file = existing.ok_or_else(conflict)?;
+            if file.asset_id != asset.id || file.name != name || file.mime != mime {
+                return Err(conflict());
+            }
+            return Ok((StatusCode::OK, Json(view(&file))));
+        }
     }
     let file = files::Model {
         id: s.next_id()?.into(),
@@ -123,59 +153,110 @@ pub(super) async fn upload_room(
     files::Entity::insert(file.clone().into_active_model())
         .exec(&tx)
         .await?;
+    if let Some(key) = receipt {
+        receipts::record(&tx, key, Some(file.id)).await?;
+    }
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(view(&file))))
 }
-/// A file an Agent produced in a turn, stored as a conversation file owned by
-/// the turn's sender. Active document types download instead of rendering.
+pub(super) struct PreparedFiles {
+    backend: ArtifactStore,
+    rows: Vec<files::Model>,
+    assets: Vec<(PreparedAsset, Vec<i64>)>,
+}
+
+impl PreparedFiles {
+    pub(super) async fn attach(
+        &self,
+        s: &AppState,
+        tx: &sea_orm::DatabaseTransaction,
+    ) -> Result<Vec<Attachment>> {
+        let storage = store(s, &self.backend);
+        for (asset, ids) in &self.assets {
+            asset
+                .attach_many(&storage, tx, "conversation_file", ids)
+                .await?;
+        }
+        let mut attachments = Vec::with_capacity(self.rows.len());
+        for row in &self.rows {
+            files::Entity::insert(row.clone().into_active_model())
+                .exec(tx)
+                .await?;
+            attachments.push(Attachment {
+                name: row.name.clone(),
+                text: String::new(),
+                file_id: Some(row.id.into()),
+                mime: row.mime.clone(),
+                size: row.size as u64,
+            });
+        }
+        Ok(attachments)
+    }
+}
+
+/// Stages and verifies an Agent's output before taking the workspace write lock.
+pub(super) async fn prepare_produced(
+    s: &AppState,
+    turn: &turns::Model,
+    produced: &[crate::workflows::agent_files::Collected],
+) -> Result<PreparedFiles> {
+    let backend = ArtifactStore::for_state(s).await?;
+    let storage = store(s, &backend);
+    let mut rows = Vec::with_capacity(produced.len());
+    let mut files_by_asset = BTreeMap::<i64, Vec<i64>>::new();
+    for file in produced {
+        let mime = match file.mime {
+            "image/svg+xml" | "text/html" | "application/xhtml+xml" => "application/octet-stream",
+            mime => mime,
+        };
+        let asset = storage
+            .stage_file(
+                turn.workspace_id,
+                file.content.as_ref(),
+                mime,
+                0,
+                "conversation-agent-file",
+                turn.owner_id,
+            )
+            .await?;
+        let id = s.next_id()?.into();
+        rows.push(files::Model {
+            id,
+            workspace_id: turn.workspace_id,
+            conversation_id: turn.conversation_id,
+            owner_id: turn.owner_id,
+            asset_id: asset.id,
+            size: asset.size,
+            name: file.name.clone(),
+            mime: mime.to_owned(),
+            created_at: db::now(),
+        });
+        files_by_asset.entry(asset.id).or_default().push(id);
+    }
+    // Equal contents share a lease. Prepare assets in ID order so overlapping
+    // batches acquire their leases in the same order.
+    let mut assets = Vec::with_capacity(files_by_asset.len());
+    for (asset_id, ids) in files_by_asset {
+        assets.push((storage.prepare(turn.workspace_id, asset_id).await?, ids));
+    }
+    Ok(PreparedFiles {
+        backend,
+        rows,
+        assets,
+    })
+}
+
+#[cfg(test)]
 pub(crate) async fn produced(
     s: &AppState,
     turn: &turns::Model,
     file: &crate::workflows::agent_files::Collected,
 ) -> Result<Attachment> {
-    let mime = match file.mime {
-        "image/svg+xml" | "text/html" | "application/xhtml+xml" => "application/octet-stream",
-        mime => mime,
-    };
-    let backend = ArtifactStore::for_state(s).await?;
-    let storage = store(s, &backend);
-    let asset = storage
-        .stage_file(
-            turn.workspace_id,
-            file.content.as_ref(),
-            mime,
-            0,
-            "conversation-agent-file",
-            turn.owner_id,
-        )
-        .await?;
-    let row = files::Model {
-        id: s.next_id()?.into(),
-        workspace_id: turn.workspace_id,
-        conversation_id: turn.conversation_id,
-        owner_id: turn.owner_id,
-        asset_id: asset.id,
-        size: asset.size,
-        name: file.name.clone(),
-        mime: mime.to_owned(),
-        created_at: db::now(),
-    };
-    let prepared = storage.prepare(row.workspace_id, row.asset_id).await?;
+    let prepared = prepare_produced(s, turn, std::slice::from_ref(file)).await?;
     let tx = sea_orm::TransactionTrait::begin(&s.db).await?;
-    prepared
-        .attach(&storage, &tx, "conversation_file", row.id)
-        .await?;
-    files::Entity::insert(row.clone().into_active_model())
-        .exec(&tx)
-        .await?;
+    let mut attachments = prepared.attach(s, &tx).await?;
     tx.commit().await?;
-    Ok(Attachment {
-        name: row.name,
-        text: String::new(),
-        file_id: Some(row.id.into()),
-        mime: row.mime,
-        size: row.size as u64,
-    })
+    Ok(attachments.remove(0))
 }
 pub(crate) async fn resolve(
     conn: &impl ConnectionTrait,
@@ -309,6 +390,17 @@ async fn remove(
     scope.require("conversations.run")?;
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
     let conversation = find(&tx, &scope, id).await?;
+    remove_in(&tx, &conversation, scope.user.id, file).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true})))
+}
+
+pub(super) async fn remove_in(
+    tx: &sea_orm::DatabaseTransaction,
+    conversation: &conversations::Model,
+    user: Id,
+    file: Id,
+) -> Result<()> {
     if serde_json::from_str::<Value>(&conversation.config)
         .ok()
         .and_then(|v| v["appearance"]["image"].as_str().map(str::to_owned))
@@ -317,39 +409,39 @@ async fn remove(
     {
         return Err(conflict());
     }
-    let f = resolve(&tx, scope.workspace_id, id, file).await?;
-    if f.owner_id != i64::from(scope.user.id) {
+    let id = Id::from(conversation.id);
+    let f = resolve(tx, conversation.workspace_id.into(), id, file).await?;
+    if f.owner_id != i64::from(user) {
         return Err(ApiError::missing());
     }
     // Only unsent draft uploads can be removed independently of their conversation.
     let needle = format!("\"file_id\":\"{}\"", file);
-    if super::queue::references_file(&tx, id, &needle).await?
+    if super::queue::references_file(tx, id, &needle).await?
         || turns::Entity::find()
             .filter(turns::Column::ConversationId.eq(id))
             .filter(turns::Column::Attachments.contains(&needle))
-            .count(&tx)
+            .count(tx)
             .await?
             > 0
         || crate::entities::ai_chat_messages::Entity::find()
             .filter(crate::entities::ai_chat_messages::Column::ConversationId.eq(id))
             .filter(crate::entities::ai_chat_messages::Column::Attachments.contains(&needle))
-            .count(&tx)
+            .count(tx)
             .await?
             > 0
     {
         return Err(conflict());
     }
     crate::content_assets::detach_reference(
-        &tx,
+        tx,
         f.workspace_id,
         f.asset_id,
         "conversation_file",
         f.id,
     )
     .await?;
-    files::Entity::delete_by_id(file).exec(&tx).await?;
-    tx.commit().await?;
-    Ok(Json(json!({"ok":true})))
+    files::Entity::delete_by_id(file).exec(tx).await?;
+    Ok(())
 }
 pub(super) async fn canonicalize(
     s: &AppState,
@@ -417,7 +509,12 @@ pub(super) async fn validate_refs(
 }
 /// Removes a conversation's file references (database only; the bytes are
 /// cleaned up later), so deleting a conversation never needs file storage.
-pub(super) async fn detach_all(tx: &sea_orm::DatabaseTransaction, id: Id) -> Result<()> {
+pub(super) async fn detach_all(
+    tx: &sea_orm::DatabaseTransaction,
+    workspace: Id,
+    id: Id,
+) -> Result<()> {
+    receipts::forget(tx, workspace, id).await?;
     for f in files::Entity::find()
         .filter(files::Column::ConversationId.eq(id))
         .all(tx)

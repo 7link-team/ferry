@@ -185,13 +185,29 @@ impl Record {
         let raw = std::str::from_utf8(raw).map_err(|_| Fault::BadLine)?;
         let row: Value = serde_json::from_str(raw).map_err(|_| Fault::BadLine)?;
         let row = row.as_object().ok_or(Fault::BadLine)?;
-        if row.get("sessionId").and_then(Value::as_str) != Some(self.native.as_str()) {
+        let kind = row.get("type").and_then(Value::as_str);
+        // Claude writes file-history snapshots before the referenced user row.
+        // Those opaque rows have a message ID but no session ID or chain UUID.
+        let snapshot = kind == Some("file-history-snapshot")
+            && !row.contains_key("sessionId")
+            && !row.contains_key("uuid")
+            && !row.contains_key("parentUuid")
+            && !row.contains_key("message")
+            && row
+                .get("messageId")
+                .and_then(Value::as_str)
+                .is_some_and(|id| {
+                    canonical_uuid(id).is_ok()
+                        && row
+                            .get("snapshot")
+                            .and_then(|value| value.get("messageId"))
+                            .and_then(Value::as_str)
+                            == Some(id)
+                });
+        if !snapshot && row.get("sessionId").and_then(Value::as_str) != Some(self.native.as_str()) {
             return Err(Fault::ForeignSession);
         }
-        let kind = row
-            .get("type")
-            .and_then(Value::as_str)
-            .ok_or(Fault::MissingField)?;
+        let kind = kind.ok_or(Fault::MissingField)?;
         let uuid = match row.get("uuid") {
             Some(value) => Some(canonical_uuid(value.as_str().ok_or(Fault::MissingField)?)?),
             None => None,
@@ -563,6 +579,37 @@ mod tests {
             rebuilt.resume(&mut std::io::Cursor::new(changed), &line.after, |_| true),
             Err(Fault::ChangedPrefix)
         );
+    }
+
+    #[test]
+    fn terminal_record_advances_over_claude_file_history_before_user_message() {
+        let snapshot = json!({"type":"file-history-snapshot", "messageId": A,
+            "snapshot":{"messageId": A, "trackedFileBackups": {}}, "isSnapshotUpdate": false});
+        let mut scanner = record();
+        let mut foreign = snapshot.clone();
+        foreign["sessionId"] = B.into();
+        assert_eq!(
+            scanner.offer(format!("{foreign}\n").as_bytes(), |_| true),
+            Err(Fault::ForeignSession)
+        );
+        let mut message = snapshot.clone();
+        message["type"] = "user".into();
+        assert_eq!(
+            scanner.offer(format!("{message}\n").as_bytes(), |_| true),
+            Err(Fault::ForeignSession)
+        );
+        let line = scanner
+            .offer(format!("{snapshot}\n").as_bytes(), |_| false)
+            .unwrap();
+        assert!(line.blocks.is_empty());
+        assert!(line.chain_head.is_none());
+        let after = line.after.clone();
+        scanner.ack(&after).unwrap();
+        let line = scanner
+            .offer(&user(A, None, "first"), |cwd| cwd == "base")
+            .unwrap();
+        assert_eq!(line.before, after);
+        assert_eq!(line.blocks[0].body, "first");
     }
 
     #[test]

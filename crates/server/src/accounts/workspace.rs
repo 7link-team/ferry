@@ -1046,19 +1046,59 @@ pub(crate) enum StreamCredential {
 
 impl StreamCredential {
     pub(crate) async fn recheck(&self, s: &AppState, workspace: Id, actor: Id) -> Result<Scope> {
-        use crate::entities::{api_tokens, sessions};
+        self.recheck_in(&s.db, workspace, actor).await
+    }
+
+    pub(crate) async fn recheck_in(
+        &self,
+        conn: &impl sea_orm::ConnectionTrait,
+        workspace: Id,
+        actor: Id,
+    ) -> Result<Scope> {
+        use crate::entities::{api_tokens, sessions, users};
 
         match *self {
             Self::Session(id) => {
-                sessions::Entity::find_by_id(i64::from(id))
+                #[derive(FromQueryResult)]
+                struct SessionActor {
+                    expires_at: i64,
+                    active: Option<i64>,
+                    email: Option<String>,
+                    name: Option<String>,
+                    is_superadmin: Option<i64>,
+                }
+                let row = sessions::Entity::find_by_id(i64::from(id))
                     .filter(sessions::Column::UserId.eq(i64::from(actor)))
                     .select_only()
                     .column(sessions::Column::ExpiresAt)
-                    .into_tuple::<i64>()
-                    .one(&s.db)
+                    .columns([
+                        users::Column::Active,
+                        users::Column::Email,
+                        users::Column::Name,
+                        users::Column::IsSuperadmin,
+                    ])
+                    .join(
+                        JoinType::LeftJoin,
+                        sessions::Entity::belongs_to(users::Entity)
+                            .from(sessions::Column::UserId)
+                            .to(users::Column::Id)
+                            .into(),
+                    )
+                    .into_model::<SessionActor>()
+                    .one(conn)
                     .await?
-                    .filter(|expires| *expires > db::now())
+                    .filter(|row| row.expires_at > db::now())
                     .ok_or_else(ApiError::unauthorized)?;
+                if row.active != Some(1) {
+                    return Err(ApiError::forbidden());
+                }
+                let user = crate::accounts::auth::User {
+                    id: actor,
+                    email: row.email.ok_or_else(ApiError::forbidden)?,
+                    name: row.name.ok_or_else(ApiError::forbidden)?,
+                    is_superadmin: row.is_superadmin == Some(1),
+                };
+                return Scope::for_user(conn, workspace, user).await;
             }
             Self::Token(id) => {
                 api_tokens::Entity::find_by_id(i64::from(id))
@@ -1068,17 +1108,17 @@ impl StreamCredential {
                     .select_only()
                     .column(api_tokens::Column::ExpiresAt)
                     .into_tuple::<i64>()
-                    .one(&s.db)
+                    .one(conn)
                     .await?
                     .filter(|expires| *expires == 0 || *expires > db::now())
                     .ok_or_else(ApiError::unauthorized)?;
                 // Personal tokens require membership even for super administrators.
-                if !super::api_tokens::is_member(&s.db, actor, workspace).await? {
+                if !super::api_tokens::is_member(conn, actor, workspace).await? {
                     return Err(ApiError::unauthorized());
                 }
             }
         }
-        Scope::for_actor(s, workspace, actor).await
+        Scope::for_actor_in(conn, workspace, actor).await
     }
 }
 

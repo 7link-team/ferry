@@ -78,6 +78,7 @@ export function MessageSearch({ endpoint, input, onClose, onChoose, sender }: {
   }
 
   return <div className="relative mt-3 min-w-0" onKeyDown={event => {
+    if (event.nativeEvent.isComposing) return;
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); }
   }}>
     <div className="flex min-w-0 items-center gap-2">

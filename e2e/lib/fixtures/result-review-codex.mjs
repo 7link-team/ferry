@@ -72,6 +72,18 @@ function reviewReplyTarget(prompt) {
 }
 
 async function work(prompt, call) {
+  if (prompt.includes('Invite only the incident coordinator.')) {
+    return 'Received the revised group instructions.';
+  }
+  const group = /group-proposal-fixture (\d+) (\d+)/.exec(prompt);
+  if (group) {
+    const [, room, agent] = group;
+    const card = await call('POST', `/conversations/${room}/action-cards`, {
+      title: 'Incident coordination', agent_ids: [agent],
+    });
+    assert.equal(card.state, 'pending');
+    return 'Proposed an incident coordination group.';
+  }
   const setup = /review-fixture-setup (\d+) (\d+) (\d+)/.exec(prompt);
   if (setup) {
     const [, room, document, width] = setup;

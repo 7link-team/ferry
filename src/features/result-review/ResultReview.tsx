@@ -41,7 +41,7 @@ export interface ResultReviewProps {
   reviewHref: (id: string) => string;
 }
 /** A comment being written. It lives in memory only and outlasts refreshes and layout changes. */
-interface NewComment extends AnchorRange { text: string; key: string; revision: string; quote: string }
+interface NewComment { range: AnchorRange | null; text: string; key: string; revision: string; quote: string }
 type ReviewSelection = Selection | DiffSelection;
 const anchorRange = (selection: ReviewSelection): AnchorRange => "path" in selection
   ? { path: selection.path, side: selection.side, start: selection.start, end: selection.end }
@@ -201,7 +201,21 @@ function ReviewPage({ workspace, id, me, docHref, conversationHref, reviewHref }
     if (!draft && review.comments.length >= LIMITS.comments) { setNotice(rt("commentLimit", { max: LIMITS.comments })); return; }
     setSelection(selected);
     setDraftError("");
-    setDraft(current => ({ text: current?.text ?? "", key: current?.key ?? randomUUID(), revision: newest.id, quote: "path" in selected ? selected.quote : quoteOf(lines, place), ...place }));
+    setDraft(current => ({ text: current?.text ?? "", key: current?.key ?? randomUUID(), revision: newest.id, quote: "path" in selected ? selected.quote : quoteOf(lines, place), range: place }));
+    if (phone) setComposing(true); else showComments();
+  };
+  const writeReviewFeedback = () => {
+    if (!review || !newest || !writable || busy || saving) return;
+    setDialog("");
+    if (!draft) {
+      if (review.comments.length >= LIMITS.comments) {
+        setNotice(rt("commentLimit", { max: LIMITS.comments }));
+        return;
+      }
+      setSelection(null);
+      setDraftError("");
+      setDraft({ text: "", key: randomUUID(), revision: newest.id, quote: "", range: null });
+    }
     if (phone) setComposing(true); else showComments();
   };
   const misplaced = !!draft && (draft.revision !== newest?.id || !writable);
@@ -209,8 +223,7 @@ function ReviewPage({ workspace, id, me, docHref, conversationHref, reviewHref }
     if (!draft || misplaced) return;
     setSaving(true); setDraftError("");
     try {
-      const { path, side, start, end } = draft;
-      const added = await change(() => reviewApi.addComment(workspace, id, { client_key: draft.key, revision_id: draft.revision, anchor: { path, side, start, end }, body: draft.text.trim() }));
+      const added = await change(() => reviewApi.addComment(workspace, id, { client_key: draft.key, revision_id: draft.revision, anchor: draft.range, body: draft.text.trim() }));
       setDraft(null); setComposing(false); setSelection(null);
       if (!phone) setActive({ id: added.id, nonce: Date.now() });
       toast.success(rt("added"));
@@ -288,17 +301,17 @@ function ReviewPage({ workspace, id, me, docHref, conversationHref, reviewHref }
   const actionLabel = rt(moving || draft ? "useHere" : "add");
   const movingNumber = review.comments.find(comment => comment.id === moving)?.number;
 
-  const composer = draft && <Composer label={rt("newComment")} value={draft.text} busy={saving} error={draftError} blocked={misplaced} submitLabel={rt("saveComment")}
+  const composer = draft && <Composer label={rt(draft.range ? "newComment" : "writeFeedback")} value={draft.text} busy={saving} error={draftError} blocked={misplaced} submitLabel={rt("saveComment")}
     onChange={value => setDraft({ ...draft, text: value })} onSubmit={() => void saveNew()} onCancel={dropNew}>
     {misplaced ? <InlineAlert>{rt(writable ? "draftMoved" : "draftReadOnly")}</InlineAlert>
-      : <Quote label={positionLabel(draft)} rows={6}>{draft.quote}</Quote>}
+      : draft.range && <Quote label={positionLabel(draft.range)} rows={6}>{draft.quote}</Quote>}
   </Composer>;
   const panel = <CommentPanel review={review} comments={comments} me={me} writable={writable} active={active} drafts={drafts} actions={actions} conversationHref={conversationHref} latest={latest}
     onDraft={(comment, value) => setDrafts(current => { const { [comment]: _, ...rest } = current; return value ? { ...rest, [comment]: value } : rest; })}
     composer={!phone && composer ? <div className="rounded-md border border-primary p-3">{composer}</div> : null} />;
   // The range already used by the comment being written offers to continue it instead.
   const selectedRange = selection ? anchorRange(selection) : null;
-  const taken = !!draft && !misplaced && !!selectedRange && draft.path === selectedRange.path && draft.side === selectedRange.side && draft.start === selectedRange.start && draft.end === selectedRange.end;
+  const taken = !!draft?.range && !misplaced && !!selectedRange && draft.range.path === selectedRange.path && draft.range.side === selectedRange.side && draft.range.start === selectedRange.start && draft.range.end === selectedRange.end;
   const picking = !wide && writable && (!phone || tab === "content") && !!selection && !taken;
   const fileList = diff && <DiffFileList files={files} selectedPath={filePath} commentCounts={commentCounts} onSelect={path => {
     if (path !== filePath) {
@@ -404,7 +417,7 @@ function ReviewPage({ workspace, id, me, docHref, conversationHref, reviewHref }
       <SheetTitle className="pr-12">{rt("newComment")}</SheetTitle>{composer}
     </SheetContent></Sheet>}
     {dialog === "send" && canSend && <SendDialog workspace={workspace} review={review} change={change} onClose={() => setDialog("")} onSent={() => { setDialog(""); toast.success(rt("roundSent")); }} />}
-    {dialog === "accept" && newest && <AcceptDialog workspace={workspace} review={review} revision={newest} change={change} onClose={() => setDialog("")} />}
+    {dialog === "accept" && newest && <AcceptDialog workspace={workspace} review={review} revision={newest} change={change} onWriteFeedback={writeReviewFeedback} onClose={() => setDialog("")} />}
     {removing && <DeleteConfirmDialog target={`#${removing.number}`} onClose={() => setRemoving(null)} onConfirm={async () => {
       try { await change(() => reviewApi.removeComment(workspace, id, removing.id, removing.version)); }
       catch (cause) {

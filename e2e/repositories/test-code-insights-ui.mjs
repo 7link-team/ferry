@@ -271,6 +271,60 @@ try {
   assert.deepEqual(writes[0].data.aliases, []);
   assert.equal(writes[0].data.update_mode, "event");
 
+  const originalName = insight.name;
+  insight.name = "LongCodeInsightName".repeat(20);
+  const input = await page.context().newCDPSession(page);
+  for (const [locale, width, touch = false] of [["zh-CN", 1366], ["ms-MY", 900], ["en-US", 320], ["zh-CN", 1366, true]]) {
+    await input.send("Emulation.setTouchEmulationEnabled", { enabled: touch });
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(origin + "/" + locale + "/workspaces/2/code-insights/31?analysis_report=analyzer");
+    assert.equal(await page.evaluate(() => matchMedia("(pointer: coarse)").matches), touch);
+    const heading = page.locator("[data-resource-heading]").filter({ has: page.getByRole("heading", { name: insight.name }) });
+    await heading.waitFor();
+    const edit = heading.locator('a[href*="/31/edit"]');
+    const clone = heading.locator('a[href*="copy=31"]');
+    assert(await edit.isVisible() && await clone.isVisible(), "Edit and clone belong in the record heading");
+    const layout = await heading.evaluate(header => {
+      const title = header.querySelector("h2").getBoundingClientRect();
+      const links = [...header.querySelectorAll("a")].map(link => link.getBoundingClientRect());
+      return {
+        sameRow: links.every(link => Math.abs((link.top + link.bottom) - (title.top + title.bottom)) <= 2),
+        separated: links.every(link => link.left >= title.right),
+        tapSize: links.every(link => link.width >= 44 && link.height >= 44),
+        overflow: document.documentElement.scrollWidth > innerWidth + 1,
+      };
+    });
+    assert(layout.sameRow && layout.separated && !layout.overflow,
+      "Invalid detail heading at " + width + "px (" + locale + "): " + JSON.stringify(layout));
+    if (touch || width < 1200) assert(layout.tapSize, "Each touch action must measure at least 44×44");
+    const refresh = page.locator('[data-slot="refresh-control"]:visible');
+    await refresh.waitFor();
+    const toolbar = await refresh.evaluate(control => {
+      const tab = document.querySelector('[role="tab"][aria-selected="true"]');
+      const tabsViewport = tab.closest('[role="tablist"]').parentElement.getBoundingClientRect();
+      const selected = tab.getBoundingClientRect();
+      const actions = control.getBoundingClientRect();
+      return {
+        sameRow: Math.abs(actions.top + actions.bottom - selected.top - selected.bottom) <= 4,
+        separated: actions.left >= tabsViewport.right,
+        selectedVisible: selected.left >= tabsViewport.left - 1 && selected.right <= tabsViewport.right + 1,
+        tapSize: [...control.querySelectorAll('button')].every(button => button.offsetWidth >= 44 && button.offsetHeight >= 44),
+      };
+    });
+    assert(toolbar.sameRow && toolbar.separated && toolbar.selectedVisible,
+      "Invalid report toolbar at " + width + "px (" + locale + "): " + JSON.stringify(toolbar));
+    if (touch || width < 1200) assert(toolbar.tapSize, "Refresh targets must measure at least 44×44");
+    await refresh.getByRole('button').first().click();
+    await refresh.getByRole('button').last().click();
+    await page.getByRole('menu').waitFor();
+    await page.keyboard.press('Escape');
+    await page.screenshot({ path: output + "/analysis-heading-" + width + (touch ? "-touch" : "") + ".png" });
+  }
+  await input.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await input.detach();
+  insight.name = originalName;
+  await page.setViewportSize({ width: 1366, height: 900 });
+
   insight.aliases = [
     {
       email: "alice@example.invalid",
@@ -424,8 +478,8 @@ try {
   });
   assert(await markReading() > 300, 'Fixture must actually scroll the reading panel');
   const viewBar = page.getByLabel('报告维度');
-  assert.equal(await viewBar.evaluate(element => getComputedStyle(element).position), 'sticky', 'The view tabs stay in reach while reading');
-  assert(await viewBar.evaluate(element => Math.abs(element.getBoundingClientRect().top - element.closest('[role="tabpanel"]').getBoundingClientRect().top) <= 1), 'Scrolled view tabs stick to the panel top');
+  assert(await viewBar.evaluate(element => element.getBoundingClientRect().bottom <= window.readingPanel.getBoundingClientRect().top),
+    'The report controls remain above the reading panel while it scrolls');
   await page.getByRole('tab', { name: '贡献排名', exact: true }).waitFor();
   holdReports = true;
   reportGate = new Promise(resolve => { releaseReports = resolve; });

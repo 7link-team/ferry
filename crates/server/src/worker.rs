@@ -222,7 +222,8 @@ impl Worker {
             info["boot"] = serde_json::json!(s.scheduler.boot());
             info["cluster_node"] = serde_json::json!(cluster.node);
         }
-        if crate::terminal_conversations::TERMINAL_V1 {
+        info["worktree_index_v1"] = serde_json::Value::Bool(true);
+        if crate::terminal_conversations::enabled() {
             info["terminal_v1"] = serde_json::Value::Bool(true);
         }
         Entity::update_many()

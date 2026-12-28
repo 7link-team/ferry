@@ -1,5 +1,6 @@
 import { useWorkspaceTimezone, dayKey, nextDayAt } from "../../shared/timezone";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { useAutoRefresh } from "../../shared/api/use-auto-refresh";
 import { RefreshControl } from "../../shared/ui/refresh-control";
 import { useTranslation } from "react-i18next";
@@ -18,7 +19,10 @@ const filterKeys = [...analysisFilters.map(filter => filter.key), "period"];
 /** gitinsight's three views; earlier report links open the analyzer. */
 export const analysisViews = [["overview", "贡献排名"], ["analyzer", "分析器"], ["contributors", "贡献者"]] as const;
 
-export function RepositoryAnalysis({ workspace, connectionId, permissions, scope = "connection", refreshVersion = 0 }: { workspace: string; connectionId: string; permissions: Set<string>; scope?: "connection" | "insight"; refreshVersion?: number }) {
+export function RepositoryAnalysis({ workspace, connectionId, permissions, scope = "connection", refreshVersion = 0, refreshContainer }: {
+  workspace: string; connectionId: string; permissions: Set<string>; scope?: "connection" | "insight";
+  refreshVersion?: number; refreshContainer?: HTMLElement | null;
+}) {
   useTranslation("insight-domain");
   const timezone = useWorkspaceTimezone();
   const [report, setReport] = useQueryValue("analysis_report", "overview");
@@ -52,13 +56,14 @@ export function RepositoryAnalysis({ workspace, connectionId, permissions, scope
   };
   const none = useMemo(() => ({}), []);
   const fixedAnalyzer = scope === "insight" && view === "analyzer";
+  const refreshControl = <RefreshControl loading={false} interval={interval} remaining={remaining} onRefresh={refresh} onIntervalChange={setIntervalSeconds} compact={!!refreshContainer} />;
   return <div className={scope === "insight" ? `flex min-w-0 shrink-0 flex-col gap-4 ${fixedAnalyzer ? "min-[75rem]:min-h-0 min-[75rem]:flex-1" : ""}` : "flex min-h-0 flex-1 flex-col gap-4 overflow-auto"}>
     {scope === "connection" && <ResourceForm config={form} workspace={workspace} permissions={permissions} showViewNavigation={false} />}
     <section className={`flex min-w-0 flex-col gap-4 ${fixedAnalyzer ? "min-[75rem]:min-h-0 min-[75rem]:flex-1" : ""}`} aria-label={insightText("贡献分析报告")}>
-      <div className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-1 bg-background" aria-label={insightText("报告维度")}>
+      {refreshContainer ? createPortal(refreshControl, refreshContainer) : <div className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-1 bg-background" aria-label={insightText("报告维度")}>
         {scope === "connection" && analysisViews.map(([key, label]) => <Button key={key} size="sm" variant={view === key ? "secondary" : "ghost"} aria-pressed={view === key} onClick={() => setReport(key)}>{insightText(label)}</Button>)}
-        <div className="ml-auto"><RefreshControl loading={false} interval={interval} remaining={remaining} onRefresh={refresh} onIntervalChange={setIntervalSeconds} /></div>
-      </div>
+        <div className="ml-auto">{refreshControl}</div>
+      </div>}
       {view === "overview" ? <AnalysisOverview workspace={workspace} connectionId={connectionId} scope={scope} day={utcDay} conditions={none} refreshKey={refreshKey} onOpen={(_kind, dates) => { commit({ ...conditions, since: dates.since!, until: dates.until! }); setReport("analyzer"); }} />
         : view === "analyzer" ? <InsightAnalyzer workspace={workspace} connectionId={connectionId} scope={scope} conditions={conditions} refreshKey={refreshKey} onChange={commit} />
         : <div className="flex min-h-[28rem] flex-col"><ResourceTable key={`${connectionId}/contributors`} config={contributors} workspace={workspace} permissions={permissions} conditions={none} refreshKey={refreshKey} hideToolbar /></div>}

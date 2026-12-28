@@ -70,6 +70,13 @@ pub(crate) fn channel(app: &tauri::AppHandle) -> Result<Channel, String> {
     Ok(channel)
 }
 
+pub(crate) fn update_feedback_page(app: &tauri::AppHandle) -> Result<String, String> {
+    Ok(format!(
+        "https://github.com/{}/issues/new",
+        channel(app)?.repository
+    ))
+}
+
 use serde_json::{Value, json};
 use tauri::Manager;
 

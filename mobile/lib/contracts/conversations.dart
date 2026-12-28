@@ -49,6 +49,7 @@ class Turn extends Model {
   String get state => str('state');
   String get ownerId => str('owner_id');
   String get error => str('error');
+  bool get canContinueMissingSession => flag('can_continue_missing_session');
   DateTime? get errorResetAt {
     final seconds = integer('error_reset_at');
     return seconds > 0 && seconds <= 8640000000000
@@ -84,6 +85,13 @@ class LiveEvent extends Model {
   String get type => event['type']?.toString() ?? '';
 }
 
+class NativeGoal extends Model {
+  const NativeGoal(super.raw, {this.agent = ''});
+  final String agent;
+  String get objective => str('objective');
+  String get status => str('status');
+}
+
 class ConversationDetail extends Model {
   const ConversationDetail(super.raw);
   String get id => str('id');
@@ -93,6 +101,15 @@ class ConversationDetail extends Model {
     for (final m in list('messages')) ChatMessage(m),
   ];
   List<Turn> get turns => [for (final t in list('turns')) Turn(t)];
+  List<NativeGoal> get nativeGoals => [
+    if (map('native_goal').isNotEmpty) NativeGoal(map('native_goal')),
+    for (final agent in list('agents'))
+      if (agent['native_goal'] is Map)
+        NativeGoal(
+          asJson(agent['native_goal']),
+          agent: agent['name']?.toString() ?? '',
+        ),
+  ];
 }
 
 /// What the screen renders, kept current by the repository.
@@ -115,7 +132,7 @@ class ConversationView {
   final DateTime? cachedAt;
 }
 
-enum OutboxState { sending, failed, maybeDelivered }
+enum OutboxState { sending, failed, maybeDelivered, discarding }
 
 class OutboxMessage {
   const OutboxMessage({
@@ -180,12 +197,13 @@ abstract interface class ConversationRepository {
   Future<void> cancel(String conversationId, {String? turnId});
   Future<Json> fullEvent(String conversationId, int sequence);
 
-  // Each call sends exactly one request and is never repeated automatically.
+  /// An instruction is accepted first. The decision is never replayed.
   Future<void> decide(
     String conversationId,
     String turnId,
     String requestId, {
     required bool allow,
+    String instruction = '',
   });
   Future<void> resolveDecision(
     String conversationId,
@@ -203,6 +221,11 @@ abstract interface class ConversationRepository {
     List<Json>? nativeAnswers,
   });
 }
+
+const approvalInstructionLimit = 4096;
+
+bool validApprovalInstruction(String text) =>
+    text.length <= approvalInstructionLimit && !text.contains('\x00');
 
 abstract interface class DraftStore {
   Future<Draft> read(String conversationId);

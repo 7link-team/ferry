@@ -334,6 +334,25 @@ it.each([403, 404])("does not restore a review from a delayed response after a n
   expect(document.body.textContent).toContain("Intro paragraph");
 });
 
+it("saves feedback for an entire result as a comment without accepting the revision", async () => {
+  await open(review());
+  server.overrides.set("POST /comments", () => ({
+    status: 201,
+    body: comment(1, anchor(3, 3), {
+      anchor_kind: "review", anchor: null, position: null, position_state: "none",
+      body: "Explain the main tradeoffs.",
+    }),
+  }));
+  await click(document.querySelector("[data-review-open-accept]")!);
+  await click(button("Write review feedback"));
+  await type("Explain the main tradeoffs.");
+  await click(button("Save comment"));
+  expect(server.of("POST", "/comments")[0]!.body).toMatchObject({
+    anchor: null, body: "Explain the main tradeoffs.", revision_id: "r1",
+  });
+  expect(server.of("POST", "/decisions")).toHaveLength(0);
+});
+
 it("accepts only when nothing is left, without completing the work item unless asked", async () => {
   const work_item = { id: "8", number: 12, kind: "task" as const, title: "Write notes", status: "review" };
   await open(review({ work_item, comments: [comment(1, anchor(3, 3))] }));

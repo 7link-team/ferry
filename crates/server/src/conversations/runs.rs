@@ -19,7 +19,7 @@ use std::{
 };
 use tokio::time::Instant;
 
-const ACTIVE: [&str; 5] = ["queued", "running", "stopping", "held", "waiting"];
+pub(super) const ACTIVE: [&str; 5] = ["queued", "running", "stopping", "held", "waiting"];
 /// Roots per page of the full listing.
 const ROOT_PAGE: usize = 50;
 /// The live answer stays small; nodes past this are dropped and flagged.
@@ -352,39 +352,96 @@ async fn nodes(
     Ok(out)
 }
 
-/// Changes whenever the conversation, a message, or a turn's state or pending
-/// decisions change. Streamed events alone do not: they arrive through /live.
-async fn revision(
+fn visible_room(scope: &Scope, id: Id) -> Result<sea_orm::Select<conversations::Entity>> {
+    scope.require("conversations.read")?;
+    Ok(conversations::Entity::find_by_id(id)
+        .filter(conversations::Column::WorkspaceId.eq(scope.workspace_id))
+        .filter(groups::visible(scope)))
+}
+
+#[derive(sea_orm::FromQueryResult)]
+struct RevisionSnapshot {
+    version: i64,
+    next_sequence: i64,
+    newest: Option<i64>,
+    edited: Option<i64>,
+    retracted: Option<i64>,
+    read: Option<i64>,
+    draft: Option<i64>,
+}
+
+async fn revision_snapshot(
     conn: &impl ConnectionTrait,
-    c: &conversations::Model,
-    viewer: Id,
-) -> Result<String> {
-    use sea_orm::sea_query::{Expr, Func};
-    // Aggregated in the database: a long room is not read row by row.
-    let (newest, edited, retracted): (Option<i64>, Option<i64>, Option<i64>) = chat::Entity::find()
+    scope: &Scope,
+    id: Id,
+) -> Result<RevisionSnapshot> {
+    use crate::entities::{ai_chat_drafts as drafts, ai_chat_reads as reads};
+    use conversations::Column as Room;
+    use sea_orm::{
+        JoinType,
+        sea_query::{Expr, Func, Query},
+    };
+
+    let key = (i64::from(id), i64::from(scope.user.id));
+    let read = Query::select()
+        .column(reads::Column::MessageId)
+        .from(reads::Entity)
+        .and_where(reads::Column::ConversationId.eq(key.0))
+        .and_where(reads::Column::UserId.eq(key.1))
+        .to_owned();
+    let draft = Query::select()
+        .column(drafts::Column::Version)
+        .from(drafts::Entity)
+        .and_where(drafts::Column::ConversationId.eq(key.0))
+        .and_where(drafts::Column::UserId.eq(key.1))
+        .to_owned();
+    visible_room(scope, id)?
         .select_only()
-        .column_as(Expr::expr(Func::max(Expr::col(chat::Column::Id))), "newest")
-        .column_as(
-            Expr::expr(Func::max(Expr::col(chat::Column::EditedAt))),
+        .columns([Room::Version, Room::NextSequence])
+        .join(
+            JoinType::LeftJoin,
+            sea_orm::RelationDef::from(
+                chat::Entity::belongs_to(conversations::Entity)
+                    .from(chat::Column::ConversationId)
+                    .to(Room::Id),
+            )
+            .rev(),
+        )
+        .expr_as(
+            Func::max(Expr::col((chat::Entity, chat::Column::Id))),
+            "newest",
+        )
+        .expr_as(
+            Func::max(Expr::col((chat::Entity, chat::Column::EditedAt))),
             "edited",
         )
-        .column_as(
-            Expr::expr(Func::max(Expr::col(chat::Column::RetractedAt))),
+        .expr_as(
+            Func::max(Expr::col((chat::Entity, chat::Column::RetractedAt))),
             "retracted",
         )
-        .filter(chat::Column::ConversationId.eq(c.id))
-        .into_tuple()
+        .expr_as(Expr::from(read), "read")
+        .expr_as(Expr::from(draft), "draft")
+        .group_by(Room::Version)
+        .group_by(Room::NextSequence)
+        .into_model::<RevisionSnapshot>()
         .one(conn)
         .await?
-        .unwrap_or_default();
-    let newest = newest.unwrap_or(0);
-    let changed = edited.max(retracted).unwrap_or(0);
+        .ok_or_else(ApiError::missing)
+}
+
+/// Changes whenever the conversation, a message, or a turn's state or pending
+/// decisions change. Streamed events alone do not: they arrive through /live.
+async fn revision_from(
+    conn: &impl ConnectionTrait,
+    id: Id,
+    facts: &RevisionSnapshot,
+) -> Result<String> {
     let mut turned: Vec<(i64, String, String)> = turns::Entity::find()
         .select_only()
         .column(turns::Column::Id)
         .column(turns::Column::State)
         .column(turns::Column::Decisions)
-        .filter(turns::Column::ConversationId.eq(c.id))
+        .filter(turns::Column::ConversationId.eq(id))
         .order_by_asc(turns::Column::Id)
         .into_tuple()
         .all(conn)
@@ -411,14 +468,20 @@ async fn revision(
         turned.hash(&mut hasher);
         hasher.finish()
     };
-    let read = crate::entities::ai_chat_reads::Entity::find_by_id((c.id, i64::from(viewer)))
-        .one(conn)
-        .await?
-        .map_or(0, |row| row.message_id);
-    Ok(format!("{}:{newest}:{changed}:{turned}:{read}", c.version))
+    let newest = facts.newest.unwrap_or(0);
+    let changed = facts.edited.max(facts.retracted).unwrap_or(0);
+    let read = facts.read.unwrap_or(0);
+    Ok(format!(
+        "{}:{newest}:{changed}:{turned}:{read}",
+        facts.version
+    ))
 }
 
-/// How often an open change stream re-reads the revision.
+async fn revision(conn: &impl ConnectionTrait, scope: &Scope, id: Id) -> Result<String> {
+    let facts = revision_snapshot(conn, scope, id).await?;
+    revision_from(conn, id, &facts).await
+}
+
 const CHANGE_TICK: std::time::Duration = std::time::Duration::from_millis(1500);
 /// Streams end after this long; the browser reconnects, re-authenticating.
 const CHANGE_LIFETIME: std::time::Duration = std::time::Duration::from_secs(600);
@@ -456,9 +519,9 @@ pub(super) async fn changes(
     push(s, scope, id, credential, cursor).await
 }
 
-/// As long as the writer collects one answer's text: a single answer waits for
-/// nothing extra, several at once are read together.
-const READ_GAP: Duration = Duration::from_millis(100);
+/// Coalesce burst wakes while leaving time in the 100 ms delivery target for
+/// the database read, authorization, encoding, and transport.
+const READ_GAP: Duration = Duration::from_millis(80);
 const REVISION_GAP: Duration = Duration::from_secs(1);
 /// Content leaves within this long of the start of the check that allowed it, so
 /// access that was taken away is gone from the stream within a second.
@@ -518,21 +581,21 @@ fn push_selected(
 ) -> impl Future<Output = Result<Response>> {
     let wakes = s.subscribe_conversation(id.into());
     async move {
-        let c = find(&s.db, &scope, id).await?;
         let now = Instant::now();
-        let revision = revision(&s.db, &c, scope.user.id).await?;
+        let facts = revision_snapshot(&s.db, &scope, id).await?;
+        let revision = revision_from(&s.db, id, &facts).await?;
         // Axum's Event::data("") omits the data field, so EventSource would
         // discard our empty ping. Frame only numeric revisions and compact JSON.
         let ready = format!("retry: 1000\nevent: ready\ndata: {revision}\n\n").into_bytes();
         let until = now + CHANGE_LIFETIME;
-        let draft_version = drafts::version(&s.db, id, scope.user.id).await?;
+        let draft_version = facts.draft.unwrap_or(0);
         let push = Push {
             s,
             scope,
             id,
             credential,
             wakes,
-            cursor: cursor.min(c.next_sequence),
+            cursor: cursor.min(facts.next_sequence),
             revision,
             checked: None,
             revised: now,
@@ -540,7 +603,7 @@ fn push_selected(
             tick: now + CHANGE_TICK,
             ping: now + PING_GAP,
             first: true,
-            reset: cursor > c.next_sequence,
+            reset: cursor > facts.next_sequence,
             more: false,
             changed: false,
             draft_version,
@@ -549,15 +612,26 @@ fn push_selected(
             output_ids: Vec::new(),
             skipped: false,
         };
-        let stream =
-            futures::stream::unfold((push, Some(ready)), move |(mut push, ready)| async move {
+        let stream = futures::stream::unfold(
+            (push, Some(ready)),
+            move |(mut push, ready)| async move {
                 let event = match ready {
                     Some(event) => event,
-                    None => tokio::time::timeout_at(until, push.next()).await.ok()??,
+                    None => match crate::platform_monitor::CONVERSATION_READ
+                        .scope((), tokio::time::timeout_at(until, push.next()))
+                        .await
+                    {
+                        Ok(event) => event?,
+                        Err(_) => {
+                            tracing::debug!(conversation = %push.id, "conversation stream lifetime elapsed");
+                            return None;
+                        }
+                    },
                 };
                 (Instant::now() < until)
                     .then_some((Ok::<_, std::convert::Infallible>(event), (push, None)))
-            });
+            },
+        );
         Ok((
             [
                 ("content-type", "text/event-stream"),
@@ -579,6 +653,22 @@ async fn fresh<T>(started: Instant, check: impl Future<Output = Option<T>>) -> O
 }
 
 impl Push {
+    fn read_failed(&self, operation: &'static str, err: &ApiError) {
+        if err.0.is_server_error() {
+            tracing::warn!(conversation = %self.id, operation, status = %err.0, "conversation stream read ended");
+        } else {
+            tracing::debug!(conversation = %self.id, operation, status = %err.0, "conversation stream read ended");
+        }
+    }
+
+    fn authorized_event(&self, started: Instant, event: Vec<u8>) -> Option<Vec<u8>> {
+        if started.elapsed() >= CHECK_LIFE {
+            tracing::warn!(conversation = %self.id, "conversation stream authorization expired before delivery");
+            return None;
+        }
+        Some(event)
+    }
+
     /// When the check that currently allows this reader started; renewed when
     /// it gets old. None ends the stream, also when nothing new is written.
     async fn allowed(&mut self) -> Option<Instant> {
@@ -586,18 +676,54 @@ impl Push {
             return Some(at);
         }
         let at = Instant::now();
-        self.scope = fresh(at, async {
-            let scope = self
-                .credential
-                .recheck(&self.s, self.scope.workspace_id, self.scope.user.id)
-                .await
-                .ok()?;
-            find(&self.s.db, &scope, self.id).await.ok()?;
-            Some(scope)
+        let renewed = fresh(at, async {
+            let conn = &self.s.db;
+            if conn.get_database_backend() == sea_orm::DatabaseBackend::Sqlite {
+                let snapshot = history_snapshot(conn)
+                    .await
+                    .inspect_err(|err| self.read_failed("access snapshot", err))
+                    .ok()?;
+                let scope = self.recheck_room(&snapshot).await?;
+                snapshot
+                    .commit()
+                    .await
+                    .map_err(ApiError::from)
+                    .inspect_err(|err| self.read_failed("access snapshot", err))
+                    .ok()?;
+                Some(scope)
+            } else {
+                self.recheck_room(conn).await
+            }
         })
-        .await?;
+        .await;
+        if renewed.is_none() && at.elapsed() >= CHECK_LIFE {
+            tracing::warn!(conversation = %self.id, "conversation stream access check expired");
+        }
+        self.scope = renewed?;
         self.checked = Some(at);
         Some(at)
+    }
+
+    async fn recheck_room(&self, conn: &impl ConnectionTrait) -> Option<Scope> {
+        let scope = self
+            .credential
+            .recheck_in(conn, self.scope.workspace_id, self.scope.user.id)
+            .await
+            .inspect_err(|err| self.read_failed("credential recheck", err))
+            .ok()?;
+        visible_room(&scope, self.id)
+            .inspect_err(|err| self.read_failed("room recheck", err))
+            .ok()?
+            .select_only()
+            .column(conversations::Column::Id)
+            .into_tuple::<i64>()
+            .one(conn)
+            .await
+            .map_err(ApiError::from)
+            .and_then(|row| row.ok_or_else(ApiError::missing))
+            .inspect_err(|err| self.read_failed("room recheck", err))
+            .ok()?;
+        Some(scope)
     }
 
     async fn next(&mut self) -> Option<Vec<u8>> {
@@ -662,14 +788,6 @@ impl Push {
             if periodic {
                 self.tick = self.read + CHANGE_TICK;
             }
-            if state || periodic {
-                self.allowed().await?;
-                let version = drafts::version(&self.s.db, self.id, self.scope.user.id)
-                    .await
-                    .ok()?;
-                self.draft_changed = version != self.draft_version;
-                self.draft_version = version;
-            }
             // Read the snapshot before history. A removed tail and its terminal
             // event commit together, so history can then replace the displayed
             // text before the page applies the removal.
@@ -680,6 +798,7 @@ impl Push {
                     .selection
                     .snapshot(&self.s, &self.scope, self.id)
                     .await
+                    .inspect_err(|err| self.read_failed("selected output", err))
                     .ok()?;
                 let ids: Vec<_> = items
                     .iter()
@@ -700,15 +819,37 @@ impl Push {
                     event.extend_from_slice(b"\n\n");
                     let started = self.allowed().await?;
                     self.output_ids = ids;
-                    return (started.elapsed() < CHECK_LIFE).then_some(event);
+                    return self.authorized_event(started, event);
                 }
                 snapshot = Some((items, ids));
             }
+            // The sequence is advanced with the event insert. An idle reader already at
+            // that sequence only needs the revision and personal draft version.
+            let facts = if periodic && !first {
+                self.allowed().await?;
+                Some(
+                    revision_snapshot(&self.s.db, &self.scope, self.id)
+                        .await
+                        .inspect_err(|err| self.read_failed("revision snapshot", err))
+                        .ok()?,
+                )
+            } else {
+                None
+            };
             let mut page = if std::mem::take(&mut self.reset) {
                 self.changed = true;
                 json!({"items":[],"next":self.cursor,"has_more":false,"reset":true})
+            } else if !self.more
+                && facts
+                    .as_ref()
+                    .is_some_and(|facts| facts.next_sequence == self.cursor)
+            {
+                json!({"items":[],"next":self.cursor,"has_more":false})
             } else {
-                history_page(&self.s.db, self.id, self.cursor).await.ok()?
+                history_page(&self.s.db, self.id, self.cursor)
+                    .await
+                    .inspect_err(|err| self.read_failed("history page", err))
+                    .ok()?
             };
             let items = page["items"].as_array()?;
             self.cursor = page["next"].as_i64()?;
@@ -724,8 +865,22 @@ impl Push {
                 if !self.skipped {
                     self.revised = Instant::now();
                     self.allowed().await?;
-                    let c = find(&self.s.db, &self.scope, self.id).await.ok()?;
-                    let current = revision(&self.s.db, &c, self.scope.user.id).await.ok()?;
+                    let facts = match facts {
+                        Some(facts) => facts,
+                        None => revision_snapshot(&self.s.db, &self.scope, self.id)
+                            .await
+                            .inspect_err(|err| self.read_failed("revision snapshot", err))
+                            .ok()?,
+                    };
+                    if state || periodic {
+                        let version = facts.draft.unwrap_or(0);
+                        self.draft_changed = version != self.draft_version;
+                        self.draft_version = version;
+                    }
+                    let current = revision_from(&self.s.db, self.id, &facts)
+                        .await
+                        .inspect_err(|err| self.read_failed("turn revision", err))
+                        .ok()?;
                     self.changed = current != self.revision;
                     self.revision = current;
                 }
@@ -753,7 +908,7 @@ impl Push {
             event.extend_from_slice(b"\n\n");
             drop(page);
             let started = self.allowed().await?;
-            return (started.elapsed() < CHECK_LIFE).then_some(event);
+            return self.authorized_event(started, event);
         }
     }
 }
@@ -773,35 +928,34 @@ async fn legacy_changes(
     >,
 > {
     use axum::response::sse::{Event as Sse, KeepAlive};
-    let c = find(&s.db, &scope, id).await?;
-    let first = revision(&s.db, &c, scope.user.id).await?;
+    let first = revision(&s.db, &scope, id).await?;
     let until = tokio::time::Instant::now() + CHANGE_LIFETIME;
-    let stream = futures::stream::unfold(
-        (s, scope, first, true),
-        move |(s, scope, last, start)| async move {
-            if start {
-                let event = Sse::default().event("ready").data(last.clone());
-                return Some((Ok(event), (s, scope, last, false)));
-            }
-            loop {
-                if tokio::time::Instant::now() >= until {
-                    return None;
+    let stream =
+        futures::stream::unfold((s, scope, first, true), move |(s, scope, last, start)| {
+            crate::platform_monitor::CONVERSATION_READ.scope((), async move {
+                if start {
+                    let event = Sse::default().event("ready").data(last.clone());
+                    return Some((Ok(event), (s, scope, last, false)));
                 }
-                tokio::time::sleep(CHANGE_TICK).await;
-                // Access is checked every tick: a removed member stops hearing.
-                let Ok(c) = find(&s.db, &scope, id).await else {
-                    return None;
-                };
-                let Ok(now) = revision(&s.db, &c, scope.user.id).await else {
-                    continue;
-                };
-                if now != last {
-                    let event = Sse::default().event("changed").data(now.clone());
-                    return Some((Ok(event), (s, scope, now, false)));
+                loop {
+                    if tokio::time::Instant::now() >= until {
+                        return None;
+                    }
+                    tokio::time::sleep(CHANGE_TICK).await;
+                    // Access is checked every tick: a removed member stops hearing.
+                    let Ok(snapshot) = revision_snapshot(&s.db, &scope, id).await else {
+                        return None;
+                    };
+                    let Ok(now) = revision_from(&s.db, id, &snapshot).await else {
+                        continue;
+                    };
+                    if now != last {
+                        let event = Sse::default().event("changed").data(now.clone());
+                        return Some((Ok(event), (s, scope, now, false)));
+                    }
                 }
-            }
-        },
-    );
+            })
+        });
     Ok(axum::response::Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
@@ -877,7 +1031,7 @@ pub(super) async fn live(
     Ok(Json(json!({
         "nodes": nodes,
         "truncated": truncated,
-        "revision": revision(&s.db, &c, scope.user.id).await?,
+        "revision": revision(&s.db, &scope, id).await?,
         "items": page["items"],
         "next": page["next"],
         "has_more": page["has_more"],
@@ -1087,8 +1241,7 @@ mod stream_tests {
     #[tokio::test]
     async fn p1_stream_legacy_bytes_and_cursor_errors() {
         let (_dir, s, id) = seeded().await;
-        let c = find(&s.db, &admin(1), id).await.unwrap();
-        let rev = revision(&s.db, &c, 1.into()).await.unwrap();
+        let rev = revision(&s.db, &admin(1), id).await.unwrap();
         let response = open(&s, id, None, Some("bad"), None).await.unwrap();
         assert!(!response.headers().contains_key("x-accel-buffering"));
         let mut body = response.into_body();
@@ -1097,8 +1250,7 @@ mod stream_tests {
             format!("event: ready\ndata: {rev}\n\n")
         );
         append(&s, id, 1..=1, json!({"type":"text"})).await;
-        let c = find(&s.db, &admin(1), id).await.unwrap();
-        let rev = revision(&s.db, &c, 1.into()).await.unwrap();
+        let rev = revision(&s.db, &admin(1), id).await.unwrap();
         assert_eq!(
             frame(&mut body).await,
             format!("event: changed\ndata: {rev}\n\n")
@@ -1533,8 +1685,7 @@ mod stream_tests {
                 .exec(&s.db)
                 .await
                 .unwrap();
-            let c = find(&s.db, &admin(1), id).await.unwrap();
-            seen.push(revision(&s.db, &c, 1.into()).await.unwrap());
+            seen.push(revision(&s.db, &admin(1), id).await.unwrap());
         }
         assert_ne!(seen[0], seen[1], "a decision is shown at once");
         assert_eq!(seen[1], seen[2]);

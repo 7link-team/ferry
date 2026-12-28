@@ -12,6 +12,8 @@ COPY scripts/build-raft-theme.mjs ./scripts/build-raft-theme.mjs
 COPY src ./src
 # The shared TypeScript project also checks the native launcher's entry point.
 COPY desktop/ui ./desktop/ui
+# The Web updater uses the bundled client's configured release repository.
+COPY desktop/tauri.conf.json ./desktop/tauri.conf.json
 # Vite copies public/ (brand logo, favicons) into dist; without it they fall back to index.html.
 COPY public ./public
 RUN npm run build

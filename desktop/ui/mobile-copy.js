@@ -257,6 +257,21 @@ export const desktopCopy = {
 };
 
 const locales = ["en-US","zh-CN","zh-TW","ja-JP","ko-KR","ms-MY"];
+const feedback = {
+  feedbackTitle: ["Update feedback","更新反馈","更新意見","更新への意見","업데이트 의견","Maklum balas kemas kini"],
+  feedbackHelp: ["Copy your feedback, then paste it into the public GitHub issue form.","复制反馈后，粘贴到 GitHub 公开问题表单。","複製意見後，貼到 GitHub 公開議題表單。","意見をコピーし、GitHub の公開 Issue フォームに貼り付けてください。","의견을 복사한 뒤 GitHub 공개 이슈 양식에 붙여넣으세요.","Salin maklum balas anda, kemudian tampalkannya ke dalam borang isu awam GitHub."],
+  feedbackLabel: ["Your feedback","你的反馈","你的意見","ご意見","의견","Maklum balas anda"],
+  feedbackCopy: ["Copy feedback","复制反馈","複製意見","意見をコピー","의견 복사","Salin maklum balas"],
+  feedbackOpen: ["Open GitHub issue form","打开 GitHub 问题表单","開啟 GitHub 議題表單","GitHub の Issue フォームを開く","GitHub 이슈 양식 열기","Buka borang isu GitHub"],
+  feedbackCopied: ["Feedback copied","已复制反馈","已複製意見","意見をコピーしました","의견을 복사했습니다","Maklum balas disalin"],
+  feedbackCopyFailed: ["Could not copy feedback","无法复制反馈","無法複製意見","意見をコピーできませんでした","의견을 복사할 수 없습니다","Maklum balas tidak dapat disalin"],
+  feedbackOpenFailed: ["Could not open the GitHub issue form","无法打开 GitHub 问题表单","無法開啟 GitHub 議題表單","GitHub の Issue フォームを開けませんでした","GitHub 이슈 양식을 열 수 없습니다","Borang isu GitHub tidak dapat dibuka"],
+};
+export const feedbackCopy = Object.fromEntries(locales.map((locale, index) => [
+  locale,
+  Object.fromEntries(Object.entries(feedback).map(([key, values]) => [key, values[index]])),
+]));
+
 const notices = {
   build: ["Build","构建号","組建編號","ビルド番号","빌드 번호","Nombor binaan"],
   check: ["Check for updates","检查更新","檢查更新","更新を確認","업데이트 확인","Semak kemas kini"],

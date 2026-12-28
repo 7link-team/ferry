@@ -42,7 +42,7 @@ async function reviewFile(harness, width, member, outsider, failures, withdraw =
   context.setDefaultNavigationTimeout(15000);
   context.on('page', opened => browserErrors(opened, errors));
   browserErrors(page, errors);
-  context.on('requestfinished', request => {
+  const inspectResponse = request => {
     const url = new URL(request.url());
     if (url.origin !== origin || !url.pathname.startsWith('/api/')) return;
     const read = (async () => {
@@ -54,7 +54,8 @@ async function reviewFile(harness, width, member, outsider, failures, withdraw =
       }
     })().catch(error => errors.push(error.message)).finally(() => responses.delete(read));
     responses.add(read);
-  });
+  };
+  context.on('requestfinished', inspectResponse);
 
   const shot = async (where, step, fileCard) => {
     noPaths(await where.locator('main').innerText(), step + ' page text');
@@ -333,6 +334,7 @@ async function reviewFile(harness, width, member, outsider, failures, withdraw =
       await shot(current, '07-accepted');
     }
 
+    context.off('requestfinished', inspectResponse);
     await Promise.all(responses);
     await Promise.all(context.pages().map(opened => opened.close()));
     await api(conversation, undefined, 'DELETE');
@@ -340,6 +342,7 @@ async function reviewFile(harness, width, member, outsider, failures, withdraw =
     await request(reviewPath + '/revisions/1', 404);
     console.log('PASS ' + width + 'px file ' + (withdraw ? 'withdrawal' : 'lifecycle'));
   } finally {
+    context.off('requestfinished', inspectResponse);
     await Promise.all(responses);
     await context.close();
     failures.push(...errors.map(error => width + 'px browser error: ' + error));

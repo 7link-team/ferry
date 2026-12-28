@@ -114,27 +114,33 @@ pub(crate) async fn open_owned(
 
 /// Waits until the local service accepts a connection. On timeout the preview
 /// is revoked and the last failure is returned, so callers fail their step.
-pub(crate) async fn wait_ready(s: &AppState, row: &holes::Model, timeout: Duration) -> Result<()> {
-    let deadline = tokio::time::Instant::now() + timeout;
-    loop {
-        let outcome = proxy::reach(s, row).await;
-        let late = tokio::time::Instant::now() >= deadline;
-        if outcome.is_ok() || late {
-            proxy::record_reach(s, row.id, &outcome).await;
-        }
-        match outcome {
-            Ok(()) => return Ok(()),
-            Err(error) if late => {
-                revoke_ids(s, &[row.id]).await?;
-                return Err(ApiError::localized(
-                    StatusCode::BAD_GATEWAY,
-                    Message::new("holes.notReady")
-                        .with("detail", error.render(crate::i18n::current_locale())),
-                ));
+pub(crate) fn wait_ready<'a>(
+    s: &'a AppState,
+    row: &'a holes::Model,
+    timeout: Duration,
+) -> impl Future<Output = Result<()>> + 'a {
+    Box::pin(async move {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let outcome = proxy::reach(s, row).await;
+            let late = tokio::time::Instant::now() >= deadline;
+            if outcome.is_ok() || late {
+                proxy::record_reach(s, row.id, &outcome).await;
             }
-            Err(_) => tokio::time::sleep(POLL).await,
+            match outcome {
+                Ok(()) => return Ok(()),
+                Err(error) if late => {
+                    revoke_ids(s, &[row.id]).await?;
+                    return Err(ApiError::localized(
+                        StatusCode::BAD_GATEWAY,
+                        Message::new("holes.notReady")
+                            .with("detail", error.render(crate::i18n::current_locale())),
+                    ));
+                }
+                Err(_) => tokio::time::sleep(POLL).await,
+            }
         }
-    }
+    })
 }
 
 /// Waits for the review: `approved`, `rejected`, `timed_out`, or `revoked`

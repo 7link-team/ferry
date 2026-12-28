@@ -73,7 +73,7 @@ String? clientInfo({
       : base64Url.encode(bytes).replaceAll('=', '');
 }
 
-class DioApiClient implements ApiClient {
+class DioApiClient implements ApiClient, TerminalConnectionApi {
   DioApiClient(
     this.server,
     this._secrets, {
@@ -246,12 +246,16 @@ class DioApiClient implements ApiClient {
     CancelToken? cancel,
     bool stream = false,
     bool restore = false,
+    String? terminalConnection,
   }) async {
     _check();
     final token = cancel ?? CancelToken();
     final uri = _uri(path, query);
     final account = _account;
     final headers = await _headers(path);
+    if (terminalConnection != null) {
+      headers['X-Terminal-Connection'] = terminalConnection;
+    }
     if (account != _account) throw const ApiException(ApiErrorKind.cancelled);
     if ((method == 'POST' &&
             {sessions, otpPath, renewal, '/setup', '/users'}.contains(path)) ||
@@ -322,6 +326,7 @@ class DioApiClient implements ApiClient {
     Map<String, String>? query,
     ProgressCallback? progress,
     bool restore = false,
+    String? terminalConnection,
   }) async {
     final revision = _revision;
     final epoch = _reportEpoch;
@@ -329,6 +334,7 @@ class DioApiClient implements ApiClient {
       method,
       path,
       restore: restore,
+      terminalConnection: terminalConnection,
       body: body,
       query: query,
       progress: progress,
@@ -633,35 +639,52 @@ class DioApiClient implements ApiClient {
 
   @override
   Future<ByteSocket> socket(String path, {Map<String, String>? query}) =>
-      _authorized(() async {
-        final account = _account;
-        final http = HttpClient()..connectionTimeout = _limit;
-        _connecting.add(http);
-        try {
-          final ws = await upgrade(
-            http,
-            _uri(path, query),
-            await _headers(path),
-          ).timeout(_limit);
-          if (_closed || account != _account) {
-            await ws.close();
-            throw const ApiException(ApiErrorKind.cancelled);
-          }
-          _sockets.add(ws);
-          ws.done.then<void>(
-            (_) => _sockets.remove(ws),
-            onError: (Object _) {
-              _sockets.remove(ws);
-            },
-          );
-          return ConnectedSocket(ws);
-        } catch (e) {
-          throw transportError(e);
-        } finally {
-          _connecting.remove(http);
-          http.close(force: true);
-        }
-      });
+      _socket(path, query: query);
+
+  @override
+  Future<Json> terminalMessage(String path, String connection, Json body) =>
+      _authorized(
+        () => _json('POST', path, body: body, terminalConnection: connection),
+        foreground: true,
+        write: true,
+      );
+
+  @override
+  Future<ByteSocket> terminalSocket(String path) =>
+      _socket(path, withOrigin: true);
+
+  Future<ByteSocket> _socket(
+    String path, {
+    Map<String, String>? query,
+    bool withOrigin = false,
+  }) => _authorized(() async {
+    final account = _account;
+    final http = HttpClient()..connectionTimeout = _limit;
+    _connecting.add(http);
+    try {
+      final uri = _uri(path, query);
+      final headers = await _headers(path);
+      if (withOrigin) headers['Origin'] = uri.origin;
+      final ws = await upgrade(http, uri, headers).timeout(_limit);
+      if (_closed || account != _account) {
+        await ws.close();
+        throw const ApiException(ApiErrorKind.cancelled);
+      }
+      _sockets.add(ws);
+      ws.done.then<void>(
+        (_) => _sockets.remove(ws),
+        onError: (Object _) {
+          _sockets.remove(ws);
+        },
+      );
+      return ConnectedSocket(ws);
+    } catch (e) {
+      throw transportError(e);
+    } finally {
+      _connecting.remove(http);
+      http.close(force: true);
+    }
+  });
 
   // A change of account invalidates old responses. A cookie rotation
   // keeps the same account and permits outstanding reads to finish.

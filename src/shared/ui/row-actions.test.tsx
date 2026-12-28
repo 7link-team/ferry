@@ -86,6 +86,20 @@ it("puts every action behind one button on a phone", async () => {
   expect(menu()).toHaveLength(2);
 });
 
+it("exposes a toggle's state and keeps its action available from the phone menu", async () => {
+  const run = vi.fn();
+  await render(items(1, () => ({ pressed: true, onSelect: run })));
+  expect(inline()[0]?.getAttribute("aria-pressed")).toBe("true");
+
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+  await render(items(1, () => ({ pressed: false, onSelect: run })));
+  await open();
+  const toggle = document.querySelector<HTMLElement>('[role="menuitemcheckbox"]')!;
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  await act(async () => toggle.click());
+  expect(run).toHaveBeenCalledOnce();
+});
+
 it("shows on the closed menu that one of its actions is running", async () => {
   await render(items(5, index => ({ busy: index === 4 })));
   expect(more()!.getAttribute("aria-busy")).toBe("true");

@@ -359,7 +359,7 @@ fn native_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
 
 /// Node/npm's path utilities do not consistently handle Windows verbatim paths.
 /// Keep canonical paths for binding checks; normalize only subprocess inputs.
-fn native_path(path: &std::path::Path) -> std::path::PathBuf {
+pub(crate) fn native_path(path: &std::path::Path) -> std::path::PathBuf {
     #[cfg(windows)]
     if let Some(value) = path.to_str() {
         if let Some(unc) = value.strip_prefix(r"\\?\UNC\") {
@@ -748,6 +748,10 @@ async fn drive(
                     }
                     continue;
                 }
+                Some("thread/goal/get") => {
+                    let _ = write(stdin, value).await;
+                    continue;
+                }
                 _ => {}
             }
             write(stdin, value).await?;
@@ -765,7 +769,7 @@ async fn drive(
             if policy.agent_event_bytes.is_some()
                 && !allows(policy.agent_event_bytes, serde_json::to_vec(&event)?.len())
             {
-                if matches!(event, Event::ToolOutputs { .. }) {
+                if matches!(event, Event::ToolOutputs { .. } | Event::NativeGoal { .. }) {
                     continue;
                 }
                 bail!("Agent event exceeds size limit");

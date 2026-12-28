@@ -147,12 +147,12 @@ async fn prepare(cwd: String, prepared: &PreparedClaude) -> Result<(String, Stri
     {
         *prepared = Some((stamp, version.clone()));
     }
-    Ok((
-        cwd.into_os_string()
-            .into_string()
-            .map_err(|_| anyhow::anyhow!("terminal cwd is not Unicode"))?,
-        version,
-    ))
+    // Keep the verified directory internally and send its ordinary host path.
+    let cwd = crate::agent::native_path(&cwd)
+        .into_os_string()
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("terminal cwd is not Unicode"))?;
+    Ok((cwd, version))
 }
 
 async fn claude_version(cwd: &Path, executable: &Path) -> Result<String> {
@@ -322,7 +322,6 @@ pub(crate) async fn run(
     installation: &str,
     owners: Arc<Owners>,
 ) -> Result<()> {
-    ensure!(super::enabled(), "terminal channel disabled");
     let host = hello.host_id.parse()?;
     let mut socket =
         crate::session::dial_session(url, &policy, crate::session::SESSION_DIAL_DELAYS).await?;
@@ -500,7 +499,10 @@ async fn run_session(
                                 && Uuid::parse_str(&request_id).is_ok()
                                 && Uuid::parse_str(&connection_id).is_ok(), "invalid terminal viewer request");
                             use ferry_protocol::terminal_conversation::ViewerAction;
-                            let chat = (cfg!(feature = "terminal-conversation-test") && matches!(action, ViewerAction::ChatTrial { .. })) || matches!(action, ViewerAction::ChatStart { .. } | ViewerAction::ChatPoll { .. } | ViewerAction::ChatLookup { .. } | ViewerAction::ChatPermit { .. });
+                            let chat = (cfg!(feature = "terminal-conversation-test") && matches!(action, ViewerAction::ChatTrial { .. }))
+                                || matches!(action, ViewerAction::ChatStart { .. } | ViewerAction::ChatPoll { .. }
+                                    | ViewerAction::ChatLookup { .. } | ViewerAction::ChatDismiss { .. }
+                                    | ViewerAction::ChatPermit { .. });
                             let stop = lanes.get(&id.conversation_id)
                                 .filter(|lane| lane.id == id)
                                 .map(|lane| Arc::clone(&lane.stop_mark));

@@ -42,6 +42,82 @@ LiveEvent event(int seq, Json data) => LiveEvent({
 });
 
 void main() {
+  testWidgets('native web search uses the localized tool label', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      host(
+        Builder(builder: (context) => Text(toolLabel(context, 'WebSearch'))),
+      ),
+    );
+    expect(find.text('Web search'), findsOneWidget);
+  });
+
+  testWidgets('a completed plan opens its document on demand', (tester) async {
+    const plan = '1. Review the changes\n2. Run the checks';
+    await tester.pumpWidget(
+      host(
+        ToolRunStep(
+          name: 'plan',
+          title: '',
+          state: 'finished',
+          rawState: null,
+          input: null,
+          output: {'text': plan},
+          duration: null,
+          sequence: 1,
+          loadFull: (_) async => throw StateError('Unexpected full read'),
+        ),
+      ),
+    );
+    final step = find.textContaining('Proposed plan');
+    expect(step, findsOneWidget);
+    expect(find.byType(CodeBlock), findsNothing);
+    await tester.tap(step);
+    await tester.pumpAndSettle();
+    expect(tester.widget<CodeBlock>(find.byType(CodeBlock)).source, plan);
+  });
+
+  testWidgets('an open MCP step updates from running to its final result', (
+    tester,
+  ) async {
+    Widget tool(bool done) => host(
+      ToolRunStep(
+        name: 'mcp__docs__read',
+        title: 'release.md',
+        state: done ? 'finished' : 'running',
+        rawState: null,
+        input: {'path': 'release.md'},
+        output: done ? {'text': 'MCP result for release notes'} : {},
+        duration: done ? 45 : null,
+        sequence: done ? 2 : null,
+        loadFull: (_) async => throw StateError('Unexpected full read'),
+      ),
+    );
+    await tester.pumpWidget(tool(false));
+    final step = find.textContaining('docs/read');
+    expect(step, findsOneWidget);
+    expect(find.byType(CodeBlock), findsNothing);
+    await tester.tap(step);
+    await tester.pumpAndSettle();
+    expect(find.byType(CodeBlock), findsOneWidget);
+    await tester.pumpWidget(tool(true));
+    await tester.pumpAndSettle();
+    final blocks = tester.widgetList<CodeBlock>(find.byType(CodeBlock));
+    expect(
+      blocks.map((block) => block.source),
+      contains('MCP result for release notes'),
+    );
+    expect(
+      blocks.map((block) => block.source).join('\n'),
+      contains('release.md'),
+    );
+    Navigator.of(tester.element(find.byType(CodeBlock).first)).pop();
+    await tester.pumpAndSettle();
+    expect(step, findsOneWidget);
+    expect(find.byType(CodeBlock), findsNothing);
+  });
+
   test('quoted command decodes once and plain paths remain literal', () {
     const command =
         'echo "hi"\n'
@@ -50,6 +126,63 @@ void main() {
     expect(commandText(command), command);
     expect(commandText(['git', 'status']), 'git status');
   });
+
+  testWidgets('an open tool detail discards a superseded full output', (
+    tester,
+  ) async {
+    final pending = <int, Completer<Json>>{};
+    Widget tool(int sequence) => host(
+      ToolRunStep(
+        name: 'mcp__docs__read',
+        title: 'release.md',
+        state: 'finished',
+        rawState: null,
+        input: null,
+        output: {'text': 'Preview $sequence', 'truncated': true},
+        duration: null,
+        sequence: sequence,
+        loadFull: (requested) =>
+            pending.putIfAbsent(requested, Completer<Json>.new).future,
+      ),
+    );
+    await tester.pumpWidget(tool(1));
+    await tester.tap(find.textContaining('docs/read'));
+    await tester.pumpAndSettle();
+    expect(pending, isEmpty);
+    final full = find.text('View full output');
+    await tester.tap(full);
+    await tester.pump();
+    expect(pending.keys, [1]);
+
+    await tester.pumpWidget(tool(2));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<CodeBlock>(find.byType(CodeBlock)).source,
+      'Preview 2',
+    );
+    await tester.tap(full);
+    await tester.pump();
+    expect(pending.keys, [1, 2]);
+    pending[2]!.complete({
+      'sequence': 2,
+      'event': {
+        'output': {'text': 'Current output'},
+      },
+    });
+    await tester.pumpAndSettle();
+    pending[1]!.complete({
+      'sequence': 1,
+      'event': {
+        'output': {'text': 'Old output'},
+      },
+    });
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<CodeBlock>(find.byType(CodeBlock)).source,
+      'Current output',
+    );
+  });
+
   testWidgets(
     'successful command folds to one readable line and opens plain details',
     (tester) async {
@@ -129,6 +262,80 @@ void main() {
     await tester.pumpWidget(host(preview('123')));
     expect(ids, ['123']);
     expect(find.text('image capture'), findsOneWidget);
+  });
+  testWidgets('puts only persisted generated images in the answer once', (
+    tester,
+  ) async {
+    const endpoint = '/workspaces/w/conversations/c';
+    const files = '/api$endpoint/files';
+    const body =
+        """
+![first]($files/1)
+
+![duplicate]($files/1)
+
+![second][chart]
+
+![looked at]($files/45)
+![another room](/api/workspaces/w/conversations/other/files/1)
+![a website](https://example.org/files/1)
+
+~~~md
+![example]($files/3)
+~~~
+
+[chart]: $files/2
+""";
+    const attachments = [
+      {'file_id': '1', 'name': 'chart.png', 'mime': 'image/png'},
+      {'file_id': '2', 'name': 'chart.png', 'mime': 'image/png'},
+      {'file_id': '3', 'name': 'example.png', 'mime': 'image/png'},
+    ];
+    final opened = <Object?>[];
+    ChatMessage message(String role) => ChatMessage({
+      'role': role,
+      'turn_id': 't',
+      'prompt': body,
+      'attachments': attachments,
+    });
+    Widget content(String role) => ChatMessageContent(
+      message: message(role),
+      endpoint: endpoint,
+      imageLoader: (id, name) => Text('preview $id: $name'),
+      onOpen: (file) => opened.add(file['file_id']),
+    );
+    Finder text(String value) => find.text(value, findRichText: true);
+    final cards = find.byType(AttachmentPreview);
+    Finder inCards(String value) =>
+        find.descendant(of: cards, matching: text(value));
+
+    expect(hasInlineGeneratedImage(message('assistant'), endpoint), true);
+    expect(hasInlineGeneratedImage(message('user'), endpoint), false);
+    await tester.pumpWidget(host(content('assistant')));
+    expect(text('preview 1: first'), findsOneWidget);
+    expect(text('preview 2: second'), findsOneWidget);
+    expect(text('duplicate'), findsNothing);
+    expect(cards, findsNWidgets(3));
+    expect(inCards('preview 1: chart.png'), findsNothing);
+    expect(inCards('preview 2: chart.png'), findsNothing);
+    expect(inCards('preview 3: example.png'), findsOneWidget);
+    for (final alt in ['looked at', 'another room', 'a website']) {
+      expect(find.textContaining(alt, findRichText: true), findsOneWidget);
+    }
+    expect(find.byType(CodeBlock), findsOneWidget);
+    final firstCard = find.descendant(
+      of: cards.first,
+      matching: find.text('chart.png'),
+    );
+    await tester.ensureVisible(firstCard);
+    await tester.tap(firstCard);
+    expect(opened, ['1']);
+
+    await tester.pumpWidget(host(content('user')));
+    expect(text('preview 1: first'), findsNothing);
+    expect(inCards('preview 1: chart.png'), findsOneWidget);
+    expect(inCards('preview 2: chart.png'), findsOneWidget);
+    expect(tester.takeException(), null);
   });
   testWidgets('stream updates only rebuild the changed block', (tester) async {
     var builds = 0;

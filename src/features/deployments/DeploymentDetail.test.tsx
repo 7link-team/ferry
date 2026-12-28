@@ -2,7 +2,8 @@ import { act } from "react";
 import { createRoot,type Root } from "react-dom/client";
 import { afterEach,beforeEach,expect,it,vi } from "vitest";
 import { DeploymentDetail } from "../../app/pages/DeploymentDetail";
-import { commonText, i18n } from "../../shared/i18n/i18n";
+import { commonText, executionText, i18n } from "../../shared/i18n/i18n";
+import { DeploymentDetail as DeploymentRuntime } from "./DeploymentDetail";
 import { artifactDiff, revisionActionLabel } from "./deployment";
 import { deploymentsLists } from "./resource-config";
 vi.mock("../../shared/editor/CodeEditor", () => ({ CodeEditor: ({ value }: { value: string }) => <pre data-editor-value>{value}</pre> }));
@@ -50,6 +51,43 @@ it("does not expose health controls or make health requests without alerts.read"
   state = "idle"; await mount();
   expect(host.querySelector('[role="tablist"]')).toBeNull();
   expect(calls.some(url => url.includes("application-health"))).toBe(false);
+});
+
+it("keeps refresh in the status row and exposes permitted actions in one phone menu", async () => {
+  state = "idle";
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 767px)", addEventListener() {}, removeEventListener() {} }));
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const navigation = { href: () => "", navigate: vi.fn() };
+  const render = (permissions: string[]) => act(async () => root.render(
+    <DeploymentRuntime workspace="ops" deploymentId="1" permissions={new Set(permissions)} navigation={navigation} />,
+  ));
+  await render(["deployments.create", "deployments.update", "deployments.apply"]);
+  const header = host.querySelector("header")!;
+  const refresh = [...header.querySelectorAll("button")].find(button => button.getAttribute("aria-label") === commonText("common.refresh"))!;
+  const count = calls.length;
+  await act(async () => refresh.click());
+  expect(calls).toHaveLength(count + 1);
+  expect(header.querySelector("[data-row-action]")).toBeNull();
+  const toggle = () => act(async () => {
+    const trigger = header.querySelector<HTMLButtonElement>("[data-row-actions-more]")!;
+    trigger.focus();
+    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  await toggle();
+  let menu = [...document.querySelectorAll<HTMLElement>("[role='menuitem']")];
+  expect(menu.map(item => item.textContent)).toEqual([
+    commonText("common.edit"), commonText("common.clone"), executionText("shared.common.nav.deploymentHistory"),
+  ]);
+  await act(async () => menu[2]!.click());
+  expect(navigation.navigate).toHaveBeenCalledWith({ item: "revisions", mode: "list" }, { deployment_id: "1" });
+  await render([]);
+  await toggle();
+  menu = [...document.querySelectorAll<HTMLElement>("[role='menuitem']")];
+  expect(menu.map(item => item.dataset.rowAction)).toEqual(["history"]);
+  const preview = [...host.querySelectorAll("section")].find(section => section.getAttribute("aria-label") === executionText("deployment.artifactDiff"));
+  const labels = [...preview!.querySelectorAll("button")].map(button => button.textContent);
+  expect(labels).toContain(executionText("deployment.previewDiff"));
+  expect(labels).not.toContain(executionText("deployment.apply"));
 });
 
 it("shows health list columns only with permission and preserves zero replica counts", () => {

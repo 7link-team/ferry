@@ -3,7 +3,9 @@ import { Dialog } from "radix-ui";
 import { channels, compareVersions, normalizeVersion, pageInfo, versionChannel, type Channel } from "../shared/api/clientInfo";
 import { commonText as t, useCommonTranslation } from "../shared/i18n/i18n";
 import { Button } from "../shared/ui/button";
-import { canReload, useCanReload } from "../shared/api/updateSafety";
+import { canReload, useCanReload, useUpdateGuard } from "../shared/api/updateSafety";
+
+declare const __CLIENT_UPDATE_FEEDBACK_URL__: string;
 
 const text = (key: string) => t("security:updates." + key);
 const request: RequestInit = { credentials: "omit", mode: "same-origin", redirect: "error", cache: "no-store", referrerPolicy: "no-referrer" };
@@ -93,6 +95,38 @@ export function VersionButton() {
     onClick={() => window.dispatchEvent(new Event(openEvent))}>
     {text("__CLIENT_SHELL__" in window ? "web" : "version")} · {current.version ?? text("unknown")}
   </Button>;
+}
+
+function UpdateFeedback() {
+  const [draft, setDraft] = useState("");
+  const [copyStatus, setCopyStatus] = useState<"" | "copied" | "copyFailed">("");
+  const destination = __CLIENT_UPDATE_FEEDBACK_URL__;
+  useUpdateGuard(() => Boolean(draft.trim()));
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(draft);
+      setCopyStatus("copied");
+    } catch {
+      setCopyStatus("copyFailed");
+    }
+  }
+  return <details className="space-y-2">
+    <summary className="min-h-11 cursor-pointer py-3">{text("feedbackTitle")}</summary>
+    {destination && <p>{text("feedbackHelp")}</p>}
+    <label className="grid gap-1">{text("feedbackLabel")}
+      <textarea rows={4} value={draft} onChange={event => {
+        setDraft(event.target.value);
+        setCopyStatus("");
+      }} className="w-full min-w-0 resize-y rounded-md border bg-background p-2" />
+    </label>
+    <div className="flex flex-wrap items-center gap-2">
+      <Button type="button" variant="outline" className={buttonStyle} disabled={!draft.trim()} onClick={() => void copy()}>{text("feedbackCopy")}</Button>
+      {destination && <Button asChild variant="outline" className={buttonStyle}>
+        <a href={destination} target="_blank" rel="noopener noreferrer">{text("feedbackOpen")}</a>
+      </Button>}
+    </div>
+    {copyStatus && <p role="status">{t("security:" + copyStatus)}</p>}
+  </details>;
 }
 
 export function ClientUpdates() {
@@ -201,6 +235,7 @@ export function ClientUpdates() {
         }}>{text("skip")}</Button>}
         <Button type="button" className={buttonStyle} variant="ghost" onClick={close}>{candidate ? text("later") : t("security:close")}</Button>
       </div>
+      <UpdateFeedback />
     </Dialog.Content>
   </Dialog.Portal></Dialog.Root>;
 }

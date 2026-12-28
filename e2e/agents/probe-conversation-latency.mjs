@@ -5,6 +5,8 @@
  *   npm run e2e -- conversation-latency                                   short, long and approval once, about a minute each
  *   npm run e2e -- conversation-latency -- --runs 3 --max-runs 8          repeat each until 3 consecutive p95s agree within 15%
  *   npm run e2e -- conversation-latency -- --scenario long --out new.json --compare old.json
+ *   npm run e2e -- conversation-latency -- --live-output-load             five turns and ten viewers for ten minutes
+ *   FERRY_TEST_DATABASE_URL can point to an empty, disposable PostgreSQL or MySQL database.
  *
  * The JSON result (default: conversation-latency/result.json in the evidence directory) holds every run.
  * All times are milliseconds of this computer's clock. "Painted" is the first frame in which the text is really
@@ -15,7 +17,7 @@
  */
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { chmod, copyFile, mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -26,6 +28,10 @@ import { builtBinary, evidence, launchBrowser, repo } from '../lib/env.mjs';
 
 const TOLERANCE = 0.15;
 const windows = process.platform === 'win32';
+const databaseUrl = process.env.FERRY_TEST_DATABASE_URL;
+const databaseKind = { 'postgres:': 'postgresql', 'postgresql:': 'postgresql', 'mysql:': 'mysql' };
+const database = databaseUrl ? databaseKind[new URL(databaseUrl).protocol] : 'sqlite';
+assert(database, 'FERRY_TEST_DATABASE_URL must use PostgreSQL or MySQL');
 const { values: options } = parseArgs({ options: {
   scenario: { type: 'string', default: 'short,long,approval' },
   runs: { type: 'string', default: '1' },
@@ -33,7 +39,15 @@ const { values: options } = parseArgs({ options: {
   out: { type: 'string' },
   compare: { type: 'string' },
   'live-output-ui': { type: 'boolean' },
+  'live-output-seconds': { type: 'string' },
+  'live-output-load': { type: 'boolean' },
 } });
+const liveOutputLoad = options['live-output-load'];
+assert(!(liveOutputLoad && options['live-output-ui']), 'choose either --live-output-load or --live-output-ui');
+const liveOutputSeconds = Number(options['live-output-seconds'] ?? 60);
+assert(options['live-output-seconds'] === undefined ||
+  options['live-output-ui'] && [60, 600].includes(liveOutputSeconds),
+  '--live-output-seconds requires --live-output-ui and accepts 60 or 600');
 const runs = Number(options.runs), maxRuns = Number(options['max-runs'] ?? options.runs);
 assert(Number.isInteger(runs) && runs > 0 && Number.isInteger(maxRuns) && maxRuns >= runs, '--runs and --max-runs must be whole numbers, --max-runs not below --runs');
 
@@ -68,7 +82,7 @@ const SCENARIOS = {
   long: { title: 'Long reply (64 KB)', turns: 1, plan: turn => ({ lead_ms: 500, tail_ms: 5000, interval_ms: 20, fragments: fragments(turn, 2048, 32) }) },
   approval: { title: 'Approval card', turns: 1, plan: turn => ({ lead_ms: 500, approvals: Array.from({ length: 30 }, (_, index) => ({ marker: `t${turn}a${String(index).padStart(5, '0')}`, gap_ms: pause(index) })) }) },
 };
-const chosen = options['live-output-ui'] ? [] : options.scenario.split(',');
+const chosen = options['live-output-ui'] || liveOutputLoad ? [] : options.scenario.split(',');
 for (const name of chosen) assert(SCENARIOS[name], `unknown scenario "${name}"; use ${Object.keys(SCENARIOS).join(', ')}`);
 
 // ---- What the page records -------------------------------------------------------------------------------
@@ -176,11 +190,13 @@ function watchCpu() {
 
 // ---- Isolated server, Runner and browser -----------------------------------------------------------------
 
-const output = await evidence(options['live-output-ui'] ? 'live-output-ui' : 'conversation-latency');
-const work = await mkdtemp(join(tmpdir(), 'conversation-latency-'));
+const evidenceName = liveOutputLoad ? 'live-output-load' : options['live-output-ui'] ? 'live-output-ui' : 'conversation-latency';
+const output = await evidence(databaseUrl || liveOutputLoad ? `${evidenceName}-${database}` : evidenceName);
+const work = liveOutputLoad ? join(output, 'work') : await mkdtemp(join(tmpdir(), 'conversation-latency-'));
+if (liveOutputLoad) await mkdir(work);
 const fake = join(work, 'cli'), home = join(work, 'home');
 const processes = [], logs = [];
-let browser, closing;
+let browser, apiContext, closing;
 async function stop({ process: child }) {
   if (child.exitCode !== null || child.signalCode !== null) return;
   const ended = once(child, 'exit');
@@ -191,6 +207,7 @@ async function stop({ process: child }) {
 function close() {
   return closing ??= (async () => {
     await browser?.close().catch(() => {});
+    await apiContext?.dispose().catch(() => {});
     for (const started of processes.reverse()) await stop(started);
     for (const log of logs) { await log.file.close(); await copyFile(log.path, join(output, log.name)).catch(() => {}); }
     await rm(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
@@ -237,15 +254,29 @@ async function deploy() {
   await new Promise(done => listener.close(done));
   const data = join(work, 'server'), records = await installFakeCli();
   for (const path of [data, home, join(home, 'AppData/Roaming'), join(home, 'AppData/Local')]) await mkdir(path, { recursive: true });
-  await start('ferry-server', [], environment({ FERRY_BIND: bind, FERRY_DATA_DIR: data }));
-  await wait('server start', async () => (await fetch(`${origin}/api/status`).catch(() => undefined))?.ok);
-  browser = await launchBrowser();
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'en-US' });
-  const api = async (path, body, method = body ? 'POST' : 'GET') => {
-    const response = await context.request.fetch(`${origin}/api${path}`, { method, headers: { 'X-Ferry-Request': '1' }, ...(body ? { data: body } : {}) });
-    assert(response.ok(), `${method} ${path}: ${response.status()} ${await response.text()}`);
-    return response.status() === 204 ? null : response.json();
+  await start('ferry-server', [], environment({
+    FERRY_BIND: bind, FERRY_DATA_DIR: data,
+    ...(databaseUrl ? { FERRY_DATABASE_URL: databaseUrl, FERRY_MASTER_KEY: randomBytes(32).toString('hex') } : {}),
+  }));
+  await wait('server start', async () => (await fetch(`${origin}/api/status`).catch(() => undefined))?.ok,
+    databaseUrl ? 180 : 60);
+  let context, newClient;
+  if (liveOutputLoad) {
+    const { request } = await import('playwright');
+    newClient = () => request.newContext();
+    apiContext = await newClient();
+  } else {
+    browser = await launchBrowser();
+    context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'en-US' });
+  }
+  const clientApi = request => async (path, body, method = body ? 'POST' : 'GET') => {
+    const response = await request.fetch(`${origin}/api${path}`, { method, headers: { 'X-Ferry-Request': '1' }, ...(body ? { data: body } : {}) });
+    try {
+      if (!response.ok()) assert.fail(`${method} ${path}: ${response.status()} ${await response.text()}`);
+      return response.status() === 204 ? null : await response.json();
+    } finally { await response.dispose(); }
   };
+  const api = clientApi(apiContext ?? context.request);
   await api('/setup', { name: 'Owner', email: 'owner@example.invalid', password: 'temporary-latency-probe', token: (await readFile(join(data, 'setup-token'), 'utf8')).trim() });
   const workspace = await api('/workspaces', { name: 'Latency probe', slug: 'latency-probe' }), root = `/workspaces/${workspace.id}`;
   const host = await api(`${root}/nodes`, { name: 'Probe Runner', connection: 'runner', runner_auto_update: 'off' });
@@ -261,7 +292,7 @@ async function deploy() {
   const agent = await api(`${root}/ai-agents`, { name: 'Stand-in', model_profile_id: model.id, runtime: 'codex', model: '', host_id: host.id, owner_id: me.user.id, cwd: '', permission: 'on_request', visibility: 'workspace', state: 'enabled' });
   const { status } = await api(`${root}/ai-agents/${agent.id}/probes`, {});
   assert(!status.error && status.version === 'codex-cli 0.0.0-latency-probe', `the Runner did not find the stand-in CLI: ${JSON.stringify(status)}`);
-  return { origin, context, api, root, agent, records };
+  return { origin, context, api, apiContext, newClient, clientApi, root, agent, records };
 }
 
 // ---- One run of one scenario -----------------------------------------------------------------------------
@@ -519,14 +550,19 @@ try {
   report.checkout = git('rev-parse', 'HEAD');
   report.programs = { server: await build('ferry-server'), runner: await build('ferry-runner') };
   const stage = await deploy();
+  report.system = { platform: platform(), release: release(), cpu: cpus()[0].model.trim(), logical_cpus: cpus().length, node: process.version, browser: browser?.version() ?? null, database };
+  if (liveOutputLoad) {
+    const { measureLiveOutputLoad } = await import('./live-output-load.mjs');
+    report.live_output_load = {};
+    await measureLiveOutputLoad(stage, wait, database, logs, report.live_output_load);
+  }
   if (options['live-output-ui']) {
     const { verifyLiveOutput } = await import('./test-live-output-ui.mjs');
-    report.live_output = await verifyLiveOutput(stage, wait);
+    report.live_output = await verifyLiveOutput(stage, wait, liveOutputSeconds);
     for (const { path } of logs) assert(!/live-sample-\d{4}|LATE_OUTPUT_MUST_NOT_APPEAR/.test(await readFile(path, 'utf8')),
       'command output appeared in a process log');
     console.log('Live output latency (ms):', report.live_output);
   }
-  report.system = { platform: platform(), release: release(), cpu: cpus()[0].model.trim(), logical_cpus: cpus().length, node: process.version, browser: browser.version(), database: 'sqlite' };
   for (const name of chosen) {
     const { title, turns, plan } = SCENARIOS[name], results = [], sample = plan(1);
     const pieces = (sample.fragments ?? sample.approvals).length;

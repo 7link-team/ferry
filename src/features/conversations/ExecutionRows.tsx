@@ -197,8 +197,10 @@ export function ExecutionRows({ index, view, events, endpoint, openState, stream
   const latest = index.nodes.get(node)?.latestTerminal?.id;
   const userExpanded = (id: string) => openState.get(remember(id));
   const isQuestion = (id: string) => view.steps.get(id)?.kind === "question";
+  const groups = new Map(view.rows.flatMap(row => row.type === "group"
+    ? [[row.id, openState.group(turn, node, row)] as const] : []));
   const compactOpen = userExpanded("timeline") ?? (target !== undefined || [...view.steps.keys()].some(id => userExpanded(id) === true)
-    || view.rows.some(row => row.type === "group" && userExpanded(row.id) === true));
+    || [...groups.values()].some(group => group.open === true));
   const findView = (id: string) => id === node ? view : nodeView(index, id);
   const renderStep = (id: string, showPreview = false) => {
     const step = view.steps.get(id);
@@ -283,8 +285,9 @@ export function ExecutionRows({ index, view, events, endpoint, openState, stream
         </p>;
         if (row.type === "step") return renderStep(row.id, compact);
         const preferred = row.steps.some(id => userExpanded(id) === true);
-        const open = userExpanded(row.id) ?? (preferred || compact || (!!target && row.steps.includes(target)));
-        return <ExecutionGroup key={row.id} group={row} open={open} onOpen={next => openState.set(remember(row.id), next)}
+        const choice = groups.get(row.id)!;
+        const open = choice.open ?? (preferred || compact || (!!target && row.steps.includes(target)));
+        return <ExecutionGroup key={choice.key[2]} group={row} open={open} onOpen={next => openState.set(choice.key, next)}
           onInteraction={onInteraction} renderStep={renderStep} isQuestion={isQuestion} target={target} showPreview={compact} />;
       })}
     </div>

@@ -14,7 +14,7 @@ import { useState, type MouseEvent, type ReactNode } from "react";
 import { toast } from "sonner";
 import { commonText, useCommonTranslation } from "../i18n/i18n";
 import { Button } from "./button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./dropdown-menu";
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./dropdown-menu";
 import { useCoarsePointer, usePhone } from "./use-phone";
 
 export interface RowActionItem {
@@ -30,6 +30,7 @@ export interface RowActionItem {
   busy?: boolean | undefined;
   /** Locked for a moment, e.g. while another operation runs. */
   disabled?: boolean | undefined;
+  pressed?: boolean | undefined;
   /** Makes the action a real link; `onSelect` then handles a plain click. */
   href?: string | undefined;
   newTab?: boolean | undefined;
@@ -60,6 +61,7 @@ function InlineAction({ item }: { item: RowActionItem }) {
     "inline-flex size-8 shrink-0 items-center justify-center rounded-md outline-none hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:size-11 [&_svg]:size-4",
     item.unavailable ? "cursor-not-allowed text-muted-foreground opacity-50 hover:bg-transparent"
       : item.destructive ? "text-destructive" : "text-primary",
+    item.pressed && "bg-accent",
     "disabled:cursor-not-allowed disabled:opacity-50",
   );
   if (item.href !== undefined && !item.unavailable && !item.disabled && !item.busy) return <a
@@ -70,6 +72,7 @@ function InlineAction({ item }: { item: RowActionItem }) {
     type="button" data-row-action={item.key} aria-label={name} className={className}
     title={item.unavailable ? `${item.label}：${item.unavailable}` : item.label}
     disabled={item.disabled || item.busy} aria-busy={item.busy || undefined}
+    aria-pressed={item.pressed}
     // Stays focusable, so the reason reaches the keyboard and, through a tap, touch screens.
     aria-disabled={item.unavailable ? true : undefined}
     onClick={() => { if (item.unavailable) toast.info(item.unavailable, { id: "row-action" }); else item.onSelect?.(); }}
@@ -99,6 +102,9 @@ function ActionMenu({ items, phone, name }: { items: RowActionItem[]; phone: boo
           ...(item.destructive && !item.unavailable ? { variant: "destructive" as const } : {}),
         };
         const locked = item.disabled || item.busy;
+        const select = (event: Event) => {
+          if (item.unavailable) event.preventDefault(); else item.onSelect?.();
+        };
         return <div key={item.key} role="none">
           {index > 0 && index === items.length - 1 && item.destructive && <DropdownMenuSeparator />}
           {item.href !== undefined && !item.unavailable && !locked
@@ -107,9 +113,9 @@ function ActionMenu({ items, phone, name }: { items: RowActionItem[]; phone: boo
                 // Preventing the navigation also keeps the menu open, so it is closed here.
                 event.preventDefault(); setOpen(false); item.onSelect!();
               }}>{content}</a></DropdownMenuItem>
-            : <DropdownMenuItem {...shared} disabled={!!locked} {...(item.unavailable ? { "aria-disabled": true } : {})} onSelect={event => {
-                if (item.unavailable) event.preventDefault(); else item.onSelect?.();
-              }}>{content}</DropdownMenuItem>}
+            : item.pressed !== undefined
+              ? <DropdownMenuCheckboxItem {...shared} checked={item.pressed} disabled={!!locked} aria-disabled={item.unavailable ? true : undefined} onSelect={select}>{content}</DropdownMenuCheckboxItem>
+              : <DropdownMenuItem {...shared} disabled={!!locked} aria-disabled={item.unavailable ? true : undefined} onSelect={select}>{content}</DropdownMenuItem>}
         </div>;
       })}
     </DropdownMenuContent>

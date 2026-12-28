@@ -46,7 +46,8 @@ async function install(machine) {
   machine.start(machine.args);
   await machine.ready(400);
   setCa(machine.state().certificates.ca);
-  return machine.must('cat', '/var/lib/ferry-cluster/setup-link').split('#setup=')[1];
+  return until(() => machine.must('cat', '/var/lib/ferry-cluster/setup-link').split('#setup=')[1]?.trim(),
+    'the first node writes its setup link', 60);
 }
 
 async function databaseOn(machine, standby) {

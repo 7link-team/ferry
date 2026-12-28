@@ -32,7 +32,13 @@ const question = { type: 'approval', request_id: 'ask', tool: 'ferry_ask_user', 
 const normal = [
   { type: 'text', item_id: 'before', text: 'Starting the checks' },
   read, tool('thought', 'thinking', 'finished', {}, { output: { text: 'Review plan\n\nCheck all inputs', truncated: false } }),
-  tool('edit', 'Edit', 'finished', { file_path: 'release.md' }, { output: { text: '', truncated: false, diff: '+Release notes' } }),
+  tool('mcp', 'mcp__docs__read', 'running', { path: 'release.md' }),
+  tool('dynamic', 'dynamic/docs/lookup', 'running', { query: 'Release notes' }),
+  tool('web-search', 'WebSearch', 'running', { query: 'release notes' }),
+  tool('plan', 'plan', 'finished', null, { output: { text: '1. Review the changes\n2. Run the checks', truncated: false } }),
+  tool('edit', 'fileChange', 'finished', [{ path: 'release.md', kind: { type: 'update' } }], {
+    output: { text: '', truncated: false, diff: '--- a/release.md\n+++ b/release.md\n@@ -1 +1 @@\n-Draft\n+Release notes' },
+  }),
   command('older'), command('latest', 'finished', { duration_ms: 1500, output: { text: 'preview output', truncated: true, exit_code: 0 } }),
   approval, question, task, nested,
   tool('inside', 'Read', 'running', { file_path: 'nested.md' }, { parent_item_id: 'nested' }),
@@ -122,7 +128,7 @@ const noHorizontalScroll = page => page.evaluate(() => document.scrollingElement
 const screenshot = (page, label) => page.screenshot({ path: join(shots, label + '.png'), timeout: 3000 });
 
 async function v2(browser) {
-  for (const kind of ['private', 'group']) for (const width of [1440, 390]) {
+  for (const kind of ['private', 'group']) for (const width of [1440, 900, 390]) {
     await fixture(browser, { kind, width }, async ({ page, timeline, update, fullReads }) => {
       const latest = step(timeline, 't:latest');
       await visible(latest);
@@ -149,11 +155,29 @@ async function v2(browser) {
       assert.match(await readRow.locator('[data-step-input]').innerText(), /file_path/);
       const editRow = step(timeline, 't:edit');
       if (width < 768) await editRow.locator('button[aria-expanded]').click();
-      await visible(editRow.locator('[data-step-diff]'));
+      const diff = editRow.locator('[data-step-diff]');
+      await visible(diff);
+      assert.match(await diff.innerText(), /--- a\/release\.md\n\+\+\+ b\/release\.md\n@@ -1 \+1 @@\n-Draft\n\+Release notes/);
       const thinking = step(timeline, 't:thought');
       await visible(thinking.getByText('Review plan'));
       await thinking.locator('button[aria-expanded]').click();
       await visible(thinking.getByText(/Check all inputs/));
+      const mcp = step(timeline, 't:mcp');
+      const mcpToggle = mcp.locator('button[aria-expanded]');
+      await visible(mcp.getByText('docs/read', { exact: true }).first());
+      const mcpGroup = mcp.locator('xpath=ancestor::section[@data-execution-group][1]');
+      await visible(mcpGroup.getByRole('button', { name: /1 MCP call/ }));
+      if (await mcpToggle.getAttribute('aria-expanded') === 'false') await mcpToggle.click();
+      const plan = step(timeline, 't:plan');
+      const planToggle = plan.getByRole('button', { name: /proposed plan/i });
+      if (await planToggle.getAttribute('aria-expanded') === 'false') await planToggle.press('Enter');
+      await visible(plan.getByText(/Run the checks/));
+      const dynamic = step(timeline, 't:dynamic');
+      const dynamicToggle = dynamic.getByRole('button', { name: /dynamic\/docs\/lookup/ });
+      if (await dynamicToggle.getAttribute('aria-expanded') === 'false') await dynamicToggle.click();
+      const search = step(timeline, 't:web-search');
+      const searchToggle = search.getByRole('button', { name: /web search/i });
+      if (await searchToggle.getAttribute('aria-expanded') === 'false') await searchToggle.press('Enter');
       await step(timeline, 't:child').getByRole('button', { name: 'View full process' }).click();
       await visible(panel(page).locator('[data-thread-node="sub:10:child"][aria-current="true"]'));
       await screenshot(page, `V2-${kind}-${width}-panel`);
@@ -162,8 +186,24 @@ async function v2(browser) {
         { type: 'steer', steer_id: 's1', text: 'Also check headers', state: 'delivered' },
         { type: 'platform_result', request_id: 'p1', result: { status: 200 }, call: { method: 'GET', path: '/release' } },
         tool('child', 'Agent', 'finished'), tool('nested', 'Agent', 'finished', {}, { parent_item_id: 'child' }),
+        tool('mcp', 'mcp__docs__read', 'finished', { path: 'release.md' }, { output: { text: 'MCP result for release notes', truncated: false } }),
+        tool('dynamic', 'dynamic/docs/lookup', 'failed', { query: 'Release notes' }, { output: { text: 'Lookup unavailable', truncated: false } }),
+        tool('web-search', 'WebSearch', 'finished', { url: 'https://example.test/releases', action: { type: 'openPage' } }),
         { type: 'finished' },
       ], 'completed');
+      assert.equal(await mcp.count(), 1);
+      assert.equal(await mcpToggle.getAttribute('aria-expanded'), 'true');
+      await visible(mcp.getByText('MCP result for release notes', { exact: true }));
+      assert.equal(await dynamic.count(), 1);
+      assert.equal(await dynamic.getAttribute('data-state'), 'failed');
+      assert.equal(await dynamicToggle.getAttribute('aria-expanded'), 'true');
+      await visible(dynamic.getByText('Lookup unavailable', { exact: true }));
+      assert.equal(await search.count(), 1);
+      assert.equal(await search.getAttribute('data-state'), 'finished');
+      assert.equal(await searchToggle.getAttribute('aria-expanded'), 'true');
+      assert.match(await search.locator('[data-step-input]').innerText(), /openPage/);
+      await mcpToggle.click();
+      assert.equal(await mcpToggle.getAttribute('aria-expanded'), 'false');
       await visible(page.getByText('Final answer', { exact: true }));
       await visible(page.locator('.conversation-feed [data-run-done]').first());
       await page.locator('[data-execution-details]').last().click();
@@ -264,6 +304,25 @@ async function v5(browser) {
     await panel(page).waitFor({ state: 'hidden' });
     assert.ok(Math.abs(await feed.evaluate(el => el.scrollTop) - reading) <= 8);
     assert.ok(await opener.evaluate(el => el === document.activeElement));
+
+    const link = new URL(page.url());
+    link.searchParams.set('run', '9');
+    link.searchParams.set('node', 'sub:10:child');
+    await page.goto(link.href);
+    await visible(panel(page));
+    await page.reload();
+    const close = panel(page).getByRole('button', { name: 'Close execution view' });
+    await visible(close);
+    assert.ok(await close.evaluate(el => el === document.activeElement));
+    await page.keyboard.press('Escape');
+    await panel(page).waitFor({ state: 'hidden' });
+    assert.ok(await feed.evaluate(el => el === document.activeElement));
+
+    await page.goto(link.href);
+    await visible(close);
+    await close.click();
+    await panel(page).waitFor({ state: 'hidden' });
+    assert.ok(await feed.evaluate(el => el === document.activeElement));
     switchUser();
     await page.reload();
     await visible(heading);

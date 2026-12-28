@@ -47,12 +47,18 @@ function Output({ output, sequence, endpoint, thinking, live, running, waiting }
   endpoint: string;
   thinking: boolean;
 }) {
-  const [loaded, setLoaded] = useState<{ sequence: number; output: ToolOutput }>();
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+  const detailEndpoint = sequence === null ? undefined : `${endpoint}/events/${sequence}`;
+  const [read, setRead] = useState<{ endpoint: string; loading?: boolean; output?: ToolOutput; error?: string }>();
   const current = useRef<AbortController | undefined>(undefined);
-  useEffect(() => () => current.current?.abort(), []);
-  const full = loaded?.sequence === sequence ? loaded.output : undefined;
+  useLayoutEffect(() => {
+    setRead(undefined);
+    return () => {
+      current.current?.abort();
+      current.current = undefined;
+    };
+  }, [detailEndpoint]);
+  const detail = read?.endpoint === detailEndpoint ? read : undefined;
+  const full = detail?.output;
   const displayed = full ?? output;
   const pane = useRef<HTMLPreElement>(null);
   const following = useRef(true);
@@ -90,21 +96,20 @@ function Output({ output, sequence, endpoint, thinking, live, running, waiting }
   }
   const timezone = useWorkspaceTimezone();
   async function load() {
-    if (sequence === null || current.current) return;
+    if (detailEndpoint === undefined || current.current) return;
     const controller = new AbortController();
     current.current = controller;
-    setLoading(true);
-    setError("");
+    setRead({ endpoint: detailEndpoint, loading: true });
     try {
-      const detail = await api<{ event?: { output?: ToolOutput } }>(endpoint + "/events/" + sequence, { signal: controller.signal });
-      if (!controller.signal.aborted && detail.event?.output) setLoaded({ sequence, output: detail.event.output });
-    } catch (cause) {
-      if (!controller.signal.aborted) setError(errorText(cause));
-    } finally {
-      if (!controller.signal.aborted) {
-        current.current = undefined;
-        setLoading(false);
+      const result = await api<{ event?: { output?: ToolOutput } }>(detailEndpoint, { signal: controller.signal });
+      if (current.current === controller) {
+        const output = result.event?.output;
+        setRead(output ? { endpoint: detailEndpoint, output } : { endpoint: detailEndpoint });
       }
+    } catch (cause) {
+      if (current.current === controller) setRead({ endpoint: detailEndpoint, error: errorText(cause) });
+    } finally {
+      if (current.current === controller) current.current = undefined;
     }
   }
   return <>
@@ -118,11 +123,11 @@ function Output({ output, sequence, endpoint, thinking, live, running, waiting }
       {live.truncated && " \u00b7 " + t("execLiveTruncated")}
     </p>}
     {displayed?.diff && <pre data-step-diff tabIndex={0} className="max-h-72 max-w-full overflow-auto rounded border bg-muted/50 p-2 font-mono text-[11px] whitespace-pre focus-visible:ring-2">{displayed.diff}</pre>}
-    {output?.truncated && !full && sequence !== null &&
-      <button type="button" disabled={loading} className="min-h-11 rounded px-2 text-primary hover:underline focus-visible:ring-2" onClick={() => void load()}>
+    {output?.truncated && !full && detailEndpoint !== undefined &&
+      <button type="button" disabled={detail?.loading} className="min-h-11 rounded px-2 text-primary hover:underline focus-visible:ring-2" onClick={() => void load()}>
         {t("outputAll")}
       </button>}
-    {error && <p role="alert" className="text-destructive">{error}</p>}
+    {detail?.error && <p role="alert" className="text-destructive">{detail.error}</p>}
   </>;
 }
 
@@ -158,8 +163,11 @@ export function StepRow({ id, turn, liveEligible, step, endpoint, input, output,
     if (open && running && turn && waiting && subscribe) return subscribe(turn, item);
   }, [open, running, turn, waiting, item, subscribe]);
   const live = open && running && turn && waiting ? feed?.items.get(outputKey(turn, item)) : undefined;
+  const name = step.name.replace(/^mcp__(.+?)__(.+)$/, "$1/$2");
   const label = thinking ? t("thinking") : step.name === "compaction" ? t("contextCompacted")
-    : step.agent_name || step.name || t(step.kind === "subagent" ? "subagent" : "toolCall");
+    : step.name === "plan" ? t("proposedPlan")
+    : step.name === "WebSearch" ? t("webSearchTool")
+    : step.agent_name || name || t(step.kind === "subagent" ? "subagent" : "toolCall");
   const summary = thinking ? firstLine(output?.text ?? "")
     : step.name === "compaction" ? stepSummary(step.name, input) : step.title;
   const commandInput = typeof input === "string" ? input

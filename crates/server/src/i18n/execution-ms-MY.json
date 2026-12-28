@@ -227,6 +227,7 @@
   "workflow.agentCause.cli_request_failed": "CLI menolak permintaan protokol",
   "workflow.agentCause.prompt_unconfirmed": "CLI tidak mengesahkan penerimaan gesaan. Semak sesi sebelum menghantarnya semula",
   "workflow.agentCause.handshake_timeout": "CLI tidak menjawab jabat tangan awal dalam had masa",
+  "workflow.agentCause.native_session_missing": "CLI tidak dapat menemukan sesi yang disimpan",
   "workflow.agentCause.context_too_long": "input melebihi had model",
   "workflow.agentCause.usage_limit": "akaun telah mencapai had penggunaan",
   "workflow.agentCause.rate_limited": "perkhidmatan model mengehadkan permintaan",

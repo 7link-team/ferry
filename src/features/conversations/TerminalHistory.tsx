@@ -47,6 +47,8 @@ export function TerminalHistory({ endpoint, active, revision, waiting, agentId, 
   const latest = useRef(pending);
   const [rejected, setRejected] = useState<ChatBlock>();
   const [editing, setEditing] = useState<string>();
+  const [dismissing, setDismissing] = useState<string>();
+  const [dismissFailed, setDismissFailed] = useState<string>();
   const posting = useRef(false);
   const busyConnection = useRef<string>(undefined);
   const synced = useRef(new Set<string>());
@@ -67,7 +69,7 @@ export function TerminalHistory({ endpoint, active, revision, waiting, agentId, 
   const restore = (body: string) => setDraft(current => ({ ...current,
     prompt: [body, current.prompt].filter(Boolean).join("\n\n"),
   }));
-  const finish = useEffectEvent((reply: ChatReceipt) => {
+  const applyReceipt = (reply: ChatReceipt) => {
     const item = latest.current.find(item => item.id === reply.send_id);
     if (!item || item.receipt.status === "queued" || reply.result.status === "sending"
       || item.receipt.status === "sent" && (reply.result.status !== "sent" || item.receipt.line_offset != null)) return;
@@ -76,6 +78,8 @@ export function TerminalHistory({ endpoint, active, revision, waiting, agentId, 
       busyConnection.current = connection;
       updatePending(items => items.map(current => current.id === item.id
         ? { ...current, id: terminalRequestId(), receipt: { status: "queued" } } : current));
+    } else if (result.status === "dismissed") {
+      updatePending(items => items.filter(current => current.id !== item.id));
     } else if (result.status === "never_admitted" || result.status === "not_sent") {
       updatePending(items => items.filter(current => current.id !== item.id));
       restore(item.body);
@@ -83,10 +87,18 @@ export function TerminalHistory({ endpoint, active, revision, waiting, agentId, 
     } else {
       updatePending(items => items.map(current => current.id === item.id ? { ...current, receipt: result } : current));
     }
-  });
+  };
+  const finish = useEffectEvent(applyReceipt);
   useEffect(() => { if (receipt) finish(receipt); }, [receipt]);
   useEffect(() => {
-    if (!connection) return;
+    if (!connection) {
+      // A reload or disconnect may lose the only channel that could finish the send.
+      if (latest.current.some(item => item.receipt.status === "sending")) {
+        updatePending(items => items.map(item => item.receipt.status === "sending"
+          ? { ...item, receipt: { status: "unconfirmed" } } : item));
+      }
+      return;
+    }
     const controller = new AbortController();
     const recover = async () => {
       const restored = latest.current.filter(item => item.receipt.status !== "queued"
@@ -98,7 +110,11 @@ export function TerminalHistory({ endpoint, active, revision, waiting, agentId, 
           const reply = await api<ChatReceipt>(endpoint
             + "/message-receipts/" + item.id + queryString({ generation }), { signal: controller.signal });
           if (controller.signal.aborted) return;
-          if (reply.result.status !== "sending") synced.current.add(connection + "/" + item.id);
+          if (reply.result.status === "not_sent" || reply.result.status === "never_admitted"
+            || reply.result.status === "dismissed"
+            || reply.result.status === "sent" && reply.result.line_offset != null) {
+            synced.current.add(connection + "/" + item.id);
+          }
           finish(reply);
         } catch {
           if (!controller.signal.aborted) finish({ send_id: item.id, result: { status: "unconfirmed" } });
@@ -138,6 +154,23 @@ export function TerminalHistory({ endpoint, active, revision, waiting, agentId, 
     setRejected(undefined);
     updatePending(items => [...items, { id: terminalRequestId(), body: draft.prompt, receipt: { status: "queued" } }]);
     setDraft({ prompt: "", attachments: [] });
+  };
+  const dismiss = async (id: string) => {
+    setDismissing(id);
+    setDismissFailed(undefined);
+    try {
+      const reply = await api<ChatReceipt>(endpoint + "/message-receipts/" + id
+        + queryString({ generation }), { method: "DELETE" });
+      if (reply.send_id !== id || reply.result.status === "sending" || reply.result.status === "unconfirmed") {
+        setDismissFailed(id);
+      } else {
+        applyReceipt(reply);
+      }
+    } catch {
+      setDismissFailed(id);
+    } finally {
+      setDismissing(undefined);
+    }
   };
 
   const matches = new Map<number, Pending>();
@@ -239,7 +272,9 @@ export function TerminalHistory({ endpoint, active, revision, waiting, agentId, 
                   <Button type="button" variant="ghost" className="min-h-11" onClick={() => updatePending(items => items.filter(item => item.id !== block.key))}>{t("terminalChatCancel")}</Button>
                 </div>}
                 {block.send?.status === "unconfirmed" && <div className="flex flex-wrap justify-end">
-                  <Button type="button" variant="ghost" className="min-h-11" onClick={() => updatePending(items => items.filter(item => item.id !== block.key))}>{t("terminalChatDismiss")}</Button>
+                  {dismissFailed === block.key && <p role="alert" className="w-full text-end text-sm text-destructive">{t("terminalChatDismissFailed")}</p>}
+                  <Button type="button" variant="ghost" className="min-h-11" disabled={!sends || !!dismissing}
+                    onClick={() => void dismiss(block.key)}>{t("terminalChatDismiss")}</Button>
                   <Button type="button" variant="ghost" className="min-h-11" onClick={goToTerminal}>{t("terminalChatGo")}</Button>
                 </div>}
               </div>

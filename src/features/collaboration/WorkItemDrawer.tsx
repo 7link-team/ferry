@@ -220,9 +220,13 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
               <AttentionBadge item={item} />
               {item.overdue && <span className="rounded-full border border-destructive/40 px-2 py-0.5 text-xs text-destructive">{ct("overdue")}</span>}
               {item.progress !== null && <span className="text-xs text-muted-foreground">{ct("progress")} {item.progress}%</span>}
+              {item.assignee_kind !== "agent" && linked === "active" && (
+                <Button asChild variant="outline" size="sm" className="h-auto min-h-11 min-w-0 max-w-full whitespace-normal text-left [overflow-wrap:anywhere] min-[1200px]:min-h-8">
+                  <a href={conversationHref(item.conversation_id)}><MessageSquare className="size-4" />{ct("openConversation")}</a>
+                </Button>
+              )}
             </div>}
             {item && me && <AttentionCard className="mb-3" workspace={workspace} item={item} me={me} permissions={permissions} assignees={assignees} conversationHref={conversationHref} onChanged={next => { setItem(next); setDraft(draftOf(next)); onChanged(next); void load(); }} />}
-            {item && item.assignee_kind !== "agent" && linked === "active" && <p className="mb-3"><Button asChild variant="outline" size="sm" className="min-h-11 md:min-h-8"><a href={conversationHref(item.conversation_id)}><MessageSquare className="size-4" />{ct("openConversation")}</a></Button></p>}
             {item && item.assignee_kind === "agent" && item.kind !== "goal" && <section aria-label={ct("assigneeGroup.agent")} className="mb-4 rounded-md border p-3">
               {linked === "deleted" && <p className="mb-2 text-sm text-muted-foreground">{ct("conversationDeleted")}</p>}
               {linked && !["active", "deleted"].includes(linked) && <p className="mb-2 text-sm text-muted-foreground">{ct("conversationArchived")}</p>}

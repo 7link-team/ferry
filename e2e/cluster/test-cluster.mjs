@@ -1,11 +1,11 @@
 // Three-server Runner acceptance over NATS, or over Direct with FERRY_TEST_CLUSTER_TRANSPORT=direct (Linux and isolated shared SQL).
 import { directDatabase, directLinks } from '../lib/direct-cluster.mjs';
-import { evidence, launchBrowser } from '../lib/env.mjs';
+import { builtBinary, evidence, launchBrowser } from '../lib/env.mjs';
 import { compare, openStream, percentile } from '../lib/conversation-stream.mjs';
 import { createInterface } from 'node:readline';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {mkdtemp,mkdir,readFile,writeFile,rm,open,copyFile} from 'node:fs/promises';
+import {mkdtemp,mkdir,readFile,writeFile,rm,open} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {randomBytes,createHash} from 'node:crypto';
@@ -151,10 +151,8 @@ async function conversation(writer,ws){
   return {id,watch,send,measure,verify,history};
 }
 try {
-  const suffix=process.platform==='win32'?'.exe':'';
-  const serverBinary=join(work,'server'+suffix),runnerBinary=join(work,'runner'+suffix);
-  await copyFile(process.env.FERRY_BINARY||'target/debug/ferry-server'+suffix,serverBinary);
-  await copyFile(process.env.RUNNER_BINARY||'target/debug/ferry-runner'+suffix,runnerBinary);
+  const serverBinary=builtBinary('ferry-server');
+  const runnerBinary=process.env.RUNNER_BINARY||builtBinary('ferry-runner');
   const natsCount=direct?0:Number(process.env.FERRY_TEST_NATS_NODES||1);
   assert(direct||[1,3].includes(natsCount),'test supports one or three NATS nodes');
   const brokerPorts=await Promise.all(Array.from({length:natsCount},()=>port()));
@@ -222,6 +220,9 @@ try {
       INSERT INTO cluster_nodes (id,name,role,state,place,public_key,certificate,host_token,host_id,paths) VALUES
       ${members.map((id,index)=>`(${id},'Member ${id}','${index===0?'database':'server'}','active','{}','${id}','','',-1,'[]')`).join(',')};
     `);
+    // directLinks replaces the node program, including its initial unprotected SQL route.
+    const route = JSON.stringify({ protected: false, generation: namespace, primary: members[0] });
+    await Promise.all(members.map(id => writeFile(join(links.directory(id), 'database-route.json'), route)));
   }
   for(let n=0;n<(direct?1:3);n++){
     servers[n]=await startServer(n);
@@ -356,7 +357,7 @@ try {
     assert(Number.isSafeInteger(status.missing)&&status.missing>=0);
     console.log('PASS confirmed file survives accepting server kill and platform reports cluster storage policy');
   }
-  const host=(await api(B,`/workspaces/${ws}/nodes`,{name:'Cluster Runner',connection:'runner'},'POST',201)).id;
+  const host=(await api(B,`/workspaces/${ws}/nodes`,{name:'Cluster Runner',connection:'runner',runner_auto_update:'off'},'POST',201)).id;
   const root=`/workspaces/${ws}/nodes/${host}`;
   const {token}=await api(B,`/workspaces/${ws}/runner-tokens`,{host_id:host},'POST',201);
   let controlPort=ports[0];

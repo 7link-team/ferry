@@ -44,6 +44,17 @@
       <p id="update-status" role="status" aria-live="polite"></p>
       <progress id="update-progress" hidden aria-label="更新下载进度"></progress>
       <pre id="update-notes" hidden></pre>
+      <details id="update-feedback" class="update-feedback" hidden>
+        <summary id="update-feedback-title"></summary>
+        <p id="update-feedback-help"></p>
+        <label for="update-feedback-text" id="update-feedback-label"></label>
+        <textarea id="update-feedback-text" rows="4" aria-describedby="update-feedback-help"></textarea>
+        <div class="notice-controls">
+          <button id="update-feedback-copy" type="button" disabled></button>
+          <button id="update-feedback-open" type="button"></button>
+        </div>
+        <p id="update-feedback-status" role="status"></p>
+      </details>
     </section>
     </main>
     <script type="module" src="../../src/native/connection-controls.tsx"></script>

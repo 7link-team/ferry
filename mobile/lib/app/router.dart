@@ -26,6 +26,7 @@ import '../features/settings/appearance.dart';
 import '../features/workflow/workflow.dart';
 import 'bootstrap.dart';
 import 'chat.dart';
+import '../features/conversations/terminal/screen.dart';
 import 'terminal_view.dart';
 
 typedef _Destination = ({
@@ -196,6 +197,13 @@ GoRouter buildRouter(AppServices services) {
               ],
             ),
         ],
+      ),
+      GoRoute(
+        path: '${Routes.conversations}/:id/terminal',
+        builder: (context, state) {
+          final id = state.pathParameters['id']!;
+          return TerminalConversationPage(key: ValueKey(id), id: id);
+        },
       ),
       GoRoute(
         path: '${Routes.conversations}/:id',

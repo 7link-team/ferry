@@ -388,6 +388,9 @@ fn encode_reply(answer: Result<Value>, limit: Option<u64>) -> anyhow::Result<byt
 }
 
 #[cfg(test)]
+pub(crate) use tests::pair as test_pair;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::cluster::{
@@ -416,7 +419,7 @@ mod tests {
         .expect("condition reached");
     }
 
-    async fn pair(db: &DatabaseConnection) -> (Arc<Cluster>, Arc<Cluster>) {
+    pub(crate) async fn pair(db: &DatabaseConnection) -> (Arc<Cluster>, Arc<Cluster>) {
         let network = Arc::new(Network::default());
         let a = Node::start(db.clone(), "a").await.unwrap();
         let b = Node::start(db.clone(), "b").await.unwrap();

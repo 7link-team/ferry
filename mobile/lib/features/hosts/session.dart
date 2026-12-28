@@ -17,6 +17,18 @@ abstract interface class TerminalPort implements Listenable {
   void disconnect();
 }
 
+typedef TerminalPaint =
+    void Function({
+      Uint8List? bytes,
+      required bool reset,
+      int? columns,
+      int? rows,
+    });
+
+abstract interface class TerminalMirror {
+  set onPaint(TerminalPaint? callback);
+}
+
 class TerminalSession extends ChangeNotifier implements TerminalPort {
   TerminalSession(this.api, this.scope, this.host);
   final ApiClient api;

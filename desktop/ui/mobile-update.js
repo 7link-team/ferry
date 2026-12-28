@@ -1,9 +1,11 @@
 import { noticeCopy, updateCopy } from './mobile-copy.js';
+import { setupUpdateFeedback } from './update-feedback.js';
 
 // This runs only in the bundled launcher. Remote workspace content has no IPC grant.
 export async function setupUpdates(getLocale) {
   const byId = (id) => document.getElementById(id);
   const { core, app, event } = window.__TAURI__;
+  const renderFeedback = setupUpdateFeedback(getLocale, () => core.invoke('mobile_open_update_feedback'));
   let notices;
   let current = '';
   let info = null;
@@ -29,6 +31,7 @@ export async function setupUpdates(getLocale) {
     byId('update-notes').hidden = !info?.notes;
     notices?.render();
     byId('update-progress').setAttribute('aria-label', copy.progress);
+    renderFeedback();
   }
   byId('check-update').addEventListener('click', async () => {
     if (busy) return;

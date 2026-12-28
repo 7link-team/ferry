@@ -57,6 +57,10 @@ try {
   browser = await launchBrowser();
   const admin = await browser.newContext(), user = await browser.newContext();
   const a = request(admin), u = request(user);
+  const patchSessionPolicy = async changes => {
+    const { version, registration_enabled } = await (await a('/platform/settings/1')).json();
+    await a('/platform/settings/1', { version, registration_enabled, ...changes }, 'PATCH');
+  };
   const credentials = { email: 'sessions@example.invalid', password: 'temporary-session-acceptance', name: 'Session owner' };
   await a('/setup', { ...credentials, token: (await readFile(join(env.FERRY_DATA_DIR, 'setup-token'), 'utf8')).trim() });
   const workspace = await (await a('/workspaces', { name: 'Session acceptance', slug: 'session-acceptance' })).json();
@@ -112,8 +116,7 @@ try {
   pass('idle expired read does not renew; real activity across three tabs rotates once and retains platform and workspace drafts');
   await second.close(); await workspaceDraft.close();
 
-  const stored = await (await a('/platform/settings/1')).json();
-  await a('/platform/settings/1', { ...stored, session_access_minutes: 5, session_refresh_days: 2 }, 'PATCH');
+  await patchSessionPolicy({ session_access_minutes: 5, session_refresh_days: 2 });
   const still = (await (await a('/me')).json()).session;
   assert.equal(still.refresh_expires_at_ms, metadata.refresh_expires_at_ms);
   await a('/sessions', credentials);
@@ -142,11 +145,9 @@ try {
   assert.equal(competition.find(result => result.status === 401).headers.get('set-cookie'), null);
   // The explicit client intentionally did not replace the browser's cookies. The old pair is still logout-only.
   await a('/sessions', undefined, 'DELETE'); await a('/sessions', credentials);
-  const disable = await (await a('/platform/settings/1')).json();
-  await a('/platform/settings/1', { ...disable, session_auto_renew: false }, 'PATCH');
+  await patchSessionPolicy({ session_auto_renew: false });
   await a('/sessions/refresh', undefined, 'POST', 403); await a('/me');
-  const enable = await (await a('/platform/settings/1')).json();
-  await a('/platform/settings/1', { ...enable, session_auto_renew: true }, 'PATCH');
+  await patchSessionPolicy({ session_auto_renew: true });
   pass('concurrent refresh has one winner with no loser cookies; disabling renewal blocks refresh immediately without revoking access');
 
   await u('/users', { email: 'member@example.invalid', password: 'temporary-member-password', name: 'Restricted member' });
@@ -156,8 +157,7 @@ try {
   await u(`/workspaces/${workspace.id}/workflows`, undefined, 'GET', 404);
   pass('refresh does not grant administrator or other-workspace access');
 
-  const shortConfig = await (await a('/platform/settings/1')).json();
-  await a('/platform/settings/1', { ...shortConfig, session_access_minutes: 1 }, 'PATCH');
+  await patchSessionPolicy({ session_access_minutes: 1 });
   const restoring = await browser.newContext(); const restoreRequest = request(restoring);
   await restoreRequest('/sessions', credentials);
   const restoredPage = await restoring.newPage();

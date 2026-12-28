@@ -86,6 +86,8 @@ export interface Operation {
   version: number;
   operation_version: number;
   recheck_only?: boolean;
+  index_kind?: "stage" | "unstage";
+  index_outcome?: "applied" | "not_applied";
   error_code?: string;
   commit_oid?: string;
   head_oid?: string;
@@ -112,8 +114,17 @@ export interface Diff {
   index_token: string;
   truncated: boolean;
   staged_complete?: boolean;
+  supports_index?: boolean;
   files: { path: string; kind: string; binary: boolean; patch?: string;
     size_bytes?: number; omitted?: "file_limit" | "response_limit" }[];
+}
+export type StatusPaths =
+  | { state: "complete" | "truncated"; paths: string[] }
+  | { state: "unknown" };
+export const worktreeStatusKinds = ["conflicts", "staged", "untracked"] as const;
+export interface WorktreeStatus {
+  head_oid: string;
+  worktree_status: Record<typeof worktreeStatusKinds[number], StatusPaths>;
 }
 export interface OrphanEvidence {
   branch: "same" | "ahead" | "unknown";
@@ -142,6 +153,8 @@ export function treeStatus(tree: Tree) {
     if (op.action === "remove") return "recovering";
     if (op.action === "recycle") return "recycling";
     if (op.action === "restore") return "restoring";
+    if (op.index_kind === "stage") return "staging";
+    if (op.index_kind === "unstage") return "unstaging";
     return op.action === "create" ? "prepare" : "committing";
   }
   return tree.state === "pending" ? "prepare" : tree.state === "orphaned" ? "orphan" : tree.state;

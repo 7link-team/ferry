@@ -32,6 +32,62 @@ describe("conversation report formatting", () => {
       expect(host.querySelectorAll('[data-report-card]')).toHaveLength(1);
     } finally { height.mockRestore();vi.unstubAllGlobals(); }
   });
+  it("renders only distinct images attached to this reply and keeps file actions outside its folded answer", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    const height = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(900);
+    const endpoint = "/workspaces/1/conversations/2";
+    const files = `/api${endpoint}/files`;
+    const attachments = [
+      { name: "chart.png", file_id: "501", mime: "image/png" },
+      { name: "chart.png", file_id: "502", mime: "image/png" },
+      { name: "ordinary.png", file_id: "503", mime: "image/png" },
+      { name: "data.csv", file_id: "504", mime: "text/csv" },
+    ];
+    const text = [
+      `![chart A](${files}/501)`, `![duplicate](${files}/501)`, "![chart B][chart]",
+      `[chart]: ${files}/502`, `![unknown](${files}/505)`,
+      "![foreign](/api/workspaces/1/conversations/3/files/503)",
+      "![external](https://example.invalid/external.png)", `![unsupported](${files}/504)`,
+      `[ordinary link](${files}/503)`, `${files}/503`, "~~~md",
+      `![example](${files}/503)`, "~~~",
+    ].join("\n\n");
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    roots.push(root);
+    const render = (hideText: boolean) => root.render(
+      <ConversationMessage endpoint={endpoint} streaming={false} attachments={attachments}
+        agentDelivery inlineImages hideText={hideText}>{text}</ConversationMessage>,
+    );
+    try {
+      await act(() => render(false));
+      const body = host.querySelector("[data-agent-text] [inert]")!;
+      expect([...body.querySelectorAll("img")].map(img => [img.getAttribute("src"), img.alt])).toEqual([
+        [`${files}/501`, "chart A"], [`${files}/502`, "chart B"],
+      ]);
+      expect(body.textContent).not.toContain("duplicate");
+      for (const alt of ["unknown", "foreign", "external", "unsupported"]) {
+        expect(body.textContent).toContain(alt);
+      }
+      expect(body.querySelector("pre")?.textContent).toContain("![example]");
+      expect(body.querySelector(`a[href="${files}/503"]`)?.textContent).toBe("ordinary link");
+      const footer = host.querySelector("[data-agent-files]")!;
+      expect([...footer.querySelectorAll("img")].map(img => img.getAttribute("src"))).toEqual([`${files}/503`]);
+      expect([...footer.querySelectorAll("a[download]")].map(link => link.getAttribute("href"))).toEqual(
+        attachments.map(attachment => `${files}/${attachment.file_id}?download=true`),
+      );
+      const preview = footer.querySelector("button")!;
+      expect(preview.closest("[inert]")).toBeNull();
+      await act(() => preview.click());
+      expect(document.querySelector('[role="dialog"] img')?.getAttribute("src")).toBe(`${files}/501`);
+      await act(() => render(true));
+      expect(host.querySelector("[data-agent-text]")).toBeNull();
+      expect(host.querySelectorAll("[data-agent-files] img")).toHaveLength(3);
+    } finally {
+      height.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
   it("upgrades only Markdown links from this exact room to report cards", async () => {
     const host=document.createElement("div");document.body.append(host);const root=createRoot(host);roots.push(root);
     await act(() => root.render(<ConversationMarkdown endpoint="/workspaces/1/conversations/2">{'[report.md](/api/workspaces/1/conversations/2/files/123)\n\n[other.md](/api/workspaces/2/conversations/2/files/123)'}</ConversationMarkdown>));

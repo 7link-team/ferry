@@ -4,15 +4,19 @@ import 'recording.dart';
 import 'package:flutter/material.dart' hide Page;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:mobile_client/app/chat.dart';
 import 'package:mobile_client/contracts/api.dart';
 import 'package:mobile_client/contracts/conversations.dart';
 import 'package:mobile_client/contracts/json.dart';
 import 'package:mobile_client/contracts/providers.dart';
 import 'package:mobile_client/core/design/design.dart';
 import 'package:mobile_client/core/network/protocol_names.dart';
+import 'package:mobile_client/features/conversations/data/conversation_repository.dart';
 import 'package:mobile_client/features/conversations/data/timeline.dart';
 import 'package:mobile_client/features/conversations/ui/conversation_screen.dart';
 import 'package:mobile_client/features/conversations/ui/conversation_list_screen.dart';
+import 'package:mobile_client/rendering/rendering.dart' show ToolRunStep;
 
 class _Repo extends Fake implements ConversationRepository {
   final updates = StreamController<ConversationView>.broadcast();
@@ -20,12 +24,14 @@ class _Repo extends Fake implements ConversationRepository {
   final answers = <String?>[];
   final nativeAnswersSent = <List<Json>>[];
   final approvals = <bool>[];
+  final instructions = <String>[];
   ConversationView? fresh;
   Object? listFailure;
   bool empty = false;
   String? lastSearch;
   bool loseResponse = false;
   bool alreadyAnswered = false;
+  ApiException? approvalError;
   @override
   Stream<ConversationView> watch(String conversationId) => updates.stream;
   @override
@@ -39,8 +45,11 @@ class _Repo extends Fake implements ConversationRepository {
     String turnId,
     String requestId, {
     required bool allow,
+    String instruction = '',
   }) async {
     approvals.add(allow);
+    instructions.add(instruction);
+    if (approvalError != null) throw approvalError!;
     if (loseResponse) {
       throw const ApiException(ApiErrorKind.timeout, maybeDelivered: true);
     }
@@ -93,22 +102,43 @@ class _Repo extends Fake implements ConversationRepository {
   }
 }
 
+class _ChatApi extends Fake implements ApiClient {}
+
+class _ChatRepository extends _Repo implements LiveConversationRepository {
+  final reads = <(String, int)>[];
+  final fullOutput = Completer<Json>();
+
+  @override
+  Future<Json> fullEvent(String conversationId, int sequence) {
+    reads.add((conversationId, sequence));
+    return fullOutput.future;
+  }
+}
+
 Widget _app(
   _Repo repo,
   Widget screen, {
   bool online = true,
   bool read = true,
+  bool update = false,
   double scale = 1,
   Brightness brightness = Brightness.light,
+  ServerScope scope = const ServerScope(
+    serverId: 's',
+    userId: 'u',
+    workspaceId: 'w',
+  ),
 }) => ProviderScope(
   overrides: [
-    activeScopeProvider.overrideWithValue(
-      const ServerScope(serverId: 's', userId: 'u', workspaceId: 'w'),
-    ),
+    activeScopeProvider.overrideWithValue(scope),
     activeWorkspaceProvider.overrideWithValue(
       Workspace({
         'id': 'w',
-        'permissions': [if (read) 'conversations.read', 'conversations.run'],
+        'permissions': [
+          if (read) 'conversations.read',
+          'conversations.run',
+          if (update) 'conversations.update',
+        ],
       }),
     ),
     onlineProvider.overrideWith((ref) => Stream.value(online)),
@@ -128,6 +158,7 @@ Widget _app(
 );
 
 ConversationView _view({
+  String id = 'c',
   List<LiveEvent> events = const [],
   bool? allowed,
   bool question = false,
@@ -136,7 +167,7 @@ ConversationView _view({
   String kind = 'private',
 }) => ConversationView(
   detail: ConversationDetail({
-    'id': 'c',
+    'id': id,
     'title': 'room',
     'state': 'active',
     'kind': kind,
@@ -173,7 +204,7 @@ LiveEvent _event(int i, {int? item}) => LiveEvent({
 });
 ConversationScreen _screen([List<int>? builds]) => ConversationScreen(
   conversationId: 'c',
-  composer: const TextField(),
+  composer: const TextField(key: ValueKey('test-composer')),
   rowBuilder: (context, row) {
     builds?.add(row.sequence);
     return SizedBox(height: 60, child: Text((row as TextRow).text));
@@ -191,6 +222,76 @@ void main() {
   tearDown(() async {
     await repo.updates.close();
   });
+
+  testWidgets(
+    'latest missing session offers explicit continuation with busy state',
+    (tester) async {
+      final accepted = Completer<void>();
+      final calls = <(String, String)>[];
+      final screen = ConversationScreen(
+        conversationId: 'c',
+        composer: const TextField(),
+        rowBuilder: (context, row) => const SizedBox(),
+        messageBuilder: (context, message) => Text(message.text),
+        continueMissingSession: (room, turn) {
+          calls.add((room, turn));
+          return accepted.future;
+        },
+      );
+      const older = {
+        'id': '1',
+        'owner_id': 'u',
+        'state': 'failed',
+        'can_continue_missing_session': true,
+      };
+      const latest = {
+        'id': '2',
+        'owner_id': 'u',
+        'state': 'failed',
+        'can_continue_missing_session': true,
+      };
+      ConversationView interrupted({
+        required String owner,
+        required String kind,
+      }) => ConversationView(
+        detail: ConversationDetail({
+          'id': 'c',
+          'title': 'room',
+          'owner_id': owner,
+          'state': 'interrupted',
+          'kind': kind,
+          'turns': [older, latest],
+          'messages': [
+            {'id': '1', 'turn_id': '1', 'role': 'user', 'prompt': 'earlier'},
+            {'id': '2', 'turn_id': '2', 'role': 'user', 'prompt': 'latest'},
+          ],
+        }),
+        events: const [],
+      );
+      await tester.pumpWidget(_app(repo, screen, update: true, scale: 1.25));
+      await tester.pumpAndSettle();
+      final button = find.widgetWithText(
+        OutlinedButton,
+        'Continue in a new session',
+      );
+      repo.updates.add(interrupted(owner: 'other', kind: 'private'));
+      await tester.pumpAndSettle();
+      expect(button, findsNothing);
+      repo.updates.add(interrupted(owner: 'u', kind: 'group'));
+      await tester.pumpAndSettle();
+      expect(button, findsNothing);
+      repo.updates.add(interrupted(owner: 'u', kind: 'private'));
+      await tester.pumpAndSettle();
+      expect(button, findsOneWidget);
+      expect(calls, isEmpty);
+      await tester.tap(button);
+      await tester.pump();
+      expect(tester.widget<OutlinedButton>(button).onPressed, isNull);
+      expect(calls, [('c', '2')]);
+      accepted.complete();
+      await tester.pumpAndSettle();
+    },
+  );
 
   testWidgets(
     'live native conversation form submits above keyboard and retains a refused reply',
@@ -364,6 +465,25 @@ void main() {
       expect(find.text('step'), findsOneWidget);
     },
   );
+  testWidgets('keeps a completed generated image with its full answer', (
+    tester,
+  ) async {
+    const image = '![chart](/api/workspaces/w/conversations/c/files/51)';
+    final answer = '$first\n\n$image';
+    final displayed = {
+      ...messages.last,
+      'prompt': answer,
+      'attachments': [
+        {'file_id': '51', 'name': 'chart.png', 'mime': 'image/png'},
+      ],
+    };
+    await tester.pumpWidget(_app(repo, screen()));
+    await emit(tester, replay(page: [messages.first, displayed]));
+    expect(find.text(answer), findsOneWidget);
+    expect(find.text(first), findsNothing);
+    expect(find.text(image), findsNothing);
+    expect(find.text('step'), findsOneWidget);
+  });
   testWidgets(
     'a decision leaves one result and no panel even when detail lags',
     (tester) async {
@@ -602,7 +722,10 @@ void main() {
     await tester.pumpWidget(_app(repo, _screen()));
     repo.updates.add(_view(pending: true));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField), 'typing');
+    await tester.enterText(
+      find.byKey(const ValueKey('test-composer')),
+      'typing',
+    );
     await tester.pumpAndSettle();
     repo.updates.add(_view(pending: true, events: [_event(1)]));
     await tester.pumpAndSettle();
@@ -622,6 +745,27 @@ void main() {
     expect(repo.approvals, [true]);
     expect(find.text('Allow'), findsNothing);
     expect(find.text('Deny'), findsNothing);
+  });
+  testWidgets('an approval keeps its own words after a refusal to deliver', (
+    tester,
+  ) async {
+    repo.approvalError = const ApiException(ApiErrorKind.unavailable);
+    await tester.pumpWidget(_app(repo, _screen()));
+    repo.fresh = _view(pending: true);
+    repo.updates.add(repo.fresh!);
+    await tester.pumpAndSettle();
+    final field = find.widgetWithText(TextFormField, 'Or type your own');
+    await tester.enterText(field, ' Use staging ');
+    await tester.pumpAndSettle();
+    expect(repo.approvals, isEmpty);
+    await tester.tap(find.text('Deny'));
+    await tester.pumpAndSettle();
+    expect(find.text(' Use staging '), findsOneWidget);
+    repo.approvalError = null;
+    await tester.tap(find.text('Deny'));
+    await tester.pumpAndSettle();
+    expect(repo.approvals, [false, false]);
+    expect(repo.instructions, ['Use staging', 'Use staging']);
   });
   testWidgets('lost approval response triggers reads only', (tester) async {
     repo.loseResponse = true;
@@ -688,6 +832,7 @@ void main() {
       await emit(tester, _view(events: tools, pending: true));
       final group = find.text('500 reads · 1 failed');
       expect(group, findsOneWidget);
+      final collapsedRow = tester.element(group);
       expect(find.text('Allow'), findsOneWidget);
       expect(find.text('Read 12'), findsOneWidget);
       expect(builds.toSet(), {'Read 12', 'Read 500'});
@@ -699,9 +844,284 @@ void main() {
       await emit(tester, _view(events: [...tools, read(501)], pending: true));
       expect(find.text('Read 499'), findsOneWidget);
       expect(find.text('Read 501'), findsOneWidget);
+
+      final list = find
+          .descendant(
+            of: find.byKey(const ValueKey('messages')),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      expect(collapsedRow.mounted, isFalse);
+      final remountedGroup = find.text('501 reads · 1 failed');
+      await tester.scrollUntilVisible(remountedGroup, 2500, scrollable: list);
+      await tester.pumpAndSettle();
+      final disclosure = find.ancestor(
+        of: remountedGroup,
+        matching: find.byWidgetPredicate(
+          (widget) => widget is Semantics && widget.properties.expanded != null,
+        ),
+      );
+      expect(tester.widget<Semantics>(disclosure).properties.expanded, isTrue);
       expect(tester.takeException(), isNull);
     },
   );
+  testWidgets('history prepends tools without replacing an open group', (
+    tester,
+  ) async {
+    LiveEvent read(int i) => LiveEvent({
+      'turn_id': 't',
+      'sequence': i,
+      'created_at': i,
+      'event': {
+        'type': 'tool',
+        'tool_kind': 'read',
+        'item_id': 'read-$i',
+        'name': 'Read $i',
+        'state': 'finished',
+      },
+    });
+    final screen = ConversationScreen(
+      conversationId: 'c',
+      composer: const SizedBox.shrink(),
+      messageBuilder: (context, message) => Text(message.text),
+      rowBuilder: (context, row) =>
+          row is ExecutionToolRow ? Text(row.name) : const SizedBox.shrink(),
+    );
+    await tester.pumpWidget(_app(repo, screen));
+    await emit(tester, _view(events: [read(2), read(3)]));
+    final initial = find.text('2 reads');
+    expect(initial, findsOneWidget);
+    await tester.tap(initial);
+    await tester.pumpAndSettle();
+    final element = tester.element(initial);
+
+    await emit(tester, _view(events: [read(1), read(2), read(3), read(4)]));
+
+    final updated = find.text('4 reads');
+    expect(updated, findsOneWidget);
+    expect(tester.element(updated), same(element));
+    final disclosure = find.ancestor(
+      of: updated,
+      matching: find.byWidgetPredicate(
+        (widget) => widget is Semantics && widget.properties.expanded != null,
+      ),
+    );
+    expect(tester.widget<Semantics>(disclosure).properties.expanded, isTrue);
+  });
+  testWidgets('execution panel remembers which subagent was open', (
+    tester,
+  ) async {
+    final screen = ConversationScreen(
+      conversationId: 'c',
+      composer: const SizedBox.shrink(),
+      messageBuilder: (context, message) => Text(message.text),
+      rowBuilder: (context, row) =>
+          row is ExecutionToolRow ? Text(row.name) : const SizedBox.shrink(),
+    );
+    LiveEvent tool(int sequence, Json event) => LiveEvent({
+      'turn_id': 't',
+      'sequence': sequence,
+      'created_at': sequence,
+      'event': {'type': 'tool', 'state': 'finished', ...event},
+    });
+    await tester.pumpWidget(_app(repo, screen));
+    await emit(
+      tester,
+      _view(
+        events: [
+          tool(1, {'item_id': 'agent', 'name': 'Agent'}),
+          tool(2, {
+            'item_id': 'child',
+            'name': 'Read',
+            'parent_item_id': 'agent',
+          }),
+        ],
+      ),
+    );
+    final toggle = find.byTooltip('Execution details');
+    final panel = find.byKey(const ValueKey('execution'));
+    Finder inPanel(String label) =>
+        find.descendant(of: panel, matching: find.text(label));
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(inPanel('Read'), findsNothing);
+    await tester.tap(inPanel('Agent'));
+    await tester.pumpAndSettle();
+    expect(inPanel('Read'), findsOneWidget);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(panel, findsNothing);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(inPanel('Read'), findsOneWidget);
+  });
+
+  testWidgets('room disclosure survives return and stays scoped to a server', (
+    tester,
+  ) async {
+    const firstServer = ServerScope(
+      serverId: 's',
+      userId: 'u',
+      workspaceId: 'w',
+    );
+    const secondServer = ServerScope(
+      serverId: 'other',
+      userId: 'u',
+      workspaceId: 'w',
+    );
+    final events = [
+      for (final (seq, id, name, parent) in [
+        (1, 'agent', 'Agent', null),
+        (2, 'read-1', 'Read 1', 'agent'),
+        (3, 'read-2', 'Read 2', 'agent'),
+      ])
+        LiveEvent({
+          'turn_id': 't',
+          'sequence': seq,
+          'created_at': seq,
+          'event': {
+            'type': 'tool',
+            'state': 'finished',
+            'item_id': id,
+            'name': name,
+            if (parent != null) 'parent_item_id': parent,
+            if (parent != null) 'tool_kind': 'read',
+          },
+        }),
+    ];
+    final toggle = find.byTooltip('Execution details');
+    final panel = find.byKey(const ValueKey('execution'));
+    Finder inPanel(String label) =>
+        find.descendant(of: panel, matching: find.text(label));
+
+    Future<void> go(String id, ServerScope scope, {bool shared = false}) async {
+      await tester.pumpWidget(
+        _app(
+          repo,
+          ConversationScreen(
+            conversationId: id,
+            shared: shared,
+            composer: const SizedBox.shrink(),
+            messageBuilder: (_, message) => Text(message.text),
+            rowBuilder: (_, row) => row is ExecutionToolRow
+                ? Text(row.name)
+                : const SizedBox.shrink(),
+          ),
+          scope: scope,
+        ),
+      );
+      await emit(tester, _view(id: id, events: events));
+      if (shared) {
+        expect(toggle, findsNothing);
+      } else {
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+      }
+    }
+
+    await go('c', firstServer);
+    await tester.tap(inPanel('Agent'));
+    await tester.pumpAndSettle();
+    await tester.tap(inPanel('2 reads'));
+    await tester.pumpAndSettle();
+    expect(inPanel('Read 1'), findsOneWidget);
+
+    await go('other-room', firstServer);
+    expect(inPanel('2 reads'), findsNothing);
+    await go('c', secondServer);
+    expect(inPanel('2 reads'), findsNothing);
+    await go('c', firstServer, shared: true);
+    await go('c', firstServer);
+    expect(inPanel('Read 1'), findsOneWidget);
+  });
+
+  testWidgets('a new chat route dismisses the previous chat tool sheet', (
+    tester,
+  ) async {
+    final repository = _ChatRepository();
+    addTearDown(repository.updates.close);
+    final router = GoRouter(
+      initialLocation: '/conversations/c',
+      routes: [
+        GoRoute(
+          path: '/conversations/:id',
+          builder: (context, state) {
+            final id = state.pathParameters['id']!;
+            return ChatPage(key: ValueKey(id), id: id);
+          },
+        ),
+      ],
+    );
+    addTearDown(router.dispose);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          activeScopeProvider.overrideWithValue(
+            const ServerScope(serverId: 's', userId: 'u', workspaceId: 'w'),
+          ),
+          activeWorkspaceProvider.overrideWithValue(
+            Workspace({
+              'id': 'w',
+              'permissions': ['conversations.read'],
+            }),
+          ),
+          onlineProvider.overrideWith((ref) => Stream.value(true)),
+          conversationRepositoryProvider.overrideWith(
+            (ref, scope) => repository,
+          ),
+          apiClientProvider.overrideWith((ref, server) => _ChatApi()),
+        ],
+        child: MaterialApp.router(
+          routerConfig: router,
+          theme: buildTheme(AppStyle.modern, Brightness.light),
+        ),
+      ),
+    );
+    final tool = LiveEvent({
+      'turn_id': 't',
+      'sequence': 1,
+      'created_at': 1,
+      'event': {
+        'type': 'tool',
+        'item_id': 'shell',
+        'name': 'Bash',
+        'state': 'finished',
+        'output': {'text': 'original preview', 'truncated': true},
+      },
+    });
+    Future<void> showRoom(String id) async {
+      repository.updates.add(_view(id: id, events: [tool]));
+      await tester.pumpAndSettle();
+    }
+
+    await showRoom('c');
+    await tester.tap(find.byType(ToolRunStep));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('View full output'));
+    await tester.pump();
+    expect(repository.reads, [('c', 1)]);
+    unawaited(router.push<void>('/conversations/other-room'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<ChatPage>(find.byType(ChatPage)).id, 'other-room');
+    await showRoom('other-room');
+    repository.fullOutput.complete({
+      'sequence': 1,
+      'event': {
+        'output': {'text': 'previous room full output'},
+      },
+    });
+    await tester.pumpAndSettle();
+    router.pop();
+    await tester.pumpAndSettle();
+    expect(tester.widget<ChatPage>(find.byType(ChatPage)).id, 'c');
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(
+      find.text('previous room full output', findRichText: true),
+      findsNothing,
+    );
+    expect(repository.reads, [('c', 1)]);
+  });
+
   testWidgets('a future usage reset uses a local date and time', (
     tester,
   ) async {

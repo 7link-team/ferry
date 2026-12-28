@@ -227,6 +227,7 @@
   "workflow.agentCause.cli_request_failed": "CLI가 프로토콜 요청을 거부했습니다",
   "workflow.agentCause.prompt_unconfirmed": "CLI가 프롬프트 수신을 확인하지 않았습니다. 다시 보내기 전에 세션을 확인하세요",
   "workflow.agentCause.handshake_timeout": "CLI가 최초 핸드셰이크에 제시간에 응답하지 않았습니다",
+  "workflow.agentCause.native_session_missing": "CLI가 저장된 세션을 찾지 못했습니다",
   "workflow.agentCause.context_too_long": "입력이 모델 한도를 초과했습니다",
   "workflow.agentCause.usage_limit": "계정 사용량이 한도에 도달했습니다",
   "workflow.agentCause.rate_limited": "모델 서비스가 요청을 제한하고 있습니다",

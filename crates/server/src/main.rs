@@ -125,6 +125,9 @@ struct Config {
     /// Docker/web deployment: no desktop launcher owns this process.
     #[arg(long, env = "FERRY_SERVER_MODE", default_value_t = false)]
     server_mode: bool,
+    /// Enable Windows Claude terminal conversations. Set on every Server worker.
+    #[arg(long, env = "FERRY_TERMINAL_CONVERSATIONS", default_value_t = false)]
+    terminal_conversations: bool,
     #[arg(long, env = "FERRY_SECURE_COOKIE", default_value_t = false)]
     secure_cookie: bool,
     /// Owned desktop sidecar: closing the private stdin pipe drains work and exits.
@@ -295,7 +298,11 @@ enum AdminCommand {
         confirm_stopped: bool,
     },
     #[command(hide = true)]
-    CheckSchema,
+    CheckSchema {
+        /// Fail while the current database contains unresolved worktree index writes.
+        #[arg(long)]
+        require_drained_worktree_index: bool,
+    },
     /// 增加集群 NATS 存储桶的副本数（只升不降），完成后再改各副本的 FERRY_NATS_REPLICAS。
     NatsReplicas {
         /// 目标副本数：1、3 或 5。
@@ -309,8 +316,7 @@ enum AdminCommand {
     },
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_env_filter(
@@ -318,7 +324,15 @@ async fn main() -> anyhow::Result<()> {
                 .unwrap_or_else(|_| "ferry_server=info,tower_http=info".into()),
         )
         .init();
-    let mut cfg = Config::parse();
+    let cfg = Config::parse();
+    terminal_conversations::configure(cfg.terminal_conversations);
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(Box::pin(serve(cfg)))
+}
+
+async fn serve(mut cfg: Config) -> anyhow::Result<()> {
     let update_channels =
         client_updates::channels(&cfg.client_updates_channels).map_err(anyhow::Error::msg)?;
     let updates = Arc::new(client_updates::Service::new(
@@ -339,7 +353,7 @@ async fn main() -> anyhow::Result<()> {
         ))
     ) && let Some(Command::Admin(command)) = cfg.command.take()
     {
-        return admin(&cfg, command).await;
+        return Box::pin(admin(&cfg, command)).await;
     }
 
     std::fs::create_dir_all(&cfg.data_dir)?;
@@ -349,7 +363,7 @@ async fn main() -> anyhow::Result<()> {
         std::fs::set_permissions(&cfg.data_dir, std::fs::Permissions::from_mode(0o700))?;
     }
     if let Some(Command::Admin(command)) = cfg.command.take() {
-        return admin(&cfg, command).await;
+        return Box::pin(admin(&cfg, command)).await;
     }
     let keys = vault::KeySources::read()?;
     let shared_key = keys.current().is_some();
@@ -386,13 +400,13 @@ async fn main() -> anyhow::Result<()> {
             cfg.database_url = Some(url);
         }
         let db = connect(&cfg).await?;
-        let _database_in_use = schema::start(&db, cfg.cluster_managed).await?;
+        let _database_in_use = Box::pin(schema::start(&db, cfg.cluster_managed)).await?;
         let _vault = vault::Vault::open(&cfg.data_dir, cfg.server_mode)?;
         let listener = tokio::net::TcpListener::bind(cfg.bind).await?;
         return cluster_maintenance::serve(db, listener, cfg.cluster_member.as_deref()).await;
     }
     let mut db = connect(&cfg).await?;
-    let _database_in_use = schema::start(&db, cfg.cluster_managed).await?;
+    let _database_in_use = Box::pin(schema::start(&db, cfg.cluster_managed)).await?;
     maintenance_fence.bound_drain();
     let restore_mark = if cfg.cluster_link.is_some() || cfg.restore_isolated {
         restore::state(&db).await?
@@ -1269,8 +1283,13 @@ async fn admin(cfg: &Config, command: AdminCommand) -> anyhow::Result<()> {
             db.close().await?;
             return Ok(());
         }
-        AdminCommand::CheckSchema => {
+        AdminCommand::CheckSchema {
+            require_drained_worktree_index,
+        } => {
             let db = connect(cfg).await?;
+            if require_drained_worktree_index {
+                conversations::worktrees::verify_index_drained(&db).await?;
+            }
             println!("{}", schema::report(&db).await?);
             db.close().await?;
             return Ok(());
@@ -2336,6 +2355,12 @@ fn workspace_routes() -> Router<state::AppState> {
 #[cfg(test)]
 mod cluster_option_tests {
     use super::*;
+
+    #[test]
+    fn terminal_conversations_can_be_enabled_at_startup() {
+        let cfg = Config::parse_from(["server", "--terminal-conversations"]);
+        assert!(cfg.terminal_conversations);
+    }
 
     #[test]
     fn refuses_mixed_cluster_transports() {

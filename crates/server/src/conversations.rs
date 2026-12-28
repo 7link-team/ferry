@@ -4,6 +4,7 @@ pub(crate) mod admission;
 mod api;
 mod appearance;
 mod approval;
+mod continuations;
 mod drafts;
 pub(crate) mod external;
 pub(crate) mod files;
@@ -13,6 +14,7 @@ mod inbox;
 mod interactions;
 mod introductions;
 pub(crate) mod messages;
+mod native_goals;
 mod placement;
 mod questions;
 mod queue;
@@ -120,6 +122,10 @@ pub fn routes() -> Router<AppState> {
             axum::routing::put(approval::update),
         )
         .route("/{workspace}/conversations/{id}/turns", post(send_human))
+        .route(
+            "/{workspace}/conversations/{id}/turns/{turn}/continuations",
+            post(continuations::create),
+        )
         .nest("/{workspace}/conversations/{id}/queue", queue::routes())
         .route(
             "/{workspace}/conversations/{id}/send-receipts/{client}",
@@ -829,6 +835,9 @@ pub(super) fn view_turn(t: &turns::Model) -> Value {
     if let Some(at) = resets_at {
         view["error_reset_at"] = json!(at);
     }
+    if continuations::native_session_missing(t) {
+        view["can_continue_missing_session"] = json!(true);
+    }
     view
 }
 /// How many items need the decision of this turn's owner: approvals still
@@ -927,7 +936,7 @@ async fn list_route(
         .extensions()
         .get::<terminal_conversations::list::PauseResponse>()
         .cloned();
-    let enabled = terminal_conversations::TERMINAL_V1;
+    let enabled = terminal_conversations::enabled();
     #[cfg(test)]
     let enabled = enabled
         || request
@@ -1650,7 +1659,7 @@ pub(crate) async fn remove(
     Box::pin(admission::delete(&tx, c.id)).await?;
     crate::collaboration::reviews::forget_conversation(&tx, scope.workspace_id, id).await?;
     queue::delete_in(&tx, id).await?;
-    files::detach_all(&tx, id).await?;
+    files::detach_all(&tx, scope.workspace_id, id).await?;
     crate::entities::ai_chat_api_sessions::Entity::delete_many()
         .filter(crate::entities::ai_chat_api_sessions::Column::WorkspaceId.eq(scope.workspace_id))
         .filter(crate::entities::ai_chat_api_sessions::Column::ConversationId.eq(id))
@@ -1670,6 +1679,7 @@ pub(crate) async fn remove(
     external::delete(&tx, id).await?;
     shared::delete(&tx, id).await?;
     step_outputs::delete_conversation(&tx, i64::from(id)).await?;
+    native_goals::delete(&tx, &c).await?;
     events::Entity::delete_many()
         .filter(events::Column::ConversationId.eq(id))
         .exec(&tx)

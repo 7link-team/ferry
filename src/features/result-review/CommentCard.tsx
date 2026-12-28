@@ -53,6 +53,7 @@ export function CommentCard({ review, comment, me, writable, active, draft, onDr
   const running = isActive(review.turn_state) && !!latest?.items.some(item => item.comment_id === comment.id);
   const can = writable && known && !running;
   const lines = comment.anchor_kind === "lines";
+  const general = comment.anchor_kind === "review";
   const historicalDiff = review.subject_kind === "worktree" && !currentVersion;
   const positionState = historicalDiff ? "exact" : comment.position_state;
   const lost = positionState === "lost";
@@ -85,13 +86,13 @@ export function CommentCard({ review, comment, me, writable, active, draft, onDr
       {comment.body_by && comment.body_by !== comment.created_by && <span data-review-text-by className="basis-full text-xs text-muted-foreground">{rt("textBy", { name: comment.body_by_name ?? "" })}</span>}
     </header>
 
-    {!comment.anchor ? <p className="text-xs text-muted-foreground">{rt("quoteHidden")}</p> : <>
+    {general ? <p className="text-xs text-muted-foreground">{rt("wholeResult")}</p> : !comment.anchor ? <p className="text-xs text-muted-foreground">{rt("quoteHidden")}</p> : <>
       <Quote label={lost && comment.anchor.path ? positionLabel(comment.anchor)
         : position && (position.start !== comment.anchor.start || position.path !== comment.anchor.path || position.side !== comment.anchor.side || position.quote !== comment.anchor.quote)
           ? rt("originalQuote", { lines: positionLabel(comment.anchor) }) : undefined}>{comment.anchor.quote}</Quote>
       {position && position.quote !== comment.anchor.quote && <Quote label={rt("currentQuote", { lines: positionLabel(position) })}>{position.quote}</Quote>}
     </>}
-    {!lines && <p className="text-xs text-muted-foreground">{rt("needsUpdate")}</p>}
+    {!lines && !general && <p className="text-xs text-muted-foreground">{rt("needsUpdate")}</p>}
     {lines && lost && <p className="text-xs text-muted-foreground">{rt(LOST_REASONS.includes(reason ?? "") ? `lost.${reason}` : "lost.other")}</p>}
     {lines && <div className="-my-1 flex flex-wrap gap-x-3">
       {position && <Button variant="link" size="sm" className={cn("h-auto min-h-7 min-w-0 max-w-full px-0 text-left text-xs whitespace-normal has-[>svg]:px-0", touch)} onClick={() => actions.locate(comment, false)}><MapPin aria-hidden /><span className="min-w-0 [overflow-wrap:anywhere]">{positionLabel(position)}</span></Button>}

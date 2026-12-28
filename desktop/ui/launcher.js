@@ -1,5 +1,6 @@
 import { setupNotices } from './mobile-update.js';
 import { copy, updateCopy, desktopCopy } from './mobile-copy.js';
+import { setupUpdateFeedback } from './update-feedback.js';
 if (window.__MOBILE_CLIENT__) {
   await import('./mobile-launcher.js');
 } else {
@@ -9,6 +10,7 @@ const byId = (id) => document.getElementById(id);
 const check = byId("check-update"), install = byId("install-update");
 const status = byId("update-status"), progress = byId("update-progress"), notes = byId("update-notes");
 let locale = byId('connection-controls')?.dataset.ready ? byId('connection-language').value : 'zh-CN';
+const renderFeedback = setupUpdateFeedback(() => locale, () => core.invoke('open_update_feedback'));
 let notices;
 let version = '', statusKey = '', statusValues = {}, rawStatus = '', opening = false;
 const text = () => ({ ...copy[locale] || copy['en-US'], ...updateCopy[locale] || updateCopy['en-US'], ...desktopCopy[locale] || desktopCopy['en-US'] });
@@ -24,6 +26,7 @@ function render() {
   progress.setAttribute('aria-label', text().progress);
   notices?.render();
   status.textContent = rawStatus || (statusKey ? format(statusKey, statusValues) : '');
+  renderFeedback();
 }
 function setStatus(key, values = {}, raw = '') { statusKey = key; statusValues = values; rawStatus = raw; render(); }
 byId('connection-language').addEventListener('change', () => { locale = byId('connection-language').value; render(); });

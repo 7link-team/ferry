@@ -43,6 +43,7 @@
   "resultReview.message.lines": "Comment {number} · lines {start}–{end}",
   "resultReview.message.lost": "Comment {number} · its original position no longer exists",
   "resultReview.message.changed": "The text changed since. It now reads:",
+  "resultReview.message.general": "Comment #{number} on the entire result",
   "resultReview.message.comment": "Comment:",
   "resultReview.message.reply": "When you are done, call ferry_request with POST /conversations/{conversation}/review-replies and give a result for every comment above. Explain why for anything you did not change. outcome is fixed, not_fixed or question; note has 1 to 2000 characters. Example body:",
   "resultReview.authorText": "Only the author can change the text of a comment that was never sent. You can reopen it as it is."

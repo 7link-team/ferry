@@ -4,12 +4,14 @@ class _History extends StatefulWidget {
   const _History({
     required this.room,
     required this.view,
+    required this.openRows,
     required this.execution,
     required this.canEdit,
     required this.loading,
   });
   final _RoomState room;
   final ConversationView view;
+  final Map<String, bool> openRows;
   final bool execution, canEdit, loading;
   @override
   State<_History> createState() => _HistoryState();
@@ -29,7 +31,9 @@ class _HistoryState extends State<_History> {
   late Map<String, Decision> decisions;
   late Map<String, ChatMessage> originals;
   late Map<String, Turn> turns;
-  final openRows = <String>{};
+  Map<String, bool> get openRows => widget.openRows;
+
+  bool isOpen(String id) => openRows[id] == true;
 
   @override
   void initState() {
@@ -52,6 +56,7 @@ class _HistoryState extends State<_History> {
   }
 
   void prepare() {
+    final rememberedRows = openRows.keys.toList(growable: false).reversed;
     final detail = widget.view.detail;
     decisions = {
       for (final turn in detail.turns)
@@ -82,6 +87,15 @@ class _HistoryState extends State<_History> {
     void appendRun(String turn) {
       final run = widget.room.runs[turn]!;
       final reply = replies[turn];
+      final endpoint =
+          '/workspaces/${widget.room.widget.access.scope.workspaceId}'
+          '/conversations/${widget.room.widget.options.conversationId}';
+      final fullReply =
+          reply != null &&
+              turns[turn]?.state == 'completed' &&
+              hasInlineGeneratedImage(reply, endpoint)
+          ? reply
+          : null;
 
       void appendNode(String nodeId, int depth) {
         final view = run.node(nodeId);
@@ -94,7 +108,7 @@ class _HistoryState extends State<_History> {
           row['id'] as String,
           row['text'] as String,
         );
-        final parts = message == null
+        final parts = message == null || fullReply != null
             ? const <int, String>{}
             : replyParts(
                 rows
@@ -154,7 +168,7 @@ class _HistoryState extends State<_History> {
               failedInside: step['failed_inside'] as int? ?? 0,
             ),
           ));
-          if (openRows.contains(rowId)) {
+          if (isOpen(rowId)) {
             if (tool.input != null || tool.output.isNotEmpty) {
               items.add((id: '$rowId/details', data: (tool, turn)));
             }
@@ -176,10 +190,21 @@ class _HistoryState extends State<_History> {
             case 'step':
               appendStep(id);
             case 'group':
-              items.add((id: rowId, data: (row: row, depth: depth)));
+              final members = (row['steps'] as List).cast<String>();
+              final prefix = '$nodeId/group:${row['group']}:';
+              // Follow the remembered member when older events extend or split the group.
+              var groupId = '$prefix${members.first}';
+              for (final key in rememberedRows) {
+                if (key.startsWith(prefix) &&
+                    members.contains(key.substring(prefix.length))) {
+                  groupId = key;
+                  break;
+                }
+              }
+              items.add((id: groupId, data: (row: row, depth: depth)));
               final pinned = (row['pinned'] as List).toSet();
-              final open = openRows.contains(rowId);
-              for (final id in (row['steps'] as List).cast<String>()) {
+              final open = isOpen(groupId);
+              for (final id in members) {
                 final step = asJson(steps[id]);
                 if (open ||
                     pinned.contains(id) ||
@@ -223,6 +248,9 @@ class _HistoryState extends State<_History> {
       }
 
       appendNode(run.index.root, 0);
+      if (fullReply != null && placed.add(fullReply.id)) {
+        items.add((id: 'message:${fullReply.id}', data: fullReply));
+      }
       final failed = turns[turn];
       if (!widget.execution && failed?.state == 'failed') {
         items.add((id: 'failure:$turn', data: failed!));
@@ -346,10 +374,14 @@ class _HistoryState extends State<_History> {
     );
   }
 
-  void toggle(String id) {
+  void toggle(String id, {bool rememberClosed = false}) {
     remember();
     setState(() {
-      if (!openRows.remove(id)) openRows.add(id);
+      final wasOpen = openRows.remove(id) == true;
+      if (!wasOpen || rememberClosed) {
+        openRows[id] = !wasOpen;
+        if (openRows.length > 200) openRows.remove(openRows.keys.first);
+      }
       prepare();
     });
     restore();
@@ -414,7 +446,24 @@ class _HistoryState extends State<_History> {
       );
       return bubble(context, data, message);
     }
-    if (data is Turn) return _TurnFailure(data);
+    if (data is Turn) {
+      if (!room.canContinueMissingSession(data)) return _TurnFailure(data);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 6,
+        children: [
+          _TurnFailure(data),
+          AppButton(
+            label: t('conversations.continueInNewSession'),
+            secondary: true,
+            loading: room.continuingMissingSession,
+            onPressed: room.live
+                ? () => room.continueMissingSession(data)
+                : null,
+          ),
+        ],
+      );
+    }
     if (data is _ExecutionBranch) {
       final step = data.step;
       return _ExecutionToggle(
@@ -430,7 +479,7 @@ class _HistoryState extends State<_History> {
             _executionCount(context, 'execFailedInside', data.failedInside),
         ].join(' · '),
         depth: data.depth,
-        open: openRows.contains(entry.id),
+        open: isOpen(entry.id),
         failed: step.state == 'failed' || data.failedInside > 0,
         onTap: () => toggle(entry.id),
       );
@@ -438,7 +487,7 @@ class _HistoryState extends State<_History> {
     if (data is _ExecutionGroup) {
       final row = data.row;
       final counts = asJson(row['counts']);
-      final open = openRows.contains(entry.id);
+      final open = isOpen(entry.id);
       return _ExecutionToggle(
         title: [
           for (final kind in counts.keys)
@@ -463,7 +512,7 @@ class _HistoryState extends State<_History> {
         depth: data.depth,
         open: open,
         failed: row['state'] == 'failed',
-        onTap: () => toggle(entry.id),
+        onTap: () => toggle(entry.id, rememberClosed: true),
       );
     }
     final (row, turn) = data as (TimelineRow, String);
@@ -530,13 +579,23 @@ class _HistoryState extends State<_History> {
         widget.room.writable,
       );
     }
-    if (data is Turn) return (data.error, data.errorResetAt);
+    if (data is Turn) {
+      final room = widget.room;
+      final continuation = room.canContinueMissingSession(data);
+      return (
+        data.error,
+        data.errorResetAt,
+        continuation,
+        continuation && room.live,
+        continuation && room.continuingMissingSession,
+      );
+    }
     if (data is _ExecutionBranch) {
       return (
         jsonEncode(data.step.content),
         data.depth,
         data.failedInside,
-        openRows.contains(entry.id),
+        isOpen(entry.id),
       );
     }
     if (data is _ExecutionGroup) {
@@ -550,7 +609,7 @@ class _HistoryState extends State<_History> {
           data.row['more_running'],
         ]),
         data.depth,
-        openRows.contains(entry.id),
+        isOpen(entry.id),
       );
     }
     final (row, turn) = data as (TimelineRow, String);

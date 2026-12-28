@@ -1,7 +1,7 @@
 import { useUpdateGuard } from "../../shared/api/updateSafety";
 import { useWorkspaceTimezone, localDateTime } from "../../shared/timezone";
 import { useQueryValue, useScrollSync } from "../router";
-import { ResourceHeading } from "../../shared/ui/resource-heading";
+import { ResourceHeading, ResourceHeadingLink } from "../../shared/ui/resource-heading";
 import { ConfigurationSection, ScrollFormSections } from "../../shared/ui/scroll-form-sections";
 import { TemplateChooserDialog } from "./TemplateChooserDialog";
 import { LoadingSkeleton } from "../../shared/ui/loading-skeleton";
@@ -22,9 +22,10 @@ import { workflowText, commonText,configText,optionText,useCommonTranslation } f
  * set (§8 of the design doc).
  */
 import { cn } from "cn";
-import { ArrowLeft,Copy,Download,Loader2,Play,Save,SlidersHorizontal,Upload } from "lucide-react";
+import { ArrowLeft,Copy,Download,Loader2,Pencil,Play,Save,SlidersHorizontal,Upload } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { useCallback,useEffect,useId,useRef,useState,type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { toast } from "sonner";
 import { ApplicationTemplateEditor } from "../../features/templates/ApplicationTemplateEditor";
 import { ActionNotification } from "../../features/notifications/ActionNotification";
@@ -101,6 +102,8 @@ export function ResourceForm<T extends Record<string, unknown>>({
   showHeading = true,
   editHref,
   headerActions,
+  recordHeadingActions,
+  detailActionsContainer,
   groupLinks,
   groupContent,
   onGroupChange,
@@ -121,6 +124,8 @@ export function ResourceForm<T extends Record<string, unknown>>({
   showHeading?: boolean;
   editHref?: string;
   headerActions?: ReactNode;
+  recordHeadingActions?: ReactNode;
+  detailActionsContainer?: HTMLElement | null;
   groupLinks?: ReactNode;
   groupContent?: ReactNode;
   onGroupChange?: () => void;
@@ -448,11 +453,23 @@ export function ResourceForm<T extends Record<string, unknown>>({
   }
 
   const hasSectionGroups = config.sections.some(section => section.group);
+  const groups = [...new Set(config.sections.filter(section => section.fields.some(field => !field.when || field.when(draft))).map(section => section.group).filter((group): group is string => !!group))];
   const recordName = String(config.heading(draft as T) || (creating ? commonText("common.create") : route.id || commonText("common.record")));
+  const showRecordHeading = showHeading && config.sectionNavigation !== "scroll" && !createInPlace;
+  const showSectionHeading = config.sectionNavigation === "scroll" && groups.length > 0;
+  const actionsInHeading = showRecordHeading || showSectionHeading || detailActionsContainer !== undefined;
+  const showDetailActions = !groupContent && readOnly && showViewNavigation && !!route.id;
+  const detailEditHref = !protectedRow && canEdit ? editHref ?? href({ ...route, mode: "edit" }, {}) : undefined;
+  const headingActions = actionsInHeading && showDetailActions && (canClone || detailEditHref) && <>
+    {canClone && <ResourceHeadingLink href={href({ ...route, mode: "new" }, { copy: route.id! })}
+      label={commonText("common.clone")} icon={<Copy aria-hidden="true" />} />}
+    {detailEditHref && <ResourceHeadingLink href={detailEditHref}
+      label={commonText("common.edit")} icon={<Pencil aria-hidden="true" />} />}
+  </>;
   const formActions = <>
-      {!groupContent && readOnly && showViewNavigation && route.id && (cloneButton || (!protectedRow && canEdit)) && <FormActions>
+      {!actionsInHeading && showDetailActions && (cloneButton || detailEditHref) && <FormActions>
         {cloneButton}
-        {!protectedRow && canEdit && <Button asChild><a href={editHref ?? href({ ...route, mode: "edit" }, {})}>{commonText("common.edit")}</a></Button>}
+        {detailEditHref && <Button asChild><a href={detailEditHref}>{commonText("common.edit")}</a></Button>}
       </FormActions>}
       {!groupContent && !readOnly && <FormActions>
             {optionsBlocked && config.incompleteMessage && <p role="status" className="basis-full text-sm text-muted-foreground">{configText(config.incompleteMessage, config.incompleteMessageKey)}</p>}
@@ -469,7 +486,8 @@ export function ResourceForm<T extends Record<string, unknown>>({
       </FormActions>}
   </>;
   const formContent = <>
-      {showHeading && config.sectionNavigation !== "scroll" && !createInPlace && <ResourceHeading name={recordName} />}
+      {detailActionsContainer && headingActions && createPortal(headingActions, detailActionsContainer)}
+      {showRecordHeading && <ResourceHeading name={recordName} actions={recordHeadingActions ?? headingActions} />}
       {hostConnectionTabs}
       {!readOnly && config.description && <p className="max-w-3xl text-sm leading-6 text-muted-foreground">{configText(config.description, config.descriptionKey)}</p>}
       {error && (
@@ -514,9 +532,8 @@ export function ResourceForm<T extends Record<string, unknown>>({
           </section>
         );
       };
-      const groups = [...new Set(config.sections.filter(section => section.fields.some(field => !field.when || field.when(draft))).map(section => section.group).filter((group): group is string => !!group))];
       if (!groups.length) return config.sections.map(renderSection);
-      if (config.sectionNavigation === "scroll") return <ScrollFormSections name={recordName} sections={groups.map(name => ({ key: name, label: configText(name, config.sections.find(section => section.group === name)?.groupKey), content: config.sections.map((section, index) => ({ section, index })).filter(({ section }) => (section.group ?? groups[0]) === name).map(({ section, index }) => renderSection(section, index)) }))} footer={formActions} />;
+      if (showSectionHeading) return <ScrollFormSections name={recordName} headingActions={recordHeadingActions ?? headingActions} sections={groups.map(name => ({ key: name, label: configText(name, config.sections.find(section => section.group === name)?.groupKey), content: config.sections.map((section, index) => ({ section, index })).filter(({ section }) => (section.group ?? groups[0]) === name).map(({ section, index }) => renderSection(section, index)) }))} footer={formActions} />;
       const active = groups.includes(group) ? group : groups[0]!;
       const sections = config.sections.map((section, index) => ({ section, index })).filter(({ section }) => (section.group ?? groups[0]) === active);
       const tabSections = sections.filter(({ section }) => section.tab);

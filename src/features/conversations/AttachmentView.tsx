@@ -1,6 +1,6 @@
-import { Download, FileText, X } from "lucide-react";
+import { Download, FileText, Image, X } from "lucide-react";
 import { Dialog } from "radix-ui";
-import { ConversationMarkdown } from "./ConversationMarkdown";
+import type { ReactElement, ReactNode } from "react";
 import { ConversationReport } from "./ConversationReport";
 import { Button } from "../../shared/ui/button";
 import { conversationText as t } from "./resource-config";
@@ -10,6 +10,32 @@ export interface Attachment {
   file_id?: string;
   mime?: string;
   size?: number;
+}
+export function previewableImage(attachment: Attachment): boolean {
+  return /^image\/(png|jpeg|gif|webp|avif)$/.test(attachment.mime ?? "");
+}
+
+function ImagePreview({ url, name, trigger }: { url: string; name: string; trigger: ReactElement }) {
+  return (
+    <Dialog.Root>
+      <Dialog.Trigger asChild>{trigger}</Dialog.Trigger>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/70" />
+        <Dialog.Content
+          aria-describedby={undefined}
+          className="fixed inset-4 z-50 flex flex-col rounded-lg bg-background p-4 sm:inset-10"
+        >
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <Dialog.Title className="truncate font-medium">{name}</Dialog.Title>
+            <Dialog.Close asChild>
+              <Button size="icon" variant="ghost" aria-label={t("close")}><X /></Button>
+            </Dialog.Close>
+          </div>
+          <img src={url} alt={name} className="min-h-0 flex-1 object-contain" />
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
 }
 /** A short file type for display: the extension, or the media subtype. */
 export function fileType(a: Pick<Attachment, "name" | "mime">): string {
@@ -21,11 +47,13 @@ export function fileType(a: Pick<Attachment, "name" | "mime">): string {
 export function AttachmentView({
   attachment: a,
   endpoint,
-  agentDelivery = false,
+  renderReport,
+  imageInline = false,
 }: {
   attachment: Attachment;
   endpoint: string;
-  agentDelivery?: boolean;
+  renderReport?: ((text: string) => ReactNode) | undefined;
+  imageInline?: boolean;
 }) {
   const url = a.file_id
     ? `/api${endpoint}/files/${encodeURIComponent(a.file_id)}`
@@ -39,53 +67,28 @@ export function AttachmentView({
         ? `${(a.size / 1024 / 1024).toFixed(1)} MB`
         : `${Math.ceil(a.size / 1024)} KB`
       : "";
-  const image = url && /^image\/(png|jpeg|gif|webp|avif)$/.test(a.mime ?? "");
-  if (url && agentDelivery && /\.md$/i.test(a.name)) {
+  const image = url && previewableImage(a) ? url : undefined;
+  if (url && !image && renderReport && /\.md$/i.test(a.name)) {
     return <ConversationReport href={url} name={a.name} agentDelivery
-      renderContent={text => <ConversationMarkdown endpoint={endpoint}>{text}</ConversationMarkdown>} />;
+      renderContent={renderReport} />;
   }
   return (
     <div className="mt-2 min-w-0 overflow-hidden rounded-lg border bg-background/60 text-foreground">
-      {image && (
-        <Dialog.Root>
-          <Dialog.Trigger asChild>
-            <button
-              type="button"
-              aria-label={`${t("preview")} ${a.name}`}
-              className="block w-full cursor-zoom-in focus-visible:outline-2 focus-visible:outline-ring"
-            >
-              <img
-                src={url}
-                alt={a.name}
-                loading="lazy"
-                className="max-h-64 w-full object-contain"
-              />
-            </button>
-          </Dialog.Trigger>
-          <Dialog.Portal>
-            <Dialog.Overlay className="fixed inset-0 z-50 bg-black/70" />
-            <Dialog.Content
-              aria-describedby={undefined}
-              className="fixed inset-4 z-50 flex flex-col rounded-lg bg-background p-4 sm:inset-10"
-            >
-              <div className="mb-3 flex items-center justify-between gap-3">
-                <Dialog.Title className="truncate font-medium">
-                  {a.name}
-                </Dialog.Title>
-                <Dialog.Close asChild>
-                  <Button size="icon" variant="ghost" aria-label={t("close")}>
-                    <X />
-                  </Button>
-                </Dialog.Close>
-              </div>
-              <img
-                src={url}
-                alt={a.name}
-                className="min-h-0 flex-1 object-contain"
-              />
-            </Dialog.Content>
-          </Dialog.Portal>
-        </Dialog.Root>
+      {image && !imageInline && (
+        <ImagePreview url={image} name={a.name} trigger={
+          <button
+            type="button"
+            aria-label={`${t("preview")} ${a.name}`}
+            className="block w-full cursor-zoom-in focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            <img
+              src={image}
+              alt={a.name}
+              loading="lazy"
+              className="max-h-64 w-full object-contain"
+            />
+          </button>
+        } />
       )}
       {url && a.mime?.startsWith("audio/") && (
         <audio
@@ -110,6 +113,12 @@ export function AttachmentView({
           {a.name}
         </span>
         <span className="shrink-0 text-xs text-muted-foreground" data-file-meta>{[fileType(a), size].filter(Boolean).join(" · ")}</span>
+        {image && imageInline && <ImagePreview url={image} name={a.name} trigger={
+          <button type="button" aria-label={`${t("preview")} ${a.name}`}
+            className="rounded p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+            <Image className="size-4" />
+          </button>
+        } />}
         <a
           href={download}
           download={a.name}

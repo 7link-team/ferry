@@ -39,6 +39,44 @@ it("interleaves text and steps in event order", async () => {
   expect(host.textContent).toContain("Bash t1");
 });
 
+it("keeps a tool group open and focused when older events arrive", async () => {
+  const older = [tool("old-a", "Bash", "finished"), tool("old-b", "Bash", "finished")];
+  const boundary = ev({ type: "text", item_id: "between", text: "Earlier check complete" });
+  const first = tool("old-c", "Bash", "finished");
+  const shown = [tool("shown-a", "Bash", "finished"), tool("shown-b", "Bash", "finished")];
+  const headings = () => [...host.querySelectorAll<HTMLButtonElement>("[data-execution-group] > button")];
+
+  await render(shown);
+  const [heading] = headings();
+  expect(heading!.getAttribute("aria-expanded")).toBe("false");
+  heading!.focus();
+  await act(async () => heading!.click());
+  await render([...older, boundary, first, ...shown, tool("new", "Bash", "finished")]);
+
+  expect(headings()).toHaveLength(2);
+  expect(headings()[0]!.getAttribute("aria-expanded")).toBe("false");
+  expect(headings()[1]).toBe(heading);
+  expect(document.activeElement).toBe(heading);
+  expect(heading!.getAttribute("aria-expanded")).toBe("true");
+});
+
+it("updates the open web search step with its final action", async () => {
+  const started = tool("search-a", "WebSearch", "running", { input: undefined });
+  await render([started]);
+  const disclosure = host.querySelector<HTMLButtonElement>("[data-step] button[aria-expanded]")!;
+  expect(disclosure.textContent).toContain(conversationText("webSearchTool"));
+  if (disclosure.getAttribute("aria-expanded") === "false") await act(async () => disclosure.click());
+  expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+
+  await render([started, tool("search-a", "WebSearch", "finished", {
+    input: { url: "https://example.test/releases", action: { type: "openPage" } },
+  })]);
+  expect(host.querySelectorAll("[data-step]")).toHaveLength(1);
+  expect(host.querySelector("[data-step]")?.getAttribute("data-state")).toBe("finished");
+  expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+  expect(host.querySelector("[data-step-input]")?.textContent).toContain("openPage");
+});
+
 it("puts an approval card right after the step that asked", async () => {
   await render([tool("w", "Write", "running"), ev({ type: "approval", request_id: "r1" }), ev({ type: "text", item_id: "a", text: "later" })],
     { renderApproval: id => <div data-card={id} /> });
@@ -68,6 +106,50 @@ it("fetches the whole output only when asked", async () => {
   await act(async () => more.click());
   expect(full).toHaveBeenCalledWith(expect.stringMatching(/\/events\/\d+$/), { signal: expect.any(AbortSignal) });
   expect(host.querySelector("[data-step-output]")!.textContent).toBe("all of it");
+});
+
+it.each([
+  { target: "sequence", late: "error" },
+  { target: "sequence", late: "output" },
+  { target: "endpoint", late: "output" },
+])("ignores stale full-output $late after a command changes $target", async ({ target, late }) => {
+  let finishOldRequest!: () => void;
+  const fullOutput = (text: string) => ({ event: { output: { text, truncated: false } } });
+  const read = vi.spyOn(apiModule, "api")
+    .mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finishOldRequest = () => {
+        if (late === "error") reject(new Error("old request failed"));
+        else resolve(fullOutput("old full output") as never);
+      };
+    }))
+    .mockResolvedValueOnce(fullOutput("new full output") as never);
+  const command = (text: string) => tool("command", "commandExecution", "finished", {
+    output: { text, truncated: true },
+  });
+  const first = command("old preview");
+  const more = () => [...host.querySelectorAll("button")].find(b => b.textContent === conversationText("outputAll"))!;
+  const pane = () => host.querySelector("[data-step-output]");
+  await render([first]);
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-step] button[aria-expanded]")!.click());
+  const originalPane = pane();
+  await act(async () => more().click());
+  const oldSignal = read.mock.calls[0]?.[1]?.signal;
+  expect(more().disabled).toBe(true);
+
+  const next = target === "sequence" ? command("new preview") : first;
+  const endpoint = target === "sequence" ? "/w/1/conversations/2" : "/w/1/conversations/3";
+  await render(next === first ? [first] : [first, next], { endpoint });
+  expect(pane()).toBe(originalPane);
+  expect(pane()?.textContent).toBe(next.event.output?.text);
+  expect(oldSignal?.aborted).toBe(true);
+  expect(more().disabled).toBe(false);
+  await act(async () => more().click());
+  expect(read).toHaveBeenLastCalledWith(`${endpoint}/events/${next.sequence}`, { signal: expect.any(AbortSignal) });
+  expect(pane()?.textContent).toBe("new full output");
+
+  await act(async () => finishOldRequest());
+  expect(pane()?.textContent).toBe("new full output");
+  expect(host.querySelector('[role="alert"]')).toBeNull();
 });
 
 it("expands a long group in batches of 100", async () => {

@@ -29,8 +29,8 @@ function setup() {
     await act(async () => typeQuery(input.current!, query));
   };
   const tick = (ms = 300) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
-  const key = (key: string, shiftKey = false, ctrlKey = false) => act(async () => {
-    input.current!.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key, shiftKey, ctrlKey }));
+  const key = (key: string, isComposing = false) => act(async () => {
+    input.current!.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key, isComposing }));
   });
   const dispose = async () => {
     await act(async () => root.unmount());
@@ -84,6 +84,8 @@ it("highlights UTF-16 spans, moves both ways and opens a thread hit by keyboard"
     await key("ArrowUp");
     await key("Enter");
     expect(choose).toHaveBeenCalledWith(second);
+    await key("Escape", true);
+    expect(close).not.toHaveBeenCalled();
     await key("Escape");
     expect(close).toHaveBeenCalled();
   } finally { await dispose(); }

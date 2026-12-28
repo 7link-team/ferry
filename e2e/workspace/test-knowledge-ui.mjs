@@ -268,7 +268,8 @@ try {
   const fits = () => small.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
   assert(await fits(), 'knowledge page fits a phone');
   if (shots) await small.screenshot({ path: join(shots, 'phone-knowledge.png') });
-  await small.locator('[data-doc-dialog]').getByRole('button', { name: '编辑' }).click();
+  await small.locator('[data-doc-dialog] [data-row-actions-more]').click();
+  await small.getByRole('menuitem', { name: '编辑', exact: true }).click();
   await small.locator('[data-rich-editor] .tiptap').waitFor();
   assert(await fits(), 'editor fits a phone');
   if (shots) await small.screenshot({ path: join(shots, 'phone-editor.png') });

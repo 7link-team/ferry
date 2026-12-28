@@ -211,6 +211,10 @@ claude.exe [--model <智能体配置的模型>] --permission-mode default --sess
 
 ## 7. 放行与页面评审
 
+正式二进制默认关闭。验收通过后，在每个共享同一数据库的 Server 进程启动时设置 `FERRY_TERMINAL_CONVERSATIONS=true` 或加 `--terminal-conversations`，并使用原数据目录有序重启。名册中的每个新鲜 worker 都须明确上报支持，混入旧版本或关闭开关的 worker 时停止接入。Windows x64 Claude Runner 前台同样用 `--terminal-conversations` 启动。Windows 服务用原服务名、服务范围、Server 地址和状态目录重新执行 `ferry-runner service install` 并加 `--terminal-conversations`，安装配置会保留该值，服务重启及更新后继续生效。验收环境启用现有 `terminal-conversation-test` 构建特性仍可注入故障，发布二进制禁止该特性。
+
+关闭 Server 开关前先结束终端会话并核对退出证明。曾启用的 Runner 通过安装标记持续保护 Claude 原生会话，关闭开关后的原生会话查找在缺少受信查询通道时失败关闭。保留其状态目录和数据库中的原生会话声明，回滚到不懂该声明的版本须另行完成兼容验收。
+
 【假设】以下为开关前集成清单，区别于 §1 三项开工前实测。每组合每分支 ≥20 次；额定 2 会话 × 2 查看者，p99 输出/输入 ≤250 ms、镜像/附着 ≤1 s。
 
 |验收|步骤与判定|

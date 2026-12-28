@@ -38,7 +38,10 @@ afterEach(async () => {
 function Shell({ children }: { children: ReactNode }) { useInternalNavigation(); return children; }
 
 function stub({ trees = [tree], reviews = Response.json({ items: [], total: 0, page_size: 20, file: null }),
-  diff = Response.json(changed), creation = Response.json({ id: "51" }, { status: 201 }) } = {}) {
+  diff = Response.json(changed), changes = Response.json({}), creation = Response.json({ id: "51" }, { status: 201 }),
+  pathPreview = Response.json({ path_token: "b".repeat(64) }),
+  indexUpdate = Response.json({ operation_id: "92", state: "pending" }, { status: 202 }),
+} = {}) {
   const fetch = vi.fn(async (input: string, init: RequestInit) => {
     const url = new URL(input, location.origin);
     if (url.pathname === treesPath) return Response.json({ items: trees, total: trees.length, page_size: 100 });
@@ -49,6 +52,9 @@ function stub({ trees = [tree], reviews = Response.json({ items: [], total: 0, p
       return reviews.clone();
     }
     if (input === diffPath) return diff.clone();
+    if (input === `${treesPath}/81/diff?status_fallback=true`) return changes.clone();
+    if (url.pathname === treesPath + "/81/index-preview") return pathPreview.clone();
+    if (url.pathname === treesPath + "/81/index") return indexUpdate.clone();
     throw new Error(`Unexpected request ${input}`);
   });
   vi.stubGlobal("fetch", fetch);
@@ -69,6 +75,53 @@ async function open({ row = tree, canRun = true, viewer = "2", connected = true 
   await act(async () => host.querySelector<HTMLElement>("[data-worktrees]")!.click());
   await settle();
 }
+
+it.each([
+  { staged: { state: "complete", paths: [] }, stagedText: "Staged · 0" },
+  { staged: { state: "unknown" }, stagedText: "Staged · Unknown" },
+])("shows fallback file status without exposing commit controls ($stagedText)", async ({ staged, stagedText }) => {
+  const row = { ...tree, head_oid: "a".repeat(40) };
+  stub({ trees: [row], changes: Response.json({ head_oid: row.head_oid, worktree_status: {
+    conflicts: { state: "complete", paths: ["conflict.txt"] },
+    staged,
+    untracked: { state: "truncated", paths: ["new.txt"] },
+  } }) });
+  await open({ row });
+  await act(async () => document.querySelector<HTMLElement>("[data-worktree-diff]")!.click());
+  await settle();
+  expect(document.querySelector("[data-worktree-status]")?.textContent).toContain("Diff unavailable");
+  expect(document.querySelector('[data-worktree-status-kind="conflicts"]')?.textContent).toContain("conflict.txt");
+  expect(document.querySelector('[data-worktree-status-kind="staged"]')?.textContent).toBe(stagedText);
+  expect(document.querySelector('[data-worktree-status-kind="untracked"]')?.textContent).toContain("Incomplete list");
+  expect(document.querySelector("[data-worktree-commit], [data-worktree-message]")).toBeNull();
+});
+
+it.each([true, false])("uses the selected path proof only when the Runner supports index writes (%s)", async supportsIndex => {
+  const row = { ...tree, head_oid: "a".repeat(40) };
+  const fetch = stub({ trees: [row], changes: Response.json({
+    head_oid: row.head_oid, index_token: "current", supports_index: supportsIndex, truncated: false,
+    files: [
+      { path: "edited.txt", kind: "unstaged", binary: false },
+      { path: "staged.txt", kind: "staged", binary: false },
+      { path: "committed.txt", kind: "cumulative", binary: false },
+    ],
+  }) });
+  await open({ row });
+  await act(async () => document.querySelector<HTMLElement>("[data-worktree-diff]")!.click());
+  await settle();
+  const stage = document.querySelector<HTMLElement>('[data-worktree-index="stage"]');
+  expect(document.querySelectorAll("[data-worktree-index]")).toHaveLength(supportsIndex ? 2 : 0);
+  if (!stage) return;
+  await act(async () => stage.click());
+  await settle();
+  const calls = fetch.mock.calls.filter(([url]) => url.startsWith(treesPath + "/81/index"));
+  expect(calls.map(([url]) => url)).toEqual([treesPath + "/81/index-preview", treesPath + "/81/index"]);
+  const selection = { version: 1, head_oid: row.head_oid, index_token: "current", kind: "stage", path: "edited.txt" };
+  expect(JSON.parse(String(calls[0]![1].body))).toEqual(selection);
+  expect(JSON.parse(String(calls[1]![1].body))).toEqual({
+    ...selection, path_token: "b".repeat(64), request_id: expect.any(String),
+  });
+});
 
 it("opens a review of the result diff through the application shell", async () => {
   const fetch = stub();

@@ -268,12 +268,17 @@ function drive(env, args) {
 function launch(command, args, env = process.env) {
   const child = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   let output = '';
+  let spawnError;
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', data => { output += data; });
   const done = new Promise(resolve => {
-    child.on('error', error => resolve({ output: String(error) }));
+    child.on('error', error => {
+      spawnError = String(error);
+      resolve({ output: spawnError });
+    });
     child.on('close', (code, signal) => resolve({ code, signal, output }));
   });
-  return { child, done };
+  const diagnostics = () => ({ code: child.exitCode, signal: child.signalCode, spawnError, output: output.slice(-4000) });
+  return { child, done, diagnostics };
 }
 
 const clusterContainers = [
@@ -390,6 +395,12 @@ async function scenario({ label, oldNode, oldImage, targetImage, offline, interr
     }, 'read the original data and accept a new write through the public entry');
     console.log(`PASS ${label}`);
   } catch (error) {
+    let journal;
+    try { journal = status() ?? null; }
+    catch (statusError) { journal = { error: statusError.message }; }
+    console.error(`Upgrade evidence for ${label}: ${JSON.stringify({
+      cli: processUnderTest?.diagnostics() ?? null, journal,
+    }).replace(/setup=\w+/g, 'setup=[redacted]')}`);
     const diagnostics = [launcher, server, database, migrator].map(name => {
       const logs = run(realDocker, ['logs', '--tail', '60', name]);
       return (logs.stdout ?? '') + (logs.stderr ?? '');

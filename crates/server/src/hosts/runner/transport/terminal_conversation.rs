@@ -797,6 +797,7 @@ async fn execute(
                 ViewerAction::Permit { .. }
                     | ViewerAction::ChatStart { .. }
                     | ViewerAction::ChatTrial { .. }
+                    | ViewerAction::ChatDismiss { .. }
                     | ViewerAction::ChatPermit { .. }
             ) || matches!(&action, ViewerAction::Client { message } if message.writes());
             let row = timeout_at(deadline, authorize(s, workspace, actor, login, id, writes))
@@ -1281,7 +1282,7 @@ async fn transmit_text(
     }
 }
 pub(super) async fn serve(s: &AppState, workspace: Id, host: Id, peer: &Live) -> Result<()> {
-    if !crate::terminal_conversations::TERMINAL_V1
+    if !crate::terminal_conversations::enabled()
         || peer
             .terminal
             .closed
@@ -1640,7 +1641,10 @@ mod tests {
             supports_agent_steer: false,
             supports_native_questions: false,
             supports_agent_live_output: false,
+            supports_agent_codex_goal: false,
             supports_agent_worktree_result_diff: false,
+            supports_agent_worktree_status: false,
+            supports_agent_worktree_index: false,
             supports_claude_background: false,
             supports_agent_reconnect: false,
             supports_agent_worktree: true,
@@ -2485,8 +2489,8 @@ mod tests {
             .await
             .unwrap();
         owner.info = Some(serde_json::from_value(serde_json::json!({
-            "supports_agent_worktree": true, "ready": true, "managed": false, "version": "fixture",
-            "terminal_v1": true, "installation_id": "install", "registration": "registration"
+            "ready": true, "managed": false, "version": "fixture",
+            "terminal_v1": true, "terminal_installation_id": "install", "runner_registration": "registration"
         })).unwrap());
         let revision = next
             .renew_owner(&owner_state, &host, &owner, revision)

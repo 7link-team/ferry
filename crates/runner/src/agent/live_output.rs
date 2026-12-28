@@ -3,8 +3,9 @@ use ferry_protocol::agent::{Event, ToolOutputTail, output_filter::filter_output}
 use std::{collections::VecDeque, time::Duration};
 use tokio::time::Instant;
 
-// Five continuously writing turns must stay within the V11 transaction budget.
-const INTERVAL: Duration = Duration::from_secs(1);
+// The server coalesces these snapshots into at most one write per turn per second.
+// A faster transport cadence keeps the pending snapshot fresh at that write boundary.
+const INTERVAL: Duration = Duration::from_millis(125);
 /// The first lines after a pause wait only for what arrives with them.
 const FIRST: Duration = Duration::from_millis(100);
 /// Commands running at the same time; one that ends makes room for the next.
@@ -207,7 +208,9 @@ impl LiveOutput {
             let now = Instant::now();
             self.deadline.get_or_insert_with(|| {
                 self.last
-                    .map_or(now + FIRST, |last| (last + INTERVAL).max(now + FIRST))
+                    .map(|last| last + INTERVAL)
+                    .filter(|next| *next > now)
+                    .unwrap_or(now + FIRST)
             });
         }
     }
@@ -382,26 +385,30 @@ mod tests {
         assert_eq!(snapshot(&mut output).text, "safe\n\u{2026}\nnext\n");
     }
 
-    #[test]
-    fn batches_every_command_in_a_turn_at_one_write_per_second() {
+    #[tokio::test(start_paused = true)]
+    async fn batches_commands_without_delaying_a_scheduled_snapshot() {
         let mut output = LiveOutput::default();
         let now = Instant::now();
         for id in ["one", "two"] {
             assert!(output.start(id));
             output.append(id, "first\n", &[]);
         }
-        let deadline = output.deadline().unwrap();
-        assert!(deadline >= now + FIRST);
-        assert!(deadline <= Instant::now() + FIRST);
+        assert_eq!(output.deadline(), Some(now + FIRST));
+        tokio::time::advance(FIRST).await;
         let Some(Event::ToolOutputs { items }) = output.flush() else {
             panic!("no batched command output");
         };
         assert_eq!(items.len(), 2);
         assert!(output.deadline().is_none());
+        let sent = Instant::now();
+        tokio::time::advance(Duration::from_millis(100)).await;
         output.append("two", "second\n", &[]);
-        assert_eq!(
-            output.deadline().unwrap(),
-            output.last.unwrap() + Duration::from_secs(1)
-        );
+        assert_eq!(output.deadline(), Some(sent + Duration::from_millis(125)));
+        tokio::time::advance(Duration::from_millis(25)).await;
+        assert_eq!(snapshot(&mut output).text, "first\nsecond\n");
+
+        tokio::time::advance(Duration::from_secs(2)).await;
+        output.append("two", "after a pause\n", &[]);
+        assert_eq!(output.deadline(), Some(Instant::now() + FIRST));
     }
 }

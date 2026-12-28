@@ -1,0 +1,265 @@
+name: Signed native Runner release acceptance
+
+on:
+  workflow_call:
+    inputs:
+      signed_release_artifact:
+        description: Exact signed release artifact from this build
+        required: true
+        type: string
+      previous_release:
+        description: Published baseline tag for upgrade and reinstall rollback
+        required: true
+        type: string
+    outputs:
+      receipt_artifact:
+        description: Native test receipt bound to the exact signed asset set
+        value: ${{ jobs.receipt.outputs.artifact }}
+
+permissions:
+  actions: read
+  contents: read
+  packages: read
+
+jobs:
+  native:
+    name: Signed native Runner (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    outputs:
+      checksums_sha256: ${{ steps.verify.outputs.checksums_sha256 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: macos-15-intel, target: x86_64-apple-darwin }
+          - { os: macos-26, target: aarch64-apple-darwin }
+          - { os: windows-2022, target: x86_64-pc-windows-msvc }
+    env:
+      BASELINE_TAG: ${{ inputs.previous_release }}
+      SIGNED_ARTIFACT: ${{ inputs.signed_release_artifact }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Require exact version and signed artifact identity
+        shell: bash
+        run: |
+          tag_pattern='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          tag="v$(node -p 'require("./package.json").version')"
+          [[ "$tag" =~ $tag_pattern && "$BASELINE_TAG" =~ $tag_pattern && "$BASELINE_TAG" != "$tag" ]]
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$tag" == "$GITHUB_REF_NAME" && "$SIGNED_ARTIFACT" =~ ^release-final-signed-[1-9][0-9]*$ ]]
+          else
+            [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF_TYPE" == branch &&
+               "$SIGNED_ARTIFACT" == release-worktree-acceptance ]]
+          fi
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf 'RELEASE_TAG=%s\n' "$tag" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.signed_release_artifact }}
+          path: ${{ runner.temp }}/ferry-native-release/candidate
+      - name: Download previous published Runner and signed metadata
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import os
+          import subprocess
+          from pathlib import Path
+
+          baseline = Path(os.environ['RUNNER_TEMP']) / 'ferry-native-release' / 'baseline'
+          baseline.mkdir()
+          runner = 'ferry-runner-' + os.environ['TARGET'] + ('.exe' if os.name == 'nt' else '')
+          subprocess.run([
+              'gh', 'release', 'download', os.environ['BASELINE_TAG'],
+              '--repo', os.environ['GITHUB_REPOSITORY'], '--dir', str(baseline),
+              '--pattern', runner, '--pattern', 'runner-update.json',
+              '--pattern', 'runner-update.json.sig', '--pattern', 'SHA256SUMS.txt',
+          ], check=True)
+      - name: Verify both signed Runner files and the isolated server source
+        id: verify
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { createHash } from 'node:crypto';
+          import { appendFileSync, readFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          import { targets, verifySignature } from './.github/scripts/runner-manifest.mjs';
+
+          const { BASELINE_TAG, GITHUB_ENV, GITHUB_OUTPUT,
+            RELEASE_TAG, GITHUB_REPOSITORY, RUNNER_TEMP, TARGET } = process.env;
+          const publicKey = JSON.parse(readFileSync('desktop/tauri.conf.json', 'utf8')).plugins.updater.pubkey;
+          const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+          const filename = targets[TARGET];
+          assert.ok(filename);
+          function verifiedRelease(directory, tag) {
+            const read = name => readFileSync(join(directory, name));
+            const checksums = read('SHA256SUMS.txt');
+            function checked(name) {
+              const suffix = `  ${name}`;
+              const entries = checksums.toString().split(/\r?\n/).filter(line => line.slice(64) === suffix);
+              assert.equal(entries.length, 1, `expected one checksum for ${name}`);
+              const bytes = read(name);
+              assert.equal(sha256(bytes), entries[0].slice(0, 64), `checksum for ${name}`);
+              return bytes;
+            }
+            function signed(name) {
+              const bytes = checked(name);
+              verifySignature(bytes, checked(`${name}.sig`).toString(), publicKey);
+              return bytes;
+            }
+            const catalog = JSON.parse(signed('runner-update.json'));
+            const version = tag.slice(1);
+            assert.equal(catalog.schema, 1);
+            assert.equal(catalog.version, version);
+            const { size, sha256: digest, url } = catalog.targets[TARGET];
+            const runner = checked(filename);
+            assert.equal(size, runner.length);
+            assert.equal(digest, sha256(runner));
+            assert.equal(url, `https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/${filename}`);
+            return { checksums, signed, version };
+          }
+
+          const candidate = join(RUNNER_TEMP, 'ferry-native-release', 'candidate');
+          const baseline = join(RUNNER_TEMP, 'ferry-native-release', 'baseline');
+          const current = verifiedRelease(candidate, RELEASE_TAG);
+          const previous = verifiedRelease(baseline, BASELINE_TAG);
+          const installer = TARGET.endsWith('apple-darwin') ? `updater-${TARGET}.app.tar.gz`
+            : TARGET.endsWith('windows-msvc') ? `Ferry_${current.version}_x64-setup.exe`
+            : TARGET === 'x86_64-unknown-linux-gnu' ? `Ferry_${current.version}_amd64.deb` : undefined;
+          const settings = {
+            RUNNER_RELEASE_BASELINE: join(baseline, filename),
+            RUNNER_RELEASE_BASELINE_VERSION: previous.version,
+            RUNNER_RELEASE_CANDIDATE: join(candidate, filename),
+            RUNNER_RELEASE_CANDIDATE_VERSION: current.version,
+          };
+          if (installer) {
+            current.signed(installer);
+            settings.SERVER_PACKAGE = join(candidate, installer);
+          } else {
+            const catalog = JSON.parse(current.signed('cluster-update.json'));
+            assert.equal(catalog.version, current.version);
+            const image = catalog.cluster.server_image;
+            const repository = `ghcr.io/${GITHUB_REPOSITORY.toLowerCase()}-server`;
+            assert.ok(image.startsWith(`${repository}@`));
+            assert.match(image.slice(repository.length), /^@sha256:[0-9a-f]{64}$/);
+            settings.SERVER_IMAGE = image;
+          }
+          for (const [key, value] of Object.entries(settings)) appendFileSync(GITHUB_ENV, `${key}=${value}\n`);
+          appendFileSync(GITHUB_OUTPUT, `checksums_sha256=${sha256(current.checksums)}\n`);
+          JS
+      - uses: docker/login-action@v3
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Extract the exact released server for the loopback fixture
+        shell: python
+        run: |
+          import os
+          import shutil
+          import subprocess
+          from pathlib import Path
+
+          unpack = Path(os.environ['RUNNER_TEMP']) / 'ferry-native-release' / 'server'
+          unpack.mkdir()
+          executable = 'ferry-server.exe' if os.name == 'nt' else 'ferry-server'
+
+          def run(*command):
+              subprocess.run(command, check=True)
+
+          if image := os.environ.get('SERVER_IMAGE'):
+              # Linux ARM64 ships a raw Runner and an OCI server, with no desktop package.
+              container = subprocess.check_output(
+                  ['docker', 'create', '--platform', 'linux/arm64', image], text=True).strip()
+              try:
+                  run('docker', 'cp', container + ':/usr/local/bin/ferry-server', str(unpack / executable))
+              finally:
+                  run('docker', 'rm', container)
+          else:
+              package = os.environ['SERVER_PACKAGE']
+              if package.endswith('.deb'):
+                  run('dpkg-deb', '--extract', package, str(unpack))
+              elif package.endswith('.tar.gz'):
+                  run('tar', '-xzf', package, '-C', str(unpack))
+              else:
+                  seven_zip = shutil.which('7z') or 'C:/Program Files/7-Zip/7z.exe'
+                  run(seven_zip, 'x', package, '-ir!ferry-server.exe', '-o' + str(unpack), '-y')
+          servers = [path.resolve() for path in unpack.rglob(executable) if path.is_file()]
+          assert len(servers) == 1, f'expected one bundled {executable}: {servers}'
+          if os.name != 'nt':
+              servers[0].chmod(0o755)
+              for key in ('RUNNER_RELEASE_BASELINE', 'RUNNER_RELEASE_CANDIDATE'):
+                  Path(os.environ[key]).chmod(0o755)
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as environment:
+              environment.write(f'FERRY_BINARY={servers[0]}\n')
+      - name: Install, upgrade and roll back the native system service (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          sudo env RUNNER_TEST_SYSTEM_SERVICE=1 FERRY_BINARY="$FERRY_BINARY" \
+            RUNNER_RELEASE_BASELINE="$RUNNER_RELEASE_BASELINE" \
+            RUNNER_RELEASE_BASELINE_VERSION="$RUNNER_RELEASE_BASELINE_VERSION" \
+            RUNNER_RELEASE_CANDIDATE="$RUNNER_RELEASE_CANDIDATE" \
+            RUNNER_RELEASE_CANDIDATE_VERSION="$RUNNER_RELEASE_CANDIDATE_VERSION" \
+            "$(command -v python)" -B e2e/hosts/test-runner-upgrade.py
+      - name: Install, upgrade and roll back the native system service (Windows)
+        if: runner.os == 'Windows'
+        run: python -B e2e/hosts/test-runner-upgrade.py
+      - name: Install, upgrade and roll back the current-user task (Windows)
+        if: runner.os == 'Windows'
+        env:
+          RUNNER_TEST_USER_SERVICE: "1"
+        run: python -B e2e/hosts/test-runner-upgrade.py
+
+  receipt:
+    name: Record exact signed native Runner acceptance
+    needs: native
+    runs-on: ubuntu-24.04
+    outputs:
+      artifact: ${{ steps.write.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Bind the receipt to the checked release assets
+        id: write
+        shell: bash
+        env:
+          SIGNED_ARTIFACT: ${{ inputs.signed_release_artifact }}
+          PREVIOUS_TAG: ${{ inputs.previous_release }}
+          CHECKSUMS_SHA256: ${{ needs.native.outputs.checksums_sha256 }}
+        run: |
+          [[ "$CHECKSUMS_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          tag="v$(node -p 'require("./package.json").version')"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then [[ "$tag" == "$GITHUB_REF_NAME" ]]; fi
+          jq -n --arg sha "$GITHUB_SHA" --arg tag "$tag" \
+            --arg artifact "$SIGNED_ARTIFACT" --arg previous_tag "$PREVIOUS_TAG" \
+            --arg checksums_sha256 "$CHECKSUMS_SHA256" \
+            '{sha: $sha, tag: $tag, artifact: $artifact, previous_tag: $previous_tag, checksums_sha256: $checksums_sha256}' \
+            > runner-acceptance.json
+          printf 'artifact=release-runner-verified-%s\n' "$SIGNED_ARTIFACT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.write.outputs.artifact }}
+          path: runner-acceptance.json
+          overwrite: ${{ github.event_name == 'workflow_dispatch' }}
+          if-no-files-found: error

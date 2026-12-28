@@ -2308,7 +2308,7 @@
     "source": "crates/server/src/conversations/worktrees.rs",
     "signature": "async fn diff(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, room, wt)): Path<Target>,\n    Query(query): Query<DiffQuery>,\n) -> Result<Json<Value>>",
     "definitions": [
-      "struct DiffQuery {\n    /// Set to \"result\" for the merged change from the worktree's starting commit.\n    view: Option<String>,\n}"
+      "struct DiffQuery {\n    /// Set to \"result\" for the merged change from the worktree's starting commit.\n    view: Option<String>,\n    #[serde(default)]\n    status_fallback: bool,\n}"
     ],
     "permission_checks": [
       "conversations.read",
@@ -2321,7 +2321,39 @@
       {
         "name": "view",
         "kind": "param"
+      },
+      {
+        "name": "status_fallback",
+        "kind": "param"
       }
+    ]
+  },
+  {
+    "path": "/conversations/{id}/worktrees/{wt}/index",
+    "method": "POST",
+    "handler": "index_update",
+    "source": "crates/server/src/conversations/worktrees.rs",
+    "signature": "async fn index_update(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path(path): Path<Target>,\n    Json(b): Json<IndexUpdate>,\n) -> Result<Accepted>",
+    "definitions": [
+      "struct IndexUpdate {\n    request_id: String,\n    version: i64,\n    head_oid: String,\n    index_token: String,\n    kind: worktree::IndexKind,\n    path: String,\n    path_token: String,\n}"
+    ],
+    "permission_checks": []
+  },
+  {
+    "path": "/conversations/{id}/worktrees/{wt}/index-preview",
+    "method": "POST",
+    "handler": "index_preview",
+    "source": "crates/server/src/conversations/worktrees.rs",
+    "signature": "async fn index_preview(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, room, wt)): Path<Target>,\n    Json(b): Json<IndexSelection>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct IndexSelection {\n    version: i64,\n    head_oid: String,\n    index_token: String,\n    kind: worktree::IndexKind,\n    path: String,\n}"
+    ],
+    "permission_checks": [
+      "conversations.read",
+      "conversations.run",
+      "conversations.update",
+      "hosts.files",
+      "hosts.update"
     ]
   },
   {

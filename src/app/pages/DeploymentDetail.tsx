@@ -15,7 +15,7 @@ export function DeploymentDetail(props: Omit<ComponentProps<typeof feature.Deplo
   const healthForm = useMemo(() => monitoringForms({ workspace: props.workspace, permissions: props.permissions, ...navigation })["application-health"]!, [props.workspace, props.permissions]);
   const health = props.deploymentId && props.permissions.has("alerts.read") ? <ResourceForm config={healthForm} workspace={props.workspace} permissions={props.permissions} showHeading={false} showViewNavigation={false} /> : undefined;
   return <div className="min-h-0 min-w-0 overflow-auto"><feature.DeploymentDetail {...props} navigation={navigation} healthContent={health}
-    renderConfiguration={(app, runtime) => {
+    renderConfiguration={(app, runtime, headingActions) => {
       const values = app.deploy_spec ? readSpec(app.deploy_spec).spec?.values : undefined;
       const record: AnyRow = { ...app, ...(values ? { values } : {}) };
       const config = form<AnyRow>({ resource: "deployments", width: "full", sectionNavigation: "scroll", sectionAppearance: "configuration", heading: row => String(row.name ?? ""), blank: {},
@@ -34,6 +34,6 @@ export function DeploymentDetail(props: Omit<ComponentProps<typeof feature.Deplo
           { key: "runtime", label: "Runtime", labelKey: "resource-domain:application.runtime", type: "custom", span: 2, render: () => runtime },
         ] }], props.workspace),
       });
-      return <ResourceForm config={config} record={record} showViewNavigation={false} workspace={props.workspace} permissions={props.permissions} />;
+      return <ResourceForm config={config} record={record} recordHeadingActions={headingActions} showViewNavigation={false} workspace={props.workspace} permissions={props.permissions} />;
     }} /></div>;
 }

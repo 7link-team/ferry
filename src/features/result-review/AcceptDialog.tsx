@@ -9,9 +9,9 @@ import { isActive, reviewApi, rt, type Review, type Revision } from "./api";
 import { closeTouch, problem, touch } from "./parts";
 
 /** Accepting is final for this version, so everything in its way is listed first. */
-export function AcceptDialog({ workspace, review, revision, change, onClose }: {
+export function AcceptDialog({ workspace, review, revision, change, onWriteFeedback, onClose }: {
   workspace: string; review: Review; revision: Revision;
-  change: <T>(run: () => Promise<T>) => Promise<T>; onClose: () => void;
+  change: <T>(run: () => Promise<T>) => Promise<T>; onWriteFeedback: () => void; onClose: () => void;
 }) {
   // The version the person decided on; a newer one needs a fresh look.
   const [seen] = useState(revision);
@@ -39,6 +39,7 @@ export function AcceptDialog({ workspace, review, revision, change, onClose }: {
       <DialogTitle className="pr-10">{rt("accept", { number: seen.number })}</DialogTitle>
       <div className="dialog-body flex flex-col gap-3 text-sm">
         <p>{rt("acceptHelp")}</p>
+        <Button type="button" variant="outline" className={cn(touch, "self-start whitespace-normal")} disabled={busy} onClick={onWriteFeedback}>{rt("writeFeedback")}</Button>
         {review.subject_kind === "worktree" && <p>{rt("acceptCode")}</p>}
         {reasons.length > 0 && <div role="status" className="rounded-md border border-warning/60 bg-warning/10 p-3"><p className="font-medium">{rt("cannotAccept")}</p><ul className="list-disc pl-5">{reasons.map(reason => <li key={reason}>{reason}</li>)}</ul></div>}
         {item && <label className={cn("flex cursor-pointer items-start gap-2 rounded-md border p-3", touch)}>

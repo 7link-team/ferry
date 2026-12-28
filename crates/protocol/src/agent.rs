@@ -253,6 +253,9 @@ pub struct Request {
     pub live_output: bool,
     #[serde(default, skip_serializing_if = "OutputSecrets::is_empty")]
     pub live_output_secrets: OutputSecrets,
+    /// Server opt-in for Codex goal reads and events, sent only to capable Runners.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub codex_goal: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution: Option<crate::worktree::Execution>,
     /// Authoritative platform quotas. Missing values mean unlimited; legacy timeout is ignored.
@@ -424,6 +427,8 @@ pub enum FailureCause {
     CliRequestFailed,
     PromptUnconfirmed,
     HandshakeTimeout,
+    /// The requested native session was rejected as missing before prompt delivery.
+    NativeSessionMissing,
     /// Unrecognized, including values added by newer Runners.
     #[serde(other)]
     Unknown,
@@ -449,6 +454,7 @@ impl FailureCause {
             Self::CliRequestFailed => "cli_request_failed",
             Self::PromptUnconfirmed => "prompt_unconfirmed",
             Self::HandshakeTimeout => "handshake_timeout",
+            Self::NativeSessionMissing => "native_session_missing",
             Self::Unknown => "unknown",
         }
     }
@@ -500,9 +506,46 @@ pub struct Background {
     pub state: BackgroundState,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeGoalStatus {
+    Active,
+    Paused,
+    Blocked,
+    UsageLimited,
+    BudgetLimited,
+    Complete,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeGoal {
+    pub objective: String,
+    pub status: NativeGoalStatus,
+    pub tokens_used: u64,
+    pub token_budget: Option<u64>,
+    pub time_used_seconds: u64,
+}
+
+impl NativeGoal {
+    pub fn valid(&self) -> bool {
+        self.objective.len() <= 16 * 1024
+            && !self.objective.trim().is_empty()
+            && i64::try_from(self.tokens_used).is_ok()
+            && self
+                .token_budget
+                .is_none_or(|budget| i64::try_from(budget).is_ok())
+            && i64::try_from(self.time_used_seconds).is_ok()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
+    /// Only emitted for negotiated Codex turns. None explicitly clears the goal.
+    NativeGoal {
+        native_session_id: String,
+        goal: Option<NativeGoal>,
+    },
     ToolOutputs {
         items: Vec<ToolOutputTail>,
     },
@@ -659,6 +702,42 @@ mod tests {
         let OldEvent::Finished { outcome, cause } = serde_json::from_value(new).unwrap();
         assert_eq!(outcome, Outcome::Failed);
         assert_eq!(cause, Some(FailureCause::UsageLimit));
+    }
+
+    #[test]
+    fn missing_native_session_failure_preserves_the_finished_wire_shape() {
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum OlderFailureCause {
+            #[serde(other)]
+            Unknown,
+        }
+
+        let cause = FailureCause::NativeSessionMissing;
+        assert_eq!(cause.key(), "native_session_missing");
+        assert!(!cause.transient());
+        let event = Event::Finished {
+            outcome: Outcome::Failed,
+            usage: None,
+            cause: Some(cause),
+            resets_at: None,
+        };
+        let value = serde_json::to_value(event).unwrap();
+        assert_eq!(value["type"], "finished");
+        assert_eq!(value["outcome"], "failed");
+        assert_eq!(value["cause"], "native_session_missing");
+        assert_eq!(
+            serde_json::from_value::<OlderFailureCause>(value["cause"].clone()).unwrap(),
+            OlderFailureCause::Unknown
+        );
+        assert!(matches!(
+            serde_json::from_value::<Event>(value).unwrap(),
+            Event::Finished {
+                outcome: Outcome::Failed,
+                cause: Some(FailureCause::NativeSessionMissing),
+                ..
+            }
+        ));
     }
 
     #[test]

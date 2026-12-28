@@ -472,6 +472,7 @@ impl<'a> ResultGit<'a> {
                 }
                 ["update-index", "-z", "--index-info"]
                 | ["write-tree", "--missing-ok"]
+                | ["rev-parse", "--shared-index-path"]
                 | ["ls-files", ..]
                 | ["diff", ..]
                 | ["cat-file", ..]
@@ -500,6 +501,29 @@ impl<'a> ResultGit<'a> {
         Ok(command)
     }
 }
+#[cfg(target_os = "linux")]
+pub(super) fn publish_index_blob(r: &Record, file: &fs::File, guard: &Writer) -> Result<String> {
+    use std::os::fd::AsRawFd;
+    let fd = file.as_raw_fd();
+    let path = format!("/proc/self/fd/{fd}");
+    let mut command = command_at(
+        &r.target,
+        &r.repo.common,
+        &["hash-object", "-w", "--no-filters", "--", &path],
+        false,
+        None,
+    )?;
+    command
+        .env("GIT_CONFIG_COUNT", "2")
+        .env("GIT_CONFIG_KEY_0", "core.fsync")
+        .env("GIT_CONFIG_VALUE_0", "loose-object")
+        .env("GIT_CONFIG_KEY_1", "core.fsyncMethod")
+        .env("GIT_CONFIG_VALUE_1", "fsync");
+    inherit(&mut command, guard)?;
+    inherit_fds(&mut command, vec![fd]);
+    text(collect(spawn(&mut command)?, None, None)?.0)
+}
+
 pub(super) fn bytes(r: &Record, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
     run_at(&r.target, &r.repo.common, args, input, None, None)
 }

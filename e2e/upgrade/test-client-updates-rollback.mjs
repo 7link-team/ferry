@@ -1,12 +1,11 @@
-/** Verify device reports survive upgrade, rollback and re-upgrade with two real server binaries. */
+/** Verify device reports during upgrade, backup rollback and re-upgrade with two real server binaries. */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, open, readFile, rm } from 'node:fs/promises';
+import { cp, mkdtemp, open, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { builtBinary, evidence } from '../lib/env.mjs';
 
@@ -20,9 +19,10 @@ await new Promise((done, reject) => counter.close(error => error ? reject(error)
 const origin = `http://${bind}/api`;
 const output = await evidence('client-updates-rollback');
 const work = await mkdtemp(join(tmpdir(), 'client-updates-rollback-'));
+const data = join(work, 'server');
+const backup = join(work, 'pre-upgrade');
 const env = {
   ...process.env,
-  FERRY_DATA_DIR: work,
   FERRY_BIND: bind,
   FERRY_SERVER_MODE: 'false',
   FERRY_SECURE_COOKIE: 'false',
@@ -33,8 +33,10 @@ const log = await open(join(output, 'server.log'), 'w');
 const cookies = new Map();
 let child;
 
-async function start(binary) {
-  child = spawn(binary, [], { env, windowsHide: true, stdio: ['ignore', log.fd, log.fd] });
+async function start(binary, dataDir = data) {
+  child = spawn(binary, [], {
+    env: { ...env, FERRY_DATA_DIR: dataDir }, windowsHide: true, stdio: ['ignore', log.fd, log.fd],
+  });
   await once(child, 'spawn');
   for (let attempt = 0; attempt < 300; attempt++) {
     assert.equal(child.exitCode, null, 'Server exited before becoming ready');
@@ -76,12 +78,13 @@ async function request(path, { body, report } = {}) {
 try {
   await start(resolve(previous));
   await request('/setup', { body: {
-    token: (await readFile(join(work, 'setup-token'), 'utf8')).trim(),
+    token: (await readFile(join(data, 'setup-token'), 'utf8')).trim(),
     email: 'rollback@example.invalid', name: 'Rollback Admin', password: 'temporary-rollback-password',
   } });
   const oldSession = (await request('/profile/sessions')).items.find(item => item.current);
   assert(oldSession);
   await stop();
+  await cp(data, backup, { recursive: true, errorOnExist: true, force: false });
 
   const current = builtBinary('ferry-server');
   await start(current);
@@ -95,21 +98,27 @@ try {
   assert.equal(snapshot.source, 'reported');
   await stop();
 
-  const db = new DatabaseSync(join(work, 'ferry.sqlite'));
-  try {
-    const result = db.prepare("DELETE FROM seaql_migrations WHERE version = 'client_info'").run();
-    assert.equal(result.changes, 1);
-  } finally {
-    db.close();
-  }
-  await start(resolve(previous));
+  // Run rollback from the stopped old installation's backup. Keep the upgraded
+  // installation available to verify its stored report separately.
+  await start(resolve(previous), backup);
   assert((await request('/profile/sessions')).items.some(item => item.id === oldSession.id && item.current));
   await stop();
 
-  await start(current);
+  await start(current, backup);
   const restored = (await request('/profile/sessions')).items.find(item => item.id === oldSession.id);
-  assert.deepEqual(restored.client, snapshot);
-  console.log('PASS: old session, new device report, previous binary rollback and snapshot after re-upgrade');
+  assert(restored?.current, 'session disappeared after re-upgrading the restored backup');
+  assert.notEqual(restored.client?.source, 'reported', 'restored backup contains a later report');
+  await request('/me', { report });
+  const reportedAgain = (await request('/profile/sessions')).items.find(item => item.id === oldSession.id).client;
+  assert.equal(reportedAgain.version, report.version);
+  assert.equal(reportedAgain.kind, report.kind);
+  assert.equal(reportedAgain.source, 'reported');
+  await stop();
+
+  await start(current);
+  const original = (await request('/profile/sessions')).items.find(item => item.id === oldSession.id);
+  assert.deepEqual(original.client, snapshot);
+  console.log('PASS: backup rollback and re-upgrade retain the old session; upgraded data retain the original device report');
 } finally {
   await stop();
   await log.close();

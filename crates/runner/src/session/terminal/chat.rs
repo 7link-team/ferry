@@ -69,8 +69,12 @@ pub(super) fn prompt_echo(screen: &vt100::Screen, sent: &str) -> bool {
             .collect::<String>()
     };
     let prefix = cells(row, 0, col);
-    let prompt = |line: &str| line.starts_with("\u{276f} ") || line.starts_with("  ❯ ");
-    if !prompt(&prefix) {
+    fn prompt_input(line: &str) -> Option<&str> {
+        ["❯ ", "  ❯ ", "❯\u{a0}", ">\u{a0}"]
+            .into_iter()
+            .find_map(|mark| line.strip_prefix(mark))
+    }
+    if prompt_input(&prefix).is_none() {
         // Claude indents continuations. Follow only contiguous input rows
         // back to their prompt mark.
         if !prefix.starts_with("  ")
@@ -78,9 +82,10 @@ pub(super) fn prompt_echo(screen: &vt100::Screen, sent: &str) -> bool {
                 .rev()
                 .map(|line| cells(line, 0, cols.get()))
                 .take_while(|line| {
-                    prompt(line) || (!line.trim().is_empty() && line.starts_with("  "))
+                    prompt_input(line).is_some()
+                        || (!line.trim().is_empty() && line.starts_with("  "))
                 })
-                .any(|line| prompt(&line))
+                .any(|line| prompt_input(&line).is_some())
         {
             return false;
         }
@@ -89,18 +94,35 @@ pub(super) fn prompt_echo(screen: &vt100::Screen, sent: &str) -> bool {
     let mut suffix = last.chars().rev().take(14).collect::<Vec<_>>();
     suffix.reverse();
     let suffix = suffix.into_iter().collect::<String>();
-    let input = prefix
-        .strip_prefix("❯ ")
-        .or_else(|| prefix.strip_prefix("  ❯ "))
-        .unwrap_or(&prefix);
-    if (suffix.trim().is_empty() && !(sent.is_empty() && prompt(&prefix) && input.is_empty()))
+    let prompt = prompt_input(&prefix);
+    let input = prompt.unwrap_or(&prefix);
+    let after = cells(row, col, cols.get());
+    // Claude's empty composer can contain a muted welcome hint to the right
+    // of its cursor. Ordinary unstyled input at that position is still a draft.
+    let welcome_hint = sent.is_empty()
+        && prompt == Some("")
+        && after.trim_end().starts_with("Try \"")
+        && after.trim_end().ends_with('"')
+        && cells(row + 1, 0, cols.get()).trim_end().starts_with("────")
+        && screen.cell(row, col).is_some_and(|first| {
+            first.fgcolor() != vt100::Color::Default
+                && (col..cols.get())
+                    .filter_map(|column| screen.cell(row, column))
+                    .filter(|cell| cell.has_contents() && !cell.contents().trim().is_empty())
+                    .all(|cell| {
+                        cell.fgcolor() == first.fgcolor()
+                            && cell.bgcolor() == vt100::Color::Default
+                            && !cell.inverse()
+                    })
+        });
+    if (suffix.trim().is_empty() && !(sent.is_empty() && prompt == Some("")))
         || !input.ends_with(&suffix)
-        || (last == suffix && prompt(&prefix) && input != last)
+        || (last == suffix && prompt.is_some() && input != last)
         || (last.ends_with(' ')
             && !screen
                 .cell(row, col.saturating_sub(1))
                 .is_some_and(|cell| cell.has_contents()))
-        || !cells(row, col, cols.get()).trim().is_empty()
+        || (!after.trim().is_empty() && !welcome_hint)
     {
         return false;
     }
@@ -223,6 +245,8 @@ struct Confirmation {
     hash: String,
     floor: u64,
     order: u64,
+    late_hook: bool,
+    late_record: bool,
 }
 
 struct Attempt {
@@ -262,6 +286,30 @@ impl Chat {
             },
         );
         ChatResult::NeverAdmitted
+    }
+
+    pub(crate) fn dismiss(&mut self, id: &str) -> ChatResult {
+        if let Some(entry) = self.entries.get_mut(id) {
+            if entry.result == ChatResult::Unconfirmed {
+                entry.result = ChatResult::Dismissed;
+                self.receipt_version += 1;
+                entry.version = self.receipt_version;
+            }
+            return entry.result.clone();
+        }
+        if self.entries.len() == REQUESTS {
+            return ChatResult::Unconfirmed;
+        }
+        // An unavailable receipt can still have a delayed POST on this lane.
+        self.entries.insert(
+            id.into(),
+            Entry {
+                result: ChatResult::Dismissed,
+                confirmation: None,
+                version: 0,
+            },
+        );
+        ChatResult::Dismissed
     }
 
     pub(crate) fn ready(&mut self) {
@@ -325,6 +373,16 @@ impl Chat {
                     return;
                 }
                 for entry in self.entries.values_mut() {
+                    if entry.result == ChatResult::Dismissed
+                        && let Some(proof) = &mut entry.confirmation
+                        && event.prompt_hash.as_ref() == Some(&proof.hash)
+                    {
+                        proof.late_hook = true;
+                        if proof.late_record {
+                            entry.confirmation = None;
+                        }
+                        continue;
+                    }
                     if matches!(entry.result, ChatResult::Sending)
                         && let Some(proof) = &entry.confirmation
                         && now < self.active.as_ref().map_or(now, |active| active.expires)
@@ -448,9 +506,24 @@ impl Chat {
                 },
             };
         }
-        let result = match text_to_type(text)
-            .and_then(|text| self.reason().or(external).map_or(Ok(text), Err))
-        {
+        let result = match text_to_type(text).and_then(|text| {
+            if let Some(reason) = self.reason().or(external) {
+                return Err(reason);
+            }
+            let hash = digest(&text);
+            // Both confirmation streams correlate by text. Keep a dismissed
+            // prompt's evidence attributable to its original receipt.
+            if self.entries.values().any(|entry| {
+                entry.result == ChatResult::Dismissed
+                    && entry
+                        .confirmation
+                        .as_ref()
+                        .is_some_and(|proof| proof.hash == hash)
+            }) {
+                return Err(Block::Pending);
+            }
+            Ok(text)
+        }) {
             Err(reason) => ChatResult::NotSent { reason },
             Ok(text) => {
                 self.active = Some(Attempt {
@@ -589,6 +662,8 @@ impl Chat {
                 hash: digest(&active.text),
                 floor,
                 order: self.order,
+                late_hook: false,
+                late_record: false,
             });
             self.idle = self.idle.map(|_| false);
             self.chat_submit = Some(digest(&active.text));
@@ -681,17 +756,27 @@ impl Chat {
         if self.trial_confirmation(hash) {
             return;
         }
-        let candidate = self
-            .entries
-            .iter_mut()
-            .filter_map(|(id, entry)| {
-                let proof = entry.confirmation.as_ref()?;
-                (offset >= proof.floor && hash == &proof.hash).then_some((proof.order, id, entry))
-            })
-            .min_by_key(|(order, _, _)| *order);
+        let candidate =
+            self.entries
+                .iter_mut()
+                .filter_map(|(id, entry)| {
+                    let proof = entry.confirmation.as_ref()?;
+                    (offset >= proof.floor && hash == &proof.hash && !proof.late_record)
+                        .then_some((proof.order, id, entry))
+                })
+                .min_by_key(|(order, _, _)| *order);
         let Some((_, id, entry)) = candidate else {
             return;
         };
+        if entry.result == ChatResult::Dismissed
+            && let Some(proof) = &mut entry.confirmation
+        {
+            proof.late_record = true;
+            if proof.late_hook {
+                entry.confirmation = None;
+            }
+            return;
+        }
         entry.result = ChatResult::Sent {
             line_offset: Some(offset),
         };
@@ -782,6 +867,13 @@ mod tests {
             ("❯ @word\x1b[C", "@word ", false),
             ("❯ ababcdefghijklmn", "zzabcdefghijklmn", true),
             ("❯ 文字🙂", "文字🙂", true),
+            (">\u{a0}hello", "hello", true),
+            (
+                ">\u{a0}\x1b[38;2;110;109;106mTry \"fix lint errors\"\x1b[0m\r\n────\x1b[1;3H",
+                "",
+                true,
+            ),
+            (">\u{a0}Try \"fix lint errors\"\r\n────\x1b[1;3H", "", false),
         ] {
             assert_eq!(
                 prompt_echo(screen(pane).screen(), text),
@@ -944,6 +1036,59 @@ mod tests {
         );
         assert!(chat.poll("late", "page", now).is_none());
         assert_eq!(Chat::default().lookup("late"), ChatResult::Unconfirmed);
+    }
+
+    #[test]
+    fn terminal_chat_dismissal_fences_the_id_and_late_confirmation() {
+        let now = Instant::now();
+        let mut chat = ready();
+        assert_eq!(start(&mut chat, "a", "hello", now), ChatResult::Sending);
+        assert_eq!(chat.dismiss("a"), ChatResult::Sending);
+        assert_eq!(piece(&mut chat, "a", now, "❯ ", 0), Some(b"hello".to_vec()));
+        let now = now + Duration::from_millis(150);
+        assert_eq!(piece(&mut chat, "a", now, "❯ hello", 1), Some(vec![b'\r']));
+        chat.abort(Block::Unknown);
+        chat.ready();
+        assert_eq!(chat.reason(), Some(Block::Pending));
+        assert_eq!(chat.dismiss("a"), ChatResult::Dismissed);
+        assert_eq!(chat.dismiss("a"), ChatResult::Dismissed);
+        assert_eq!(chat.reason(), None);
+        assert_eq!(start(&mut chat, "a", "changed", now), ChatResult::Dismissed);
+
+        assert_eq!(
+            start(&mut chat, "same-text", "hello", now),
+            ChatResult::NotSent {
+                reason: Block::Pending
+            }
+        );
+        assert_eq!(
+            start(&mut chat, "different", "world", now),
+            ChatResult::Sending
+        );
+        let hash = digest("hello");
+        chat.hook(&event(EventName::UserPromptSubmit, Some(hash.clone())), now);
+        chat.record(20, &PromptEvidence::User(hash));
+        assert_eq!(chat.lookup("a"), ChatResult::Dismissed);
+        assert_eq!(
+            chat.lookup("different"),
+            ChatResult::NotSent {
+                reason: Block::Unknown
+            }
+        );
+        chat.ready();
+        assert_eq!(start(&mut chat, "new", "hello", now), ChatResult::Sending);
+    }
+
+    #[test]
+    fn terminal_chat_dismissal_of_unavailable_id_fences_delayed_post() {
+        let mut chat = Chat::default();
+        let now = Instant::now();
+        assert_eq!(chat.lookup("late"), ChatResult::Unconfirmed);
+        assert_eq!(chat.dismiss("late"), ChatResult::Dismissed);
+        assert_eq!(
+            start(&mut chat, "late", "hello", now),
+            ChatResult::Dismissed
+        );
     }
 
     #[test]

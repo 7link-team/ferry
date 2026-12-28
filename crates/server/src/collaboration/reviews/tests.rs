@@ -331,6 +331,47 @@ const CONFLICT: StatusCode = StatusCode::CONFLICT;
 const BAD: StatusCode = StatusCode::BAD_REQUEST;
 
 #[tokio::test]
+async fn whole_result_feedback_replays_and_requires_resolution_before_acceptance() {
+    let (_dir, s) = workspace().await;
+    let f = Fixture::new(&s, None).await;
+    let revision = f.view().await["revisions"][0]["id"].clone();
+    let submit = |body: &'static str| {
+        api::add_comment(
+            State(s.clone()),
+            ReviewerScope(admin(1)),
+            Path((1.into(), f.id)),
+            Json(
+                serde_json::from_value(json!({
+                    "client_key": "overall",
+                    "revision_id": revision,
+                    "anchor": null,
+                    "body": body,
+                }))
+                .unwrap(),
+            ),
+        )
+    };
+    let (status, Json(added)) = submit("  Explain the main tradeoffs.  ").await.unwrap();
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(added["anchor_kind"], "review");
+    assert_eq!(added["anchor"], Value::Null);
+    assert_eq!(added["body"], "Explain the main tradeoffs.");
+    let (status, Json(repeated)) = submit("Explain the main tradeoffs.").await.unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(repeated["id"], added["id"]);
+    refused(submit("Different feedback").await, StatusCode::CONFLICT);
+    refused(f.accept(json!({})).await, StatusCode::CONFLICT);
+    f.change(
+        admin(1),
+        serde_json::from_value(added["id"].clone()).unwrap(),
+        json!({"version": added["version"], "state": "resolved"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(f.accept(json!({})).await.unwrap()["state"], "accepted");
+}
+
+#[tokio::test]
 async fn result_review_comment_follows_only_the_allowed_transitions() {
     let (_dir, s) = workspace().await;
     let f = Fixture::new(&s, None).await;

@@ -965,16 +965,28 @@ impl PreparedAsset {
         owner_kind: &str,
         owner_id: i64,
     ) -> Result<()> {
+        self.attach_many(store, tx, owner_kind, &[owner_id]).await
+    }
+
+    pub(crate) async fn attach_many(
+        &self,
+        store: &Store<'_>,
+        tx: &DatabaseTransaction,
+        owner_kind: &str,
+        owner_ids: &[i64],
+    ) -> Result<()> {
         self.lease.ensure(tx).await?;
-        store
-            .attach_metadata(
-                tx,
-                self.asset.workspace_id,
-                self.asset.id,
-                owner_kind,
-                owner_id,
-            )
-            .await?;
+        for &owner_id in owner_ids {
+            store
+                .attach_metadata(
+                    tx,
+                    self.asset.workspace_id,
+                    self.asset.id,
+                    owner_kind,
+                    owner_id,
+                )
+                .await?;
+        }
         // Commit publishes the ref and releases the fence atomically. On
         // rollback the receipt's Drop releases the restored logical lease.
         self.lease.release(tx).await

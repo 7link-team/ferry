@@ -328,6 +328,26 @@ pub(crate) mod native {
     }
 
     #[tauri::command]
+    pub async fn mobile_open_update_feedback(window: tauri::WebviewWindow) -> Result<(), String> {
+        crate::release::require_launcher(&window)?;
+        let url = crate::release::update_feedback_page(window.app_handle())?;
+        #[cfg(target_os = "android")]
+        let command = "openReleasePage";
+        #[cfg(target_os = "ios")]
+        let command = "openDistribution";
+        window
+            .state::<Native>()
+            .0
+            .run_mobile_plugin_async::<serde_json::Value>(
+                command,
+                serde_json::json!({ "url": url }),
+            )
+            .await
+            .map_err(|_| "install_failed".to_string())?;
+        Ok(())
+    }
+
+    #[tauri::command]
     pub async fn mobile_install_update(
         window: tauri::WebviewWindow,
         state: tauri::State<'_, State>,

@@ -25,11 +25,11 @@ const CURRENT: &str = env!("CARGO_PKG_VERSION");
 /// The newest migration `OLDEST_COMPATIBLE` was reviewed against. A test fails
 /// when a migration is added, until both values are reconsidered.
 #[cfg(test)]
-const REVIEWED_MIGRATION: &str = "machine_job_origin_v1";
+const REVIEWED_MIGRATION: &str = "ai_chat_upload_receipts";
 /// The oldest build that can run beside this one on this build's schema, at
 /// every intermediate step of its migrations. Use the version being released
 /// when any migration changes or removes what the previous release relies on.
-const OLDEST_COMPATIBLE: &str = "0.20.0-alpha";
+const OLDEST_COMPATIBLE: &str = "0.20.1-alpha";
 
 /// Published migrations MySQL cannot resume: they create indexes unconditionally.
 const NOT_RESUMABLE: [&str; 4] = [

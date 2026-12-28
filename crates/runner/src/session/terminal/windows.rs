@@ -775,7 +775,8 @@ mod tests {
         let cwd = std::env::current_dir().unwrap();
         let key = super::super::journal::tests::binding().key;
         let mut vt = Vt::new();
-        let mut output = Vec::new();
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&output);
         let mut sent = false;
         let mut job = JobProcess::spawn_with_replies(
             key,
@@ -790,13 +791,12 @@ mod tests {
             move |chunk| {
                 let mut replies = vt.advance(chunk, &mut Vec::new());
                 let marker = b"terminal-resized-fixture";
-                if !sent {
-                    output.extend_from_slice(chunk);
-                    if output.windows(marker.len()).any(|window| window == marker) {
-                        sent = true;
-                        assert!(vt.advance(b"\x1b[", &mut Vec::new()).is_empty());
-                        replies.extend(vt.advance(b"c", &mut Vec::new()));
-                    }
+                let mut output = recorded.lock().unwrap();
+                output.extend_from_slice(chunk);
+                if !sent && output.windows(marker.len()).any(|window| window == marker) {
+                    sent = true;
+                    assert!(vt.advance(b"\x1b[", &mut Vec::new()).is_empty());
+                    replies.extend(vt.advance(b"c", &mut Vec::new()));
                 }
                 replies
             },
@@ -809,7 +809,9 @@ mod tests {
             job.stop_and_drain(Duration::from_secs(5))
                 .unwrap()
                 .exit_code(),
-            0
+            0,
+            "ConPTY fixture output: {}",
+            String::from_utf8_lossy(&output.lock().unwrap())
         );
     }
 

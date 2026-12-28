@@ -113,7 +113,9 @@ async function finishTurn({ api, origin }, page, room, turnId, operation, before
   if (done.state !== 'completed') {
     const { items } = await api(`${room}/events?after=0`);
     const events = items.filter(item => item.turn_id === turnId).map(({ event }) => event);
-    assert.fail(`Agent turn ${turnId} ended as ${done.state}: ${JSON.stringify(events)}`);
+    assert.fail(`Agent turn ${turnId} ended as ${done.state}: ${JSON.stringify({
+      error: done.error, errorKey: done.error_key, events,
+    })}`);
   }
 }
 

@@ -2,7 +2,7 @@ use super::*;
 use crate::entities::ai_step_outputs::{self as outputs, Column as O};
 use ferry_protocol::agent::{Event, ToolOutputTail, valid_output_item};
 use sea_orm::{
-    Condition, ConnectionTrait, DatabaseTransaction,
+    Condition, ConnectionTrait, DatabaseTransaction, DbBackend, TransactionTrait,
     sea_query::{Expr, ExprTrait, OnConflict},
 };
 use std::time::Duration;
@@ -140,6 +140,8 @@ impl Live {
         if records.is_empty() {
             return Ok(());
         }
+        // Pace transaction starts so lock and commit time do not accumulate in
+        // the next write interval. Each transaction still runs serially.
         self.last_write = Some(Instant::now());
         let (tx, current, _) = run::leased(s, turn, owner).await?;
         super::admission::dispatch(&tx, &current).await?;
@@ -168,7 +170,7 @@ impl Live {
             .exec_without_returning(&tx)
             .await?;
         tx.commit().await?;
-        self.last_write = Some(Instant::now());
+        s.monitor.record_conversation_output_write();
         s.wake_conversation(turn.conversation_id, crate::state::WakeKind::Output)
             .await;
         Ok(())
@@ -209,9 +211,44 @@ pub(super) async fn delete_conversation(tx: &DatabaseTransaction, room: i64) -> 
 }
 
 pub(super) async fn sweep(db: &sea_orm::DatabaseConnection) -> Result<()> {
-    outputs::Entity::delete_many().filter(Expr::cust(
-        "NOT EXISTS (SELECT 1 FROM ai_turns t WHERE t.id = ai_step_outputs.turn_id AND t.state IN ('running','stopping'))"
-    )).exec(db).await?;
+    let stale = Expr::cust(
+        "NOT EXISTS (SELECT 1 FROM ai_turns t WHERE t.id = ai_step_outputs.turn_id AND t.state IN ('running','stopping'))",
+    );
+    if db.get_database_backend() != DbBackend::MySql {
+        outputs::Entity::delete_many()
+            .filter(stale)
+            .exec(db)
+            .await?;
+        return Ok(());
+    }
+
+    // InnoDB can lock live output rows while scanning a DELETE, before probing
+    // their turns. Discover candidates without write locks, then use the same
+    // turn-before-output lock order as the live writer.
+    let candidates = outputs::Entity::find()
+        .select_only()
+        .column(O::TurnId)
+        .distinct()
+        .filter(stale)
+        .order_by_asc(O::TurnId)
+        .limit(128)
+        .into_tuple::<i64>()
+        .all(db)
+        .await?;
+    for id in candidates {
+        let tx = db.begin().await?;
+        let state = turns::Entity::find_by_id(id)
+            .select_only()
+            .column(turns::Column::State)
+            .lock_exclusive()
+            .into_tuple::<String>()
+            .one(&tx)
+            .await?;
+        if !state.is_some_and(|state| matches!(state.as_str(), "running" | "stopping")) {
+            delete_turn(&tx, id).await?;
+        }
+        tx.commit().await?;
+    }
     Ok(())
 }
 

@@ -375,6 +375,7 @@ pub(super) async fn detail(
             .map(|user| json!({"id":Id::from(user.id),"name":user.name}))
             .collect::<Vec<_>>()
     );
+    super::native_goals::detail(conn, c, &snapshots, value).await?;
     super::threads::detail(conn, c, value).await
 }
 

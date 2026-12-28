@@ -217,7 +217,7 @@ async function freeBind() {
 
 export async function acceptance(run, plans = {}, {
   legacyServer, runnerBinary, shared, nats, baseline = false, timeout = 150000, captureLogs = false, forbiddenLogText,
-  codexFixture, registrationEnabled, agentPermissions = ['conversations.read'], serverEnv,
+  codexFixture, registrationEnabled, agentPermissions = ['conversations.read'], serverEnv, inspectDatabase = true,
 } = {}) {
   const work = await mkdtemp(join(tmpdir(), 'conversation-stream-'));
   const fake = join(work, 'bin'), data = join(work, 'server'), home = join(work, 'home');
@@ -300,7 +300,7 @@ export async function acceptance(run, plans = {}, {
       });
       return 'http://' + address;
     }
-    if (!external) db = new DatabaseSync(join(data, 'ferry.sqlite'), { timeout: 5000 });
+    if (!external && inspectDatabase) db = new DatabaseSync(join(data, 'ferry.sqlite'), { timeout: 5000 });
     const { request } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
     async function client() {
       const ctx = await request.newContext({ baseURL: origin, extraHTTPHeaders: { 'X-Ferry-Request': '1' }, timeout: 10000 });
@@ -329,10 +329,10 @@ export async function acceptance(run, plans = {}, {
     const { token } = await api(root + '/runner-tokens', { host_id: host.id });
     const system = windows ? [join(process.env.SystemRoot, 'System32')] : ['/usr/bin', '/bin'];
     // Without a token it connects with the key it was given the first time.
-    const startRunner = (enroll = []) => start('ferry-runner', ['--server', origin, ...enroll, '--state-dir', join(work, 'runner')], {
+    const startRunner = (enroll = [], binary = runnerBinary) => start('ferry-runner', ['--server', origin, ...enroll, '--state-dir', join(work, 'runner')], {
       PATH: [fake, dirname(process.execPath), ...system].join(delimiter), HOME: home, USERPROFILE: home,
       APPDATA: join(home, 'AppData/Roaming'), LOCALAPPDATA: join(home, 'AppData/Local'),
-    }, runnerBinary);
+    }, binary);
     const runner = await startRunner(['--token', token]);
     await wait('Runner online', async () => {
       assert.equal(runner.exitCode, null, 'Runner exited');
@@ -397,8 +397,8 @@ export async function acceptance(run, plans = {}, {
       catch (error) { if (error.code !== 'ENOENT') throw error; }
     }
     await run({ api, db, root, origin, agent, host, runner, server, room, stream, status, login, member, pageFor, send,
-      auth, startPeer, startRunner, work, start, freeBind, record, addAgent, checkLogs,
-      restartServer: () => startServer(bind, data, legacyServer) });
+      auth, startPeer, startRunner, work, serverData: data, start, freeBind, record, addAgent, checkLogs,
+      restartServer: (binary = legacyServer, extra = {}) => startServer(bind, data, binary, extra) });
   } finally {
     clearTimeout(deadline);
     for (const name of ['SIGINT', 'SIGTERM']) process.off(name, stop);

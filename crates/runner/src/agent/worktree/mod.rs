@@ -20,6 +20,7 @@ mod create;
 mod diff;
 mod git;
 mod identity;
+mod index;
 mod journal;
 mod recycle;
 mod remove;

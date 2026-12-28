@@ -29,6 +29,7 @@ class FakeApi implements ApiClient {
   bool lose = false;
   int revision = 1;
   Json? Function(String, Map<String, String>)? respond;
+  ApiException? Function(String)? failWrite;
   @override
   ServerProfile get server =>
       ServerProfile(id: 'a', baseUrl: Uri.https('example.org'), name: 'test');
@@ -82,6 +83,8 @@ class FakeApi implements ApiClient {
     writes.add('$method $path');
     bodies.add(asJson(body));
     if (lose) throw lost;
+    final failure = failWrite?.call(path);
+    if (failure != null) throw failure;
     return {'id': '10'};
   }
 
@@ -119,6 +122,64 @@ void main() {
     await api.signals.close();
     await store.close();
   });
+  test(
+    'restarted outbox uses the persisted upload receipt before sending',
+    () async {
+      const upload = '00000000-0000-4000-8000-000000000001';
+      const receipt = '$room/file-uploads/$upload';
+      const attachment = {'file_id': '12', 'name': 'file.txt'};
+      await store.writeDocument(scope.key, 'outbox', 'message', {
+        ...encodeDraft(
+          const Draft(
+            text: 'already uploaded',
+            attachments: [
+              DraftAttachment(
+                localPath: '$upload.stage',
+                name: 'file.txt',
+                size: 12,
+              ),
+            ],
+          ),
+        ),
+        'room': '4',
+        'client_id': 'message',
+        'state': 'failed',
+      });
+      api.respond = (path, _) => path == receipt
+          ? {'state': 'uploaded', 'attachment': attachment}
+          : null;
+      final restarted = LiveConversationRepository(api, store, scope);
+      await restarted.retry('4', 'message');
+      expect(api.reads.where((path) => path == receipt), [receipt]);
+      expect(api.writes, ['POST $room/turns']);
+      expect(api.bodies.single['attachments'], [attachment]);
+      expect(await store.readDocument(scope.key, 'outbox', 'message'), isNull);
+      restarted.dispose();
+    },
+  );
+
+  test(
+    'missing session continuation retries the same operation without changing the draft',
+    () async {
+      await drafts.write('4', const Draft(text: 'unsent draft'));
+      api.lose = true;
+      await expectLater(
+        repo.continueMissingSession('4', '7'),
+        throwsA(isA<ApiException>()),
+      );
+      api.lose = false;
+      final restarted = LiveConversationRepository(api, store, scope);
+      await restarted.continueMissingSession('4', '7');
+      expect(api.writes, List.filled(2, 'POST $room/turns/7/continuations'));
+      expect(
+        api.bodies,
+        List.filled(2, {'client_id': 'native-continuation-7'}),
+      );
+      expect((await drafts.read('4')).text, 'unsent draft');
+      restarted.dispose();
+    },
+  );
+
   test(
     'events and cursor survive duplicate pages, gap refetched before advancing',
     () async {
@@ -232,7 +293,7 @@ void main() {
         },
       );
       await expectLater(
-        guarded.decide('4', '7', 'q', allow: true),
+        guarded.decide('4', '7', 'q', allow: true, instruction: 'Use staging'),
         throwsA(isA<ApiException>()),
       );
       expect((asked, api.writes.length), (1, 0));
@@ -241,6 +302,142 @@ void main() {
       guarded.dispose();
     },
   );
+  test(
+    'approval instructions use the web receipt and are not sent twice',
+    () async {
+      const text = 'Use staging ✓';
+      const key = 'approval-7bb5b9bcd80c324a645c31b98f4e1db6';
+      const steers = '$room/turns/7/steers';
+      const receipt = '$room/send-receipts/$key';
+      api.respond = (path, query) => switch (path) {
+        receipt => {
+          'client_id': key,
+          'id': api.writes.contains('POST $steers') ? '10' : null,
+        },
+        room => {
+          'id': '4',
+          'kind': 'group',
+          'turns': [
+            {
+              'id': '7',
+              'state': 'running',
+              'owner_id': '2',
+              'agent_id': '17',
+              'decisions': {
+                'q': {'tool': 'shell'},
+              },
+            },
+          ],
+        },
+        '$room/live' => {
+          'revision': '1',
+          'items': [],
+          'next': int.parse(query['after']!),
+          'nodes': [
+            {'turn_id': '7', 'steer': true},
+          ],
+        },
+        _ => null,
+      };
+      api.lose = true;
+      await expectLater(
+        repo.decide('4', '7', 'q', allow: false, instruction: ' $text '),
+        throwsA(
+          isA<ApiException>().having(
+            (e) => e.maybeDelivered,
+            'decision sent',
+            false,
+          ),
+        ),
+      );
+      expect(api.writes, ['POST $steers']);
+      api.lose = false;
+      final restarted = LiveConversationRepository(api, store, scope);
+      await restarted.decide('4', '7', 'q', allow: false, instruction: text);
+      expect(api.writes, ['POST $steers', 'POST $room/turns/7/decisions']);
+      expect(api.bodies, [
+        {'text': text, 'client_id': key},
+        {'request_id': 'q', 'allow': false},
+      ]);
+      expect(api.reads.where((path) => path == receipt), [receipt, receipt]);
+      restarted.dispose();
+    },
+  );
+
+  test(
+    'a refused steer falls back to the requested agent before approval',
+    () async {
+      api.respond = (path, query) {
+        if (path.startsWith('$room/send-receipts/')) {
+          return {'client_id': path.split('/').last, 'id': null};
+        }
+        if (path == room) {
+          return {
+            'id': '4',
+            'kind': 'group',
+            'turns': [
+              {
+                'id': '7',
+                'state': 'running',
+                'owner_id': '2',
+                'agent_id': '17',
+                'decisions': {
+                  'q': {'tool': 'shell'},
+                },
+              },
+            ],
+          };
+        }
+        if (path == '$room/live') {
+          return {
+            'revision': '1',
+            'items': [],
+            'next': int.parse(query['after']!),
+            'nodes': [
+              {'turn_id': '7', 'steer': true},
+            ],
+          };
+        }
+        return null;
+      };
+      api.failWrite = (path) => path.endsWith('/steers')
+          ? const ApiException(ApiErrorKind.conflict, status: 409)
+          : null;
+      await repo.decide('4', '7', 'q', allow: true, instruction: 'Use staging');
+      expect(api.writes, [
+        'POST $room/turns/7/steers',
+        'POST $room/messages',
+        'POST $room/turns/7/decisions',
+      ]);
+      expect(api.bodies[1], {
+        'client_id': api.bodies.first['client_id'],
+        'prompt': 'Use staging',
+        'attachments': [],
+        'agents': ['17'],
+        'mentions': [],
+      });
+    },
+  );
+
+  test(
+    'a legacy server without receipts leaves the typed decision open',
+    () async {
+      api.respond = (path, _) {
+        if (path.startsWith('$room/send-receipts/')) {
+          throw const ApiException(ApiErrorKind.notFound, status: 404);
+        }
+        return null;
+      };
+      await expectLater(
+        repo.decide('4', '7', 'q', allow: false, instruction: 'Use staging'),
+        throwsA(isA<ApiException>()),
+      );
+      expect(api.writes, isEmpty);
+      await repo.decide('4', '7', 'q', allow: false);
+      expect(api.writes, ['POST $room/turns/7/decisions']);
+    },
+  );
+
   test('steers, approvals and answers never replay', () async {
     api.lose = true;
     for (final action in [

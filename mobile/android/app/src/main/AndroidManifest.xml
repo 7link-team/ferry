@@ -54,6 +54,8 @@
             </intent-filter>
         </activity>
         <meta-data android:name="client.update_url" android:value="@string/update_url" />
+        <meta-data android:name="client.release_version" android:value="${releaseVersion}" />
+        <meta-data android:name="client.release_commit" android:value="${releaseCommit}" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

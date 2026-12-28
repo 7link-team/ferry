@@ -15,7 +15,9 @@ export function ConfigurationSection({ title, actions, children }: { title: stri
 }
 
 /** A table of contents for one continuous form, using its existing scroll container. */
-export function ScrollFormSections({ name, sections, footer }: { name: string; sections: Section[]; footer: ReactNode }) {
+export function ScrollFormSections({ name, sections, footer, headingActions }: {
+  name: string; sections: Section[]; footer: ReactNode; headingActions?: ReactNode;
+}) {
   const root = useRef<HTMLDivElement>(null);
   const prefix = useId();
   const [active, setActive] = useState(() => new URLSearchParams(location.search).get("section") ?? sections[0]?.key ?? "");
@@ -75,7 +77,7 @@ export function ScrollFormSections({ name, sections, footer }: { name: string; s
     return () => { cancelAnimationFrame(frame); node.removeEventListener("scroll", onScroll); window.removeEventListener("resize", onScroll); window.removeEventListener("popstate", restore); };
   }, [keys]);
   return <div ref={root} className="relative min-w-0" data-scroll-form-sections>
-    <ResourceHeading name={name} />
+    <ResourceHeading name={name} actions={headingActions} />
     <div className="flex min-w-0 flex-col gap-4 md:flex-row">
       <nav data-section-navigation aria-label={commonText("form.categories")} className="sticky top-[var(--resource-heading-height,0px)] z-10 flex shrink-0 flex-wrap gap-1 border-b bg-background py-2 md:max-h-[calc(100dvh-10rem)] md:w-40 md:flex-col md:flex-nowrap md:self-start md:overflow-y-auto md:border-b-0">
         {sections.map(section => {

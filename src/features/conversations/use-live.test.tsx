@@ -491,6 +491,57 @@ it("reads only selected commands from the one live stream and suppresses stale f
   expect(host.textContent).toBe("");
 });
 
+it("keeps the selected tail through stream renewal and clears it on lost access", async () => {
+  const mock = mockLive({ nodes: [running], revision: "r" });
+  await act(async () => root.render(<Probe load={async () => {}} outputQuery={'[["1",["cmd"]]]'} />));
+  const first = FakeStream.last!;
+  const item = { turn_id: "1", item_id: "cmd", text: "before renewal", updated_at: 20, truncated: false };
+  await act(async () => {
+    first.emit("ready", "r");
+    first.send({ ...page(), step_outputs: [item] });
+  });
+  expect(host.textContent).toBe("before renewal");
+  await act(async () => first.onerror?.());
+  expect(first.closed).toBe(true);
+  expect(host.textContent).toBe("before renewal");
+  await advance(1000);
+  const renewed = FakeStream.last!;
+  expect(renewed).not.toBe(first);
+  await act(async () => {
+    renewed.emit("ready", "r");
+    renewed.send({ ...page(), step_outputs: [{ ...item, text: "after renewal", updated_at: 19 }] });
+    first.emit("step_outputs", JSON.stringify([{ ...item, text: "closed stream", updated_at: 21 }]));
+  });
+  expect(host.textContent).toBe("after renewal");
+  mock.mockRejectedValueOnce(new apiModule.ApiError("lost", 403));
+  await act(async () => renewed.onerror?.());
+  expect(host.textContent).toBe("");
+  expect(lost).toHaveBeenCalledWith(403);
+});
+
+it("applies recovered final events before retiring their live node", async () => {
+  const mock = mockLive({ nodes: [running], revision: "r" });
+  let finishDetails!: () => void;
+  const load = vi.fn(async () => {});
+  await act(async () => root.render(<Probe load={load} outputQuery={'[["1",["cmd"]]]'} />));
+  const stream = FakeStream.last!;
+  await act(async () => {
+    stream.emit("ready", "r");
+    stream.send(page());
+  });
+  load.mockImplementationOnce(() => new Promise(resolve => { finishDetails = resolve; }));
+  mock.mockResolvedValueOnce({
+    nodes: [], revision: "finished", next: 1, has_more: false,
+    items: [{ sequence: 1, turn_id: "1", event: { type: "tool", state: "finished", item_id: "cmd" } }],
+  } as never);
+  await act(async () => stream.onerror?.());
+  expect(host.querySelector("span")?.dataset.nodes).toBe("1");
+  expect(received).toEqual([]);
+  await act(async () => finishDetails());
+  expect(received).toEqual([1]);
+  expect(host.querySelector("span")?.dataset.nodes).toBe("0");
+});
+
 it("falls back to the historical stream on a node without SSE support on live", async () => {
   mockLive({ nodes: [running], revision: "r" });
   await act(async () => root.render(<Probe load={async () => {}} outputQuery={'[["1",["cmd"]]]'} />));

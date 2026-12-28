@@ -23,6 +23,7 @@ export function RepositoryConnectionDetail({ workspace, connectionId, permission
   useCommonTranslation();
   const route = useRoute();
   const [tab, setTab] = useQueryValue("tab", "info");
+  const [detailActions, setDetailActions] = useState<HTMLDivElement | null>(null);
   const [connection, setConnection] = useState<{ provider?: string; name?: string }>({});
   const [connectionError, setConnectionError] = useState("");
   useEffect(() => {
@@ -52,12 +53,13 @@ export function RepositoryConnectionDetail({ workspace, connectionId, permission
   if (connectionError) return <InlineAlert>{connectionError}</InlineAlert>;
   if (route.mode === "edit") return connection.provider ? <div className="flex min-h-0 flex-1 flex-col gap-3"><ResourceHeading name={connection.name || connectionId} /><RepositoryMonitor workspace={workspace} connectionId={connectionId} provider={connection.provider} permissions={permissions} /></div> : <LoadingSkeleton />;
   return <Tabs.Root value={activeTab} onValueChange={setTab} className="flex min-h-0 flex-1 flex-col gap-4">
-    {connection.provider ? <ResourceHeading name={connection.name || connectionId} /> : <LoadingSkeleton variant="inline" />}
+    {connection.provider ? <ResourceHeading name={connection.name || connectionId}
+      actions={activeTab === "info" && <div ref={setDetailActions} className="flex items-center gap-1.5" />} /> : <LoadingSkeleton variant="inline" />}
     <Tabs.List aria-label={commonText("shell.repositoryDetail")} className="flex flex-wrap gap-1 border-b">
       {([["info", commonText("common.basic"), Info], ["repositories", commonText("shell.repositoryList"), FolderTree], ["monitoring", commonText("shell.monitorNotifications"), Bell], ["events", commonText("shell.eventRecords"), History], ["insights", commonText("nav.insights"), FolderTree]] as const).map(([value, label, Icon]) =>
         <Tabs.Trigger key={value} value={value} asChild><Button variant="ghost" size="sm" className={cn("rounded-none border-b-2", activeTab === value ? "border-primary text-primary" : "border-transparent")}><Icon className="size-4" />{label}</Button></Tabs.Trigger>)}
     </Tabs.List>
-    <Tabs.Content value="info" className="min-h-0 flex-1 overflow-auto"><ResourceForm config={form} workspace={workspace} permissions={permissions} showHeading={false} /></Tabs.Content>
+    <Tabs.Content value="info" className="min-h-0 flex-1 overflow-auto"><ResourceForm config={form} workspace={workspace} permissions={permissions} showHeading={false} detailActionsContainer={detailActions} /></Tabs.Content>
     <Tabs.Content value="repositories" className="flex min-h-0 flex-1 flex-col overflow-auto"><ResourceTable config={repositories} workspace={workspace} permissions={permissions} /></Tabs.Content>
     <Tabs.Content value="monitoring" className="flex min-h-0 flex-1 flex-col overflow-auto"><RepositoryMonitor workspace={workspace} connectionId={connectionId} provider={connection.provider} permissions={permissions} /></Tabs.Content>
     <Tabs.Content value="events" className="flex min-h-0 flex-1 flex-col overflow-auto"><RepositoryEventHistory workspace={workspace} connectionId={connectionId} provider={connection.provider} permissions={permissions} /></Tabs.Content>

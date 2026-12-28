@@ -22,7 +22,8 @@ windows_user = system == 'Windows' and os.environ.get('RUNNER_TEST_USER_SERVICE'
 # RUNNER_TEST_CROSS_VERSION=1: RUNNER_BINARY is a previous release; stop after its
 # own updater has activated the candidate built from this source.
 cross_version = os.environ.get('RUNNER_TEST_CROSS_VERSION') == '1'
-class CrossVersionDone(Exception):
+release_version = os.environ.get('RUNNER_RELEASE_VERSION')
+class ServiceAcceptanceDone(Exception):
     pass
 user = ['--user'] if windows_user or system == 'Darwin' and not os.environ.get('RUNNER_TEST_SYSTEM_SERVICE') else []
 
@@ -112,6 +113,7 @@ def visible_agent_windows():
 with tempfile.TemporaryDirectory(prefix='runner-service-',
                                  dir=os.environ['LOCALAPPDATA'] if windows_user else os.environ['ProgramFiles'] if system == 'Windows' else None) as tmp:
     root = Path(tmp)
+    state = root/'state with spaces'
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
     origin = f'http://127.0.0.1:{port}'
@@ -138,6 +140,8 @@ with tempfile.TemporaryDirectory(prefix='runner-service-',
             try: return api('/status')['ok']
             except OSError: return False
         wait(ready, 'server startup')
+        if release_version:
+            assert api('/status')['version'] == os.environ['RUNNER_RELEASE_CANDIDATE_VERSION'], 'wrong fixture server version'
         api('/setup', {'name':'Service Test','email':'service@example.invalid','password':'temporary-service-password','token':(root/'server/setup-token').read_text().strip()})
         def automatic_updates(enabled):
             settings = api('/platform/settings/1')
@@ -175,7 +179,6 @@ with tempfile.TemporaryDirectory(prefix='runner-service-',
         refused('/runners/install/invalid',400,token)
         workspace_other_bootstrap = api('/workspaces', {'name':'Other bootstrap tenant','slug':'other-bootstrap'})['id']
         refused(f'/workspaces/{workspace_other_bootstrap}/runner-tokens/'+enrollment['id'],404,authenticated=True)
-        state = root/'state with spaces'
         if system == 'Windows':
             unsafe = root/'unsafe-state'
             unsafe.mkdir()
@@ -224,6 +227,44 @@ with tempfile.TemporaryDirectory(prefix='runner-service-',
         refused('/runners/install/x86_64-unknown-linux-gnu',401,token)
         update_path = host_path+'/runner-updates'
         wait(lambda: api(update_path)['ready'], 'supervisor must confirm authenticated worker readiness')
+        if release_version:
+            from hashlib import file_digest
+
+            original = (state/'runner.json').read_bytes()
+            installed = state / ('ferry-runner-service.exe' if system == 'Windows' else 'ferry-runner-service')
+
+            def verify_release(binary, version):
+                def connected():
+                    status = api(update_path)
+                    return (status['ready'] and status['supported'] and status['agent_version'] == version
+                            and api(host_path)['state'] == 'online')
+
+                wait(connected, f'native service ready on exact version {version}', seconds=90)
+                with installed.open('rb') as actual, binary.open('rb') as expected:
+                    assert file_digest(actual, 'sha256').digest() == file_digest(expected, 'sha256').digest()
+                assert (state/'runner.json').read_bytes() == original, 'native replacement changed host identity'
+                assert api(token_path)['host_id'] == host
+
+            def replace_release(binary, version):
+                previous_pid = wait(pid, 'service PID before native replacement')
+                command(binary, 'service', 'install', '--name', name, *user, '--server', origin,
+                        '--token', 'unused-token', '--state-dir', state)
+                wait(lambda: pid() not in (0, previous_pid), 'native replacement starts a new supervisor')
+                verify_release(binary, version)
+
+            verify_release(runner, release_version)
+            print(f'PASS native service installs signed Runner {release_version}', flush=True)
+            if os.environ.get('RUNNER_RELEASE_CANDIDATE'):
+                candidate = Path(os.environ['RUNNER_RELEASE_CANDIDATE']).resolve(strict=True)
+                candidate_version = os.environ['RUNNER_RELEASE_CANDIDATE_VERSION']
+                replace_release(candidate, candidate_version)
+                print(f'PASS native in-place upgrade {release_version} -> {candidate_version}', flush=True)
+                replace_release(runner, release_version)
+                print(f'PASS native reinstall rollback {candidate_version} -> {release_version}', flush=True)
+            service('uninstall')
+            wait(lambda: pid() == 0, 'uninstalled release service stops')
+            assert (state/'runner.json').read_bytes() == original, 'native uninstall discarded host identity'
+            raise ServiceAcceptanceDone()
         assert api(update_path)['supported'] is True
         invalid_update = api(update_path, {'version':'9.9.9','manifest':'{}','signature':'invalid'})
         assert invalid_update['state'] == 'draining'
@@ -394,7 +435,7 @@ jobs:
             print('PASS signed update downloads over TLS and confirms real new-version handshake', flush=True)
             if cross_version:
                 print('PASS previous-release service activates the candidate through its own updater', flush=True)
-                raise CrossVersionDone()
+                raise ServiceAcceptanceDone()
             if os.environ.get('RUNNER_TEST_AUTO_UPDATE') == 'success':
                 assert api(update_path)['update']['auto']['attempts'] >= 2
                 print('PASS automatic upgrade drains busy native service and activates exact server version', flush=True)
@@ -546,10 +587,12 @@ jobs:
         wait(lambda: pid()==0, 'uninstalled service should finish stopping')
         assert (state/'runner.json').read_bytes()==original, 'uninstall must preserve identity data'
         print('PASS uninstall removes only service registration', flush=True)
-    except CrossVersionDone:
+    except ServiceAcceptanceDone:
         pass
     except Exception:
         try:
+            server_log = root/'server.log'
+            print('Server log:', server_log.read_text(encoding='utf-8', errors='replace')[-12000:], flush=True)
             if 'update_path' in locals(): print('Upgrade status:', json.dumps(api(update_path)), flush=True)
             if locals().get('actions_run'): print('Actions diagnostics:', json.dumps(run_status(actions_run)), run_logs(actions_run), flush=True)
             for filename in ['versions.json', 'service.log']:

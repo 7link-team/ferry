@@ -11,8 +11,10 @@ export const PARTS = new Set(['pipelines/test-actions-execution.py', 'pipelines/
 
 /** Systems a script can run on, when the thing under test exists only there. */
 export const SYSTEMS = {
+  'agents/test-conversation-worktree-release.mjs': ['linux'],
   'agents/test-result-review-diff.mjs': ['linux'],
   'terminal-conversation/measure-send.mjs': ['win32'],
+  'terminal-conversation/test-terminal-claude-smoke.mjs': ['win32'],
   'pipelines/test-actions-windows.py': ['win32'],
   'repositories/test-contribution-actions-windows.py': ['win32'],
   'hosts/test-runner-download.ps1': ['win32'],
@@ -46,7 +48,9 @@ const account = 'uses the signed-in Claude Code on this computer';
 const edits = 'temporarily edits source files; run alone';
 const given = 'needs arguments or prepared files, see its header';
 export const BY_NAME = {
+  'agents/test-conversation-worktree-release.mjs': 'requires exact previous and candidate Linux release binaries',
   'terminal-conversation/measure-send.mjs': 'requires a Windows terminal test build and a signed-in Claude',
+  'terminal-conversation/test-terminal-claude-smoke.mjs': 'requires Windows x64 terminal test builds and a signed-in native Claude',
   'terminal-conversation/test-terminal-conversation-ui.mjs': 'browser acceptance with stubbed terminal traffic at 1440, 900, 390 and 320 pixels',
   'agents/test-conversation-backpressure.mjs': 'requires an isolated machine for RSS and latency measurement',
   'agents/test-conversation-compat.mjs': given,
@@ -79,6 +83,8 @@ export const BY_NAME = {
   'agents/test-chat.mjs': account,
   'agents/test-claude-live.mjs': account,
   'agents/test-cli-effort-live.mjs': account,
+  'agents/test-codex-native-goal.mjs': 'uses the signed-in native Codex CLI on this computer',
+  'agents/test-native-session-continuation.mjs': 'requires the native Codex executable (CODEX_BINARY)',
   'agents/test-codex-subagents.mjs': account,
   'agents/test-native-session-import.mjs': account,
   'cluster/test-cluster-join.mjs': 'needs root and starts privileged containers',

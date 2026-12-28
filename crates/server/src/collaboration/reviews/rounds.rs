@@ -405,6 +405,16 @@ fn render(
         Subject::Worktree(_) => Message::new("resultReview.message.worktree"),
     }));
     for comment in comments {
+        if comment.anchor_kind == "review" {
+            out.push_str("\n\n### ");
+            out.push_str(&text(
+                Message::new("resultReview.message.general")
+                    .with("number", comment.number.to_string()),
+            ));
+            out.push('\n');
+            out.push_str(&comment.body);
+            continue;
+        }
         let original: Anchor = serde_json::from_str(&comment.anchor_json)
             .map_err(|_| internal_fault("invalid result review line anchor"))?;
         let lost =

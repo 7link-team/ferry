@@ -764,6 +764,10 @@
       {
         "name": "view",
         "kind": "param"
+      },
+      {
+        "name": "status_fallback",
+        "kind": "param"
       }
     ]
   },

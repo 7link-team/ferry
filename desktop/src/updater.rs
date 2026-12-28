@@ -60,7 +60,22 @@ pub fn open_release_page(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
 ) -> Result<(), String> {
-    let url = release_page(app, window)?;
+    open_browser(release_page(app, window)?)
+        .map_err(|_| "无法打开浏览器，请复制发布页地址。".to_string())
+}
+
+#[tauri::command]
+pub fn open_update_feedback(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
+    launcher(window.label())?;
+    crate::release::require_launcher(&window)?;
+    open_browser(crate::release::update_feedback_page(&app)?)
+        .map_err(|_| "无法打开浏览器。".to_string())
+}
+
+fn open_browser(url: String) -> std::io::Result<()> {
     #[cfg(target_os = "windows")]
     let mut command = {
         use std::os::windows::process::CommandExt;
@@ -74,10 +89,7 @@ pub fn open_release_page(
     let mut command = std::process::Command::new("open");
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let mut command = std::process::Command::new("xdg-open");
-    command
-        .arg(url)
-        .spawn()
-        .map_err(|_| "无法打开浏览器，请复制发布页地址。".to_string())?;
+    command.arg(url).spawn()?;
     Ok(())
 }
 

@@ -46,13 +46,22 @@ impl RunnerChannel {
             .execution
             .as_ref()
             .map(|e| e.installation_id.clone());
-        let (mut socket, supports_claude_background, supports_agent_live_output) = self
+        let (
+            mut socket,
+            supports_claude_background,
+            supports_agent_live_output,
+            supports_agent_codex_goal,
+        ) = self
             .checked_session_with_background_support(
                 wire::SessionKind::Agent,
                 installation.as_deref(),
             )
             .await?;
-        negotiate_live_output(&mut request, supports_agent_live_output);
+        negotiate_agent_features(
+            &mut request,
+            supports_agent_live_output,
+            supports_agent_codex_goal,
+        );
         if !supports_claude_background {
             request.claude_background = None;
         }

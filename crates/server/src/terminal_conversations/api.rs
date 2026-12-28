@@ -44,7 +44,7 @@ fn resource_routes() -> Router<AppState> {
         )
         .route(
             &format!("{ROOT}/{{id}}/message-receipts/{{request_id}}"),
-            get(message_receipt),
+            get(message_receipt).delete(dismiss_message_receipt),
         )
         .route(&format!("{ROOT}/{{id}}/stops"), post(stop))
         .route(
@@ -60,7 +60,7 @@ async fn require_feature(
     request: axum::extract::Request,
     next: middleware::Next,
 ) -> Result<axum::response::Response> {
-    if !super::TERMINAL_V1 {
+    if !super::enabled() {
         return Err(ApiError::missing());
     }
     Ok(next.run(request).await)
@@ -158,7 +158,7 @@ async fn capability(
         caller.run()?;
         caller.scope.require("conversations.create")?;
         let workspace = caller.scope.workspace_id;
-        if super::TERMINAL_V1
+        if super::enabled()
             && let Ok(agent) = crate::conversations::available(&s.db, &caller.scope, agent).await
             && let Ok((host, _)) = store::claude_target(&s.db, workspace, &agent).await
             && target.host_id.is_none_or(|id| i64::from(id) == host)
@@ -178,12 +178,12 @@ async fn capability(
         return Ok(Json(json!({"terminal_v1": false})));
     }
     let allowed = match target.host_id {
-        Some(host) if super::TERMINAL_V1 => {
+        Some(host) if super::enabled() => {
             crate::cluster::target_advertises_terminal(&s, caller.scope.workspace_id, host)
                 .await
                 .unwrap_or(false)
         }
-        None if super::TERMINAL_V1 => crate::cluster::servers_advertise_terminal(&s)
+        None if super::enabled() => crate::cluster::servers_advertise_terminal(&s)
             .await
             .unwrap_or(false),
         _ => false,
@@ -284,7 +284,32 @@ async fn message_receipt(
     Path((_, id, request_id)): Path<(Id, Id, uuid::Uuid)>,
     Query(query): Query<ReceiptQuery>,
 ) -> Result<Response> {
-    super::stream::chat_receipt(&s, &caller, id, query.generation, request_id.to_string()).await
+    super::stream::chat_receipt(
+        &s,
+        &caller,
+        id,
+        query.generation,
+        request_id.to_string(),
+        false,
+    )
+    .await
+}
+
+async fn dismiss_message_receipt(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path((_, id, request_id)): Path<(Id, Id, uuid::Uuid)>,
+    Query(query): Query<ReceiptQuery>,
+) -> Result<Response> {
+    super::stream::chat_receipt(
+        &s,
+        &caller,
+        id,
+        query.generation,
+        request_id.to_string(),
+        true,
+    )
+    .await
 }
 
 #[cfg(feature = "terminal-conversation-test")]

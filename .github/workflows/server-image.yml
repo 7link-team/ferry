@@ -1,26 +1,47 @@
 name: Server container
 
-# Images are built only for version tags. The registry keeps only version
-# images (vX.Y.Z) and `latest`, which points at the newest stable release
-# (or the newest 0.x release before 1.0); commits on main never produce an image.
+# A version-tag run first prepares signed image indexes, then promotes the
+# exact catalog digests after the release acceptance jobs pass.
 on:
   workflow_call:
+    inputs:
+      acceptance_candidate:
+        description: Prepare branch candidate indexes for signed package acceptance
+        type: boolean
+        default: false
+      promote:
+        description: Promote the approved indexes without rebuilding them
+        type: boolean
+        default: false
+      promote_artifact:
+        description: Same-run signed release assets approved by both release matrices
+        type: string
+        default: ""
+      previous_release:
+        description: Previous release verified by the Runner service matrix
+        type: string
+        default: ""
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Existing version tag to build and publish, e.g. v0.4.0-alpha.1
+        description: Published release whose signed OCI version references should be restored
         type: string
         required: true
 
 permissions:
   contents: read
 
+# Registry staging, promotion, and pruning must not overlap across releases.
 concurrency:
-  group: server-image-${{ github.ref }}
+  group: server-image-${{ github.repository }}
   cancel-in-progress: false
 
 jobs:
   build:
+    if: |
+      !inputs.promote && inputs.promote_artifact == '' &&
+      ((github.event_name == 'push' && github.ref_type == 'tag') ||
+       (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.acceptance_candidate))
     strategy:
       fail-fast: false
       matrix:
@@ -33,30 +54,29 @@ jobs:
     env:
       IMAGE: ghcr.io/${{ github.repository }}-server
       NODE_IMAGE: ghcr.io/${{ github.repository }}-node
+      CANDIDATE_PREFIX: candidate-${{ github.run_id }}-${{ github.run_attempt }}
     permissions:
       contents: read
       packages: write
     outputs:
       release: ${{ steps.release.outputs.tag }}
     steps:
-      - name: Resolve the release tag
-        id: release
-        shell: bash
-        env:
-          INPUT_TAG: ${{ inputs.release_tag }}
-        run: |
-          tag="${INPUT_TAG:-}"
-          if [ -z "$tag" ] && [ "$GITHUB_REF_TYPE" = tag ]; then tag="$GITHUB_REF_NAME"; fi
-          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Not a version tag: $tag"; exit 1
-          fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
-          ref: ${{ steps.release.outputs.tag || github.sha }}
+          ref: ${{ github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+      - name: Resolve the release tag
+        id: release
+        shell: bash
+        run: |
+          tag="v$(node -p 'require("./package.json").version')"
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Not a version tag: $tag"; exit 1
+          fi
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then [[ "$tag" == "$GITHUB_REF_NAME" ]]; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -80,9 +100,9 @@ jobs:
         run: node e2e/clients/smoke-server-image.mjs ferry-server:check
       - name: Verify non-root expression sandbox confinement
         run: python3 e2e/workflows/test-sandbox-container.py ferry-server:check
-      # Push the verified image (same layers, from the build
-      # cache) by digest, without any tag, so no scratch tags are left behind.
-      - name: Push the verified architecture by digest
+      # Candidate references keep the index inputs reachable during acceptance
+      # and when a failed job is retried.
+      - name: Push the verified architecture to its candidate reference
         id: push
         uses: docker/build-push-action@v6
         with:
@@ -96,8 +116,9 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha,scope=server-${{ matrix.arch }}
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
-      - name: Push the node architecture by digest
+          push: true
+          tags: ${{ env.IMAGE }}:${{ env.CANDIDATE_PREFIX }}-${{ matrix.arch }}
+      - name: Push the node architecture to its candidate reference
         id: push-node
         uses: docker/build-push-action@v6
         with:
@@ -109,7 +130,8 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha,scope=server-${{ matrix.arch }}
-          outputs: type=image,name=${{ env.NODE_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          push: true
+          tags: ${{ env.NODE_IMAGE }}:${{ env.CANDIDATE_PREFIX }}-${{ matrix.arch }}
       - name: Record the pushed digests
         shell: bash
         env:
@@ -127,12 +149,15 @@ jobs:
         with:
           name: digest-server-${{ matrix.arch }}
           path: digests/server/${{ matrix.arch }}
+          overwrite: true
       - uses: actions/upload-artifact@v4
         with:
           name: digest-node-${{ matrix.arch }}
           path: digests/node/${{ matrix.arch }}
+          overwrite: true
 
-  publish:
+  prepare:
+    name: Prepare signed cluster indexes
     needs: build
     strategy:
       fail-fast: false
@@ -158,67 +183,224 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Publish the version and move latest to a stable one
-        id: publish
+      - name: Assemble the multi-architecture candidate index
+        id: index
         shell: bash
         run: |
-          amd64=$(cat digests/amd64); arm64=$(cat digests/arm64)
-          # A published version is immutable: never repoint it to different content.
-          # Re-running a release (e.g. to retry asset uploads) keeps the existing image.
-          if docker buildx imagetools inspect "$IMAGE:$RELEASE_TAG" --raw > existing.json 2> inspect-error.txt; then
-            echo "::notice::$IMAGE:$RELEASE_TAG is already published; keeping it unchanged"
-            echo "digest=$(docker buildx imagetools inspect "$IMAGE:$RELEASE_TAG" --format '{{json .Manifest}}' | jq -r .digest)" >> "$GITHUB_OUTPUT"
-            exit 0
+          # Reuse an immutable release index after a full rerun. Its original
+          # signature must still bind the current version tag and commit.
+          if [[ "$GITHUB_REF_TYPE" == tag ]] && docker buildx imagetools inspect "$IMAGE:$RELEASE_TAG" --raw > index.json 2> inspect-error.txt; then
+            ref="$IMAGE:$RELEASE_TAG"
+            echo 'sign=false' >> "$GITHUB_OUTPUT"
+          else
+            if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+              grep -Eqi 'not found|manifest_unknown|manifest unknown' inspect-error.txt || { cat inspect-error.txt; exit 1; }
+            fi
+            amd64=$(cat digests/amd64)
+            arm64=$(cat digests/arm64)
+            [[ "$amd64" =~ ^sha256:[a-f0-9]{64}$ && "$arm64" =~ ^sha256:[a-f0-9]{64}$ ]]
+            ref="$IMAGE:candidate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-index"
+            docker buildx imagetools create --tag "$ref" "$IMAGE@$amd64" "$IMAGE@$arm64"
+            docker buildx imagetools inspect "$ref" --raw > index.json
+            echo 'sign=true' >> "$GITHUB_OUTPUT"
           fi
-          grep -Eqi 'not found|manifest_unknown|manifest unknown' inspect-error.txt || { cat inspect-error.txt; exit 1; }
-          # `latest` is what Compose deployments pull by default, so from 1.0 on
-          # only a stable release moves it. Every 0.x release is a prerelease
-          # and keeps moving it until the first stable release exists.
-          tags=(--tag "$IMAGE:$RELEASE_TAG")
-          case "$RELEASE_TAG" in
-            v0.*) tags+=(--tag "$IMAGE:latest") ;;
-            *-*) echo "::notice::$RELEASE_TAG is a prerelease; latest stays on the newest stable release" ;;
-            *) tags+=(--tag "$IMAGE:latest") ;;
-          esac
-          docker buildx imagetools create "${tags[@]}" "$IMAGE@$amd64" "$IMAGE@$arm64"
-          docker buildx imagetools inspect "$IMAGE:$RELEASE_TAG" --raw > version.json
-          jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64", "arm64"]' version.json
-          docker buildx imagetools inspect "$IMAGE:$RELEASE_TAG"
-          echo "digest=$(docker buildx imagetools inspect "$IMAGE:$RELEASE_TAG" --format '{{json .Manifest}}' | jq -r .digest)" >> "$GITHUB_OUTPUT"
-      # Only tag pushes are signed: the verified identity is this workflow at a
-      # release tag, so a manual re-run from a branch cannot vouch for an image.
+          jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64", "arm64"]' index.json
+          digest=$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' | jq -er .digest)
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
       - uses: sigstore/cosign-installer@v3
-        if: github.ref_type == 'tag'
-      - name: Sign the published index and verify the signature
-        if: github.ref_type == 'tag'
+      - name: Verify the signed index at the workflow ref and commit
         shell: bash
         env:
-          DIGEST: ${{ steps.publish.outputs.digest }}
+          DIGEST: ${{ steps.index.outputs.digest }}
+          SIGN: ${{ steps.index.outputs.sign }}
         run: |
-          [[ "$DIGEST" == sha256:* ]] || { echo "::error::No published digest to sign"; exit 1; }
-          cosign sign --yes "$IMAGE@$DIGEST"
+          if [[ "$SIGN" == true ]]; then cosign sign --yes "$IMAGE@$DIGEST"; fi
           cosign verify "$IMAGE@$DIGEST" \
-            --certificate-identity-regexp 'https://github.com/.+/.github/workflows/server-image.yml@refs/tags/.*' \
+            --certificate-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/server-image.yml@$GITHUB_REF" \
+            --certificate-github-workflow-sha "$GITHUB_SHA" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
-          echo "::notice::Signed $IMAGE@$DIGEST"
       - name: Record the verified release index digest
-        if: github.ref_type == 'tag'
         env:
-          DIGEST: ${{ steps.publish.outputs.digest }}
+          DIGEST: ${{ steps.index.outputs.digest }}
         run: printf '%s\n' "$DIGEST" > "${{ matrix.image }}.txt"
       - uses: actions/upload-artifact@v4
-        if: github.ref_type == 'tag'
         with:
           name: cluster-release-image-${{ matrix.image }}
           path: ${{ matrix.image }}.txt
           if-no-files-found: error
+          overwrite: true
 
-  # Remove registry entries no version uses: commit images (sha-*), build
-  # scratch tags and untagged leftovers. Entries referenced by a version or
-  # latest (including their per-architecture images and SBOM/provenance
-  # attestations) are always kept, as are cosign signatures of kept digests.
+  promote:
+    name: Promote the signed Server and Node indexes
+    if: inputs.promote || (github.event_name == 'workflow_dispatch' && !inputs.acceptance_candidate && inputs.release_tag != '')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    env:
+      SIGNED_ARTIFACT: ${{ inputs.promote_artifact }}
+      MANUAL_TAG: ${{ inputs.release_tag }}
+      PREVIOUS_RELEASE: ${{ inputs.previous_release }}
+    steps:
+      - name: Resolve the approved release tag
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            tag="$MANUAL_TAG"
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+            gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft |
+              jq -e --arg tag "$tag" '.tagName == $tag and .isDraft == false'
+          else
+            [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]
+            [[ "$SIGNED_ARTIFACT" =~ ^release-final-signed-[1-9][0-9]*$ ]]
+            tag="$GITHUB_REF_NAME"
+          fi
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', steps.release.outputs.tag) || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@v4
+        if: github.event_name != 'workflow_dispatch'
+        with:
+          name: ${{ inputs.promote_artifact }}
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        if: github.event_name != 'workflow_dispatch'
+        with:
+          name: release-worktree-verified-${{ inputs.promote_artifact }}
+          path: release-verification
+      - uses: actions/download-artifact@v4
+        if: github.event_name != 'workflow_dispatch'
+        with:
+          name: release-runner-verified-${{ inputs.promote_artifact }}
+          path: release-verification
+      - name: Fetch the published signed cluster catalog for manual restoration
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir release-assets \
+            --pattern cluster-update.json --pattern cluster-update.json.sig
+      - name: Authenticate the cluster catalog and release acceptance
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+            checksum=$(sha256sum release-assets/SHA256SUMS.txt | cut -d ' ' -f 1)
+            jq -e --arg sha "$GITHUB_SHA" --arg tag "$RELEASE_TAG" --arg artifact "$SIGNED_ARTIFACT" \
+              --arg checksum "$checksum" \
+              '. == {sha: $sha, tag: $tag, artifact: $artifact, checksums_sha256: $checksum, default_enabled: true}' \
+              release-verification/worktree-acceptance.json
+            jq -e --arg sha "$GITHUB_SHA" --arg tag "$RELEASE_TAG" --arg artifact "$SIGNED_ARTIFACT" \
+              --arg checksum "$checksum" --arg previous_tag "$PREVIOUS_RELEASE" \
+              '. == {sha: $sha, tag: $tag, artifact: $artifact, checksums_sha256: $checksum, previous_tag: $previous_tag}' \
+              release-verification/runner-acceptance.json
+            (cd release-assets && sha256sum --check --strict SHA256SUMS.txt)
+            node .github/scripts/runner-manifest.mjs release-assets "${RELEASE_TAG#v}" "$GITHUB_REPOSITORY" --verify
+          else
+            node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          import { verifySignature } from './.github/scripts/runner-manifest.mjs';
+          const catalog = readFileSync('release-assets/cluster-update.json');
+          const signature = readFileSync('release-assets/cluster-update.json.sig', 'utf8');
+          const config = JSON.parse(readFileSync('desktop/tauri.conf.json', 'utf8'));
+          verifySignature(catalog, signature, config.plugins.updater.pubkey);
+          assert.equal(`v${JSON.parse(catalog).version}`, process.env.RELEASE_TAG);
+          JS
+          fi
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: sigstore/cosign-installer@v3
+      - name: Promote and recheck the immutable version references
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          readonly catalog=release-assets/cluster-update.json
+          release_sha=$(git rev-parse HEAD)
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then [[ "$release_sha" == "$GITHUB_SHA" ]]; fi
+
+          digest_of() {
+            docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' | jq -er .digest
+          }
+
+          declare -A images digests present
+          for kind in server node; do
+            image="ghcr.io/${GITHUB_REPOSITORY,,}-$kind"
+            ref=$(jq -er --arg field "${kind}_image" '.cluster[$field]' "$catalog")
+            digest="${ref#"$image@"}"
+            [[ "$ref" == "$image@$digest" && "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            images[$kind]=$image
+            digests[$kind]=$digest
+            cosign verify "$ref" \
+              --certificate-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/server-image.yml@refs/tags/$RELEASE_TAG" \
+              --certificate-github-workflow-sha "$release_sha" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+            [[ "$(digest_of "$ref")" == "$digest" ]]
+            docker buildx imagetools inspect "$ref" --raw |
+              jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64", "arm64"]'
+            if existing=$(digest_of "$image:$RELEASE_TAG" 2> inspect-error.txt); then
+              [[ "$existing" == "$digest" ]] || { echo "::error::$image:$RELEASE_TAG differs from its signed catalog"; exit 1; }
+              present[$kind]=yes
+            else
+              grep -Eqi 'not found|manifest_unknown|manifest unknown' inspect-error.txt || { cat inspect-error.txt; exit 1; }
+              present[$kind]=no
+            fi
+          done
+
+          for kind in server node; do
+            image="${images[$kind]}"
+            digest="${digests[$kind]}"
+            if [[ "${present[$kind]}" == no ]]; then
+              move_latest=false
+              if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+                case "$RELEASE_TAG" in
+                  v0.*) move_latest=true ;;
+                  *-*) ;;
+                  *) move_latest=true ;;
+                esac
+              fi
+              # A single existing index is copied without merging. Publish
+              # the immutable version last, so a retry can finish latest first.
+              if [[ "$move_latest" == true ]]; then
+                docker buildx imagetools create --tag "$image:latest" "$image@$digest"
+                [[ "$(digest_of "$image:latest")" == "$digest" ]]
+              fi
+              docker buildx imagetools create --tag "$image:$RELEASE_TAG" "$image@$digest"
+            fi
+            [[ "$(digest_of "$image:$RELEASE_TAG")" == "$digest" ]]
+          done
+
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+            jq -n --arg sha "$release_sha" --arg tag "$RELEASE_TAG" --arg artifact "$SIGNED_ARTIFACT" \
+              --arg server_digest "${digests[server]}" --arg node_digest "${digests[node]}" \
+              '{sha: $sha, tag: $tag, artifact: $artifact, server_digest: $server_digest, node_digest: $node_digest}' \
+              > oci-promotion.json
+          fi
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'workflow_dispatch'
+        with:
+          name: cluster-oci-promoted-${{ inputs.promote_artifact }}
+          path: oci-promotion.json
+          if-no-files-found: error
+          overwrite: true
+
+  # Retain the digests of published and pending release references and
+  # their attestations. Newly pushed manifests can be briefly untagged.
   prune:
-    needs: publish
+    needs: promote
+    if: inputs.promote
     strategy:
       fail-fast: false
       matrix:
@@ -246,9 +428,9 @@ jobs:
           api="/orgs/$OWNER/packages/container/$PACKAGE/versions"
           gh api --paginate "$api?per_page=100" > versions.json
           jq -s 'add' versions.json > all.json
-          # Keep every digest a version tag or latest points at, plus its children.
+          protected='^v[0-9]|^latest$|^candidate-[0-9]+-[0-9]+-(amd64|arm64|index)$'
           : > keep.txt
-          for tag in $(jq -r '.[].metadata.container.tags[] | select(test("^v[0-9]") or . == "latest")' all.json | sort -u); do
+          for tag in $(jq -r --arg protected "$protected" '.[].metadata.container.tags[] | select(test($protected))' all.json | sort -u); do
             raw=$(docker buildx imagetools inspect "$IMAGE:$tag" --raw)
             docker buildx imagetools inspect "$IMAGE:$tag" --format '{{json .Manifest}}' | jq -r '.digest' >> keep.txt
             echo "$raw" | jq -r '.manifests[]?.digest' >> keep.txt
@@ -256,10 +438,11 @@ jobs:
           sort -u keep.txt -o keep.txt
           kept=$(wc -l < keep.txt)
           [ "$kept" -gt 0 ] || { echo "::error::No release images found; refusing to prune"; exit 1; }
-          jq -r --rawfile keep keep.txt '
+          jq -r --arg protected "$protected" --rawfile keep keep.txt '
             ($keep | split("\n") | map(select(length > 0))) as $k
             | .[]
-            | select((.metadata.container.tags | any(test("^v[0-9]") or . == "latest")) | not)
+            | select((.created_at | fromdateiso8601) < (now - 172800))
+            | select((.metadata.container.tags | any(test($protected))) | not)
             | select(.name as $d | $k | index($d) | not)
             | select((.metadata.container.tags | any(
                 test("^sha256-[0-9a-f]{64}[.](sig|att|sbom)$")

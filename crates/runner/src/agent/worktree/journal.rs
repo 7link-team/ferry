@@ -524,6 +524,35 @@ struct Entry {
     never_spawned: bool,
     result: Option<Evidence>,
 }
+impl Entry {
+    fn set_index_outcome(&mut self, outcome: w::IndexOutcome) {
+        self.phase = match outcome {
+            w::IndexOutcome::Applied => "index_applied",
+            w::IndexOutcome::NotApplied => "index_not_applied",
+        }
+        .into();
+        // Older Runners can read an ended entry without new Evidence fields.
+        self.result = Some(Evidence::default());
+    }
+
+    fn index_outcome(&self) -> Option<w::IndexOutcome> {
+        match (self.action.as_str(), self.phase.as_str()) {
+            ("index_update", "index_applied") => Some(w::IndexOutcome::Applied),
+            ("index_update", "index_not_applied") => Some(w::IndexOutcome::NotApplied),
+            _ => None,
+        }
+    }
+
+    fn inspect_result(&self, response: &mut Response, result: &Evidence) {
+        response.outcome = Some("ended".into());
+        if let Some(outcome) = self.index_outcome() {
+            response.index_outcome = Some(outcome);
+        } else {
+            response.result = Some(result.clone());
+        }
+    }
+}
+
 fn key(action: &str, id: &str) -> String {
     format!("{}:{id}", if action == "turn" { "turn" } else { "git" })
 }
@@ -756,6 +785,7 @@ impl Job {
                 | "relink"
                 | "unlock"
                 | "finish"
+                | index::PHASE
         ))
     }
     pub fn exclusive(&self) -> Result<()> {
@@ -858,6 +888,22 @@ impl Job {
     pub fn end(&self, result: Evidence) -> Result<()> {
         self.complete(result, false)
     }
+    pub fn end_index(&self, outcome: w::IndexOutcome) -> Result<()> {
+        update(&self.state, |b| {
+            let entry = b.entries.get_mut(&self.key).context("unknown")?;
+            ensure!(
+                entry.action == "index_update"
+                    && entry.phase == index::PHASE
+                    && entry.generation == self.generation
+                    && !entry.sealed
+                    && entry.result.is_none()
+                    && entry.owner == self.owner,
+                "unknown"
+            );
+            entry.set_index_outcome(outcome);
+            Ok(())
+        })
+    }
     pub fn not_spawned(&self) -> Result<()> {
         self.complete(
             Evidence {
@@ -904,7 +950,7 @@ pub(super) fn replay(
     id: &str,
     generation: i64,
     fingerprint: &str,
-) -> Result<Option<Evidence>> {
+) -> Result<Option<(Evidence, Option<w::IndexOutcome>)>> {
     let b = load(state)?;
     let Some(entry) = b.entries.get(&key(action, id)) else {
         return Ok(None);
@@ -917,7 +963,13 @@ pub(super) fn replay(
             && entry.fingerprint == fingerprint,
         "mismatch"
     );
-    Ok(Some(entry.result.clone().context("unknown")?))
+    let result = entry.result.clone().context("unknown")?;
+    let index_outcome = entry.index_outcome();
+    ensure!(
+        entry.action != "index_update" || index_outcome.is_some() || result.error_code.is_some(),
+        "unknown"
+    );
+    Ok(Some((result, index_outcome)))
 }
 pub(super) fn inspect(
     state: &Path,
@@ -930,7 +982,7 @@ pub(super) fn inspect(
     ensure!(
         matches!(
             action,
-            "create" | "commit" | "remove" | "turn" | "recycle" | "restore"
+            "create" | "commit" | "remove" | "turn" | "recycle" | "restore" | "index_update"
         ) && positive(id)
             && generation > 0,
         "mismatch"
@@ -956,8 +1008,7 @@ pub(super) fn inspect(
             if let Some(result) = &e.result
                 && root.is_ok()
             {
-                response.result = Some(result.clone());
-                response.outcome = Some("ended".into());
+                e.inspect_result(&mut response, result);
             } else if e.phase == "started" && root.as_ref().is_err_and(|e| e.to_string() == "busy")
             {
                 response.outcome = Some("running".into());
@@ -997,6 +1048,26 @@ pub(super) fn inspect(
                         return Ok(response);
                     };
                     _resources = Some(locks);
+                }
+                if action == "index_update"
+                    && e.phase == index::PHASE
+                    && let Ok(outcome) = index::recover(&record, id)
+                {
+                    update(state, |b| {
+                        let entry = b.entries.get_mut(&key).context("unknown")?;
+                        ensure!(
+                            !entry.sealed
+                                && entry.result.is_none()
+                                && entry.phase == index::PHASE
+                                && entry.action == action
+                                && entry.owner == *owner
+                                && generation >= entry.generation,
+                            "unknown"
+                        );
+                        entry.generation = generation;
+                        entry.set_index_outcome(outcome);
+                        Ok(())
+                    })?;
                 }
                 if matches!(action, "recycle" | "restore") {
                     update(state, |b| {
@@ -1090,8 +1161,7 @@ pub(super) fn inspect(
         if e.sealed && seal {
             response.outcome = Some("not_started".into());
         } else if let Some(result) = &e.result {
-            response.outcome = Some("ended".into());
-            response.result = Some(result.clone());
+            e.inspect_result(&mut response, result);
         } else if e.phase == "started" && root.as_ref().is_err_and(|err| err.to_string() == "busy")
         {
             response.outcome = Some("running".into());

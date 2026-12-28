@@ -181,9 +181,9 @@ async fn only_running_replicas_the_schema_excludes_are_reported() {
     .await;
     let modern = format!(r#"{{"version":"{CURRENT}","{WORKER_FLAG}":true,"hostname":"peer"}}"#);
     worker(&db, 4, now, &modern).await;
-    // The last release cannot check for itself: a danger only when migrating.
-    let released = r#"{"version":"0.20.0-alpha","hostname":"released"}"#;
-    worker(&db, 5, now, released).await;
+    // A compatible replica without schema fencing is a danger only when migrating.
+    let released = format!(r#"{{"version":"{OLDEST_COMPATIBLE}","hostname":"released"}}"#);
+    worker(&db, 5, now, &released).await;
     let beating = db.clone();
     let task = tokio::spawn(async move {
         for step in 1..40 {

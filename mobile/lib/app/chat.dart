@@ -19,6 +19,7 @@ import '../features/conversations/composer/composer.dart';
 import '../features/conversations/composer/media.dart';
 import '../features/conversations/data/conversation_repository.dart';
 import '../features/conversations/data/timeline.dart';
+import '../features/conversations/terminal/screen.dart';
 import '../features/conversations/ui/conversation_list_screen.dart';
 import '../features/conversations/ui/conversation_screen.dart';
 import '../features/conversations/worktrees/worktrees.dart';
@@ -94,11 +95,45 @@ Map<String, ChatAgent> chatAgents(Json agents, Json nodes) {
 class ChatListPage extends ConsumerWidget {
   const ChatListPage({super.key});
   @override
-  Widget build(BuildContext context, WidgetRef ref) => ConversationListScreen(
-    agents: ref.watch(_agents).value?.agents ?? const {},
-    treeHosts: ref.watch(_agents).value?.trees ?? const {},
-    onOpen: (id) => context.push(Routes.conversation(id)),
-  );
+  Widget build(BuildContext context, WidgetRef ref) {
+    final scope = ref.watch(activeScopeProvider);
+    final permissions = ref.watch(activeWorkspaceProvider)?.permissions;
+    final available =
+        scope != null &&
+        permissions?.contains('hosts.terminal') == true &&
+        ref.watch(terminalCapabilityProvider(scope)).value == true;
+    final canCreate =
+        available &&
+        permissions?.containsAll(const {
+              'conversations.create',
+              'conversations.run',
+              'ai-agents.read',
+              'ai-agents.use',
+            }) ==
+            true;
+    final agents = ref.watch(_agents).value;
+    return ConversationListScreen(
+      agents: agents?.agents ?? const {},
+      treeHosts: agents?.trees ?? const {},
+      terminalAvailable: available,
+      onOpen: (id) => context.push(Routes.conversation(id)),
+      onCreateTerminal: canCreate
+          ? () async {
+              final api = ref.read(apiClientProvider(scope.serverId));
+              final id = await AppSheet.show<String>(
+                context,
+                initialSize: .8,
+                child: CreateTerminalConversation(api: api, scope: scope),
+              );
+              if (id != null &&
+                  context.mounted &&
+                  ref.read(activeScopeProvider) == scope) {
+                context.push(Routes.conversationTerminal(id));
+              }
+            }
+          : null,
+    );
+  }
 }
 
 /// Pops with true once a new message was sent, so a caller can record that an
@@ -125,7 +160,8 @@ class _ChatPageState extends ConsumerState<ChatPage> {
         ref.watch(conversationRepositoryProvider(scope))
             as LiveConversationRepository;
     final api = ref.watch(apiClientProvider(scope.serverId));
-    final base = '/workspaces/${scope.workspaceId}/conversations/${widget.id}';
+    final roomId = widget.id;
+    final base = '/workspaces/${scope.workspaceId}/conversations/$roomId';
     return PopScope<Object?>(
       canPop: false,
       onPopInvokedWithResult: (popped, _) {
@@ -133,13 +169,18 @@ class _ChatPageState extends ConsumerState<ChatPage> {
         context.canPop() ? context.pop(sent) : context.go(Routes.conversations);
       },
       child: ConversationScreen(
-        conversationId: widget.id,
-        rowBuilder: (context, row) => _row(context, row, repository),
+        conversationId: roomId,
+        rowBuilder: (context, row) =>
+            _row(context, row, repository, scope, roomId),
         messageBuilder: (context, message) => _message(message, api, base),
         onReply: (message) => setState(() => reply = message),
         edit: repository.edit,
         retract: repository.retract,
         continueDecision: repository.continueDecision,
+        continueMissingSession: (room, turn) async {
+          await repository.continueMissingSession(room, turn);
+          sent = true;
+        },
         composerBuilder: (context, view, online) => Composer(
           scope: scope,
           view: view,
@@ -152,15 +193,9 @@ class _ChatPageState extends ConsumerState<ChatPage> {
           ),
           pick: pickComposerMedia,
           startRecording: startComposerRecording,
-          upload: (file, progress) => repository.drafts.staging.withUploadFile(
-            file,
-            (path) => api.upload(
-              '$base/files',
-              filePath: path,
-              fileName: file.name,
-              onProgress: progress,
-            ),
-          ),
+          upload: (file, progress) =>
+              repository.uploadAttachment(widget.id, file, progress),
+          cancelUpload: (file) => repository.cancelAttachment(widget.id, file),
           reply: reply,
           onReplyCleared: () => setState(() => reply = null),
           targets: [
@@ -184,25 +219,26 @@ class _ChatPageState extends ConsumerState<ChatPage> {
   static bool _open(Decision d) =>
       d.allowed == null && d.resolved == null && !d.endedUndecided;
 
-  Widget _message(ChatMessage message, ApiClient api, String base) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    spacing: 6,
-    children: [
-      if (message.text.isNotEmpty) ChatMarkdown(message.text, onLink: _link),
-      for (final file in message.attachments)
-        AttachmentPreview(
-          attachment: file,
-          imageLoader: (id, name) =>
-              _RemoteImage(api: api, path: '$base/files/$id', id: id),
-          onOpen: (file) => _share(api, base, file),
+  Widget _message(ChatMessage message, ApiClient api, String base) =>
+      ChatMessageContent(
+        message: message,
+        endpoint: base,
+        onLink: _link,
+        imageLoader: (id, name) => _RemoteImage(
+          key: ValueKey('$base/files/$id'),
+          api: api,
+          path: '$base/files/$id',
+          id: id,
         ),
-    ],
-  );
+        onOpen: (file) => _share(api, base, file),
+      );
 
   Widget _row(
     BuildContext context,
     TimelineRow row,
     LiveConversationRepository repository,
+    ServerScope scope,
+    String roomId,
   ) => switch (row) {
     TextRow() => ChatMarkdown(row.text, onLink: _link),
     SteerRow() => StatusLabel(icon: Icons.bolt_outlined, label: row.text),
@@ -219,11 +255,20 @@ class _ChatPageState extends ConsumerState<ChatPage> {
       output: row.output,
       duration: row.durationMs,
       sequence: row.outputSequence,
-      loadFull: (sequence) => repository.fullEvent(widget.id, sequence),
+      loadFull: (sequence) => repository.fullEvent(roomId, sequence),
+      wrapDetail: (child) {
+        final owner = GoRouterState.of(context);
+        return _ChatToolSheet(
+          pageKey: owner.pageKey,
+          matchedLocation: owner.matchedLocation,
+          scope: scope,
+          child: child,
+        );
+      },
     ),
     ToolGroupRow() => ToolRunGroup(
       events: row.events,
-      loadFull: (sequence) => repository.fullEvent(widget.id, sequence),
+      loadFull: (sequence) => repository.fullEvent(roomId, sequence),
     ),
   };
 
@@ -264,6 +309,47 @@ Future<void> exportFile(
   await SharePlus.instance.share(
     ShareParams(files: [XFile(path)], fileNameOverrides: [p.basename(name)]),
   );
+}
+
+class _ChatToolSheet extends ConsumerWidget {
+  const _ChatToolSheet({
+    required this.pageKey,
+    required this.matchedLocation,
+    required this.scope,
+    required this.child,
+  });
+
+  final ValueKey<String> pageKey;
+  final String matchedLocation;
+  final ServerScope scope;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final sameScope = ref.watch(activeScopeProvider) == scope;
+    final delegate = GoRouter.of(context).routerDelegate;
+    return ListenableBuilder(
+      listenable: delegate,
+      builder: (context, _) {
+        final location = delegate.currentConfiguration;
+        if (sameScope &&
+            location.isNotEmpty &&
+            location.last.pageKey == pageKey &&
+            location.last.matchedLocation == matchedLocation) {
+          return child;
+        }
+        final sheet = ModalRoute.of(context);
+        // A root sheet can stay under a newly pushed page. Remove only this
+        // route so Back cannot reveal the previous room's output.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (context.mounted && sheet != null && sheet.isActive) {
+            sheet.navigator?.removeRoute(sheet);
+          }
+        });
+        return const SizedBox.shrink();
+      },
+    );
+  }
 }
 
 /// Reports a successful send; everything else goes straight through.
@@ -316,7 +402,14 @@ class _Tracked implements ConversationRepository {
     String turnId,
     String requestId, {
     required bool allow,
-  }) => _inner.decide(id, turnId, requestId, allow: allow);
+    String instruction = '',
+  }) => _inner.decide(
+    id,
+    turnId,
+    requestId,
+    allow: allow,
+    instruction: instruction,
+  );
   @override
   Future<void> resolveDecision(
     String id,
@@ -371,7 +464,12 @@ Future<String> _fetch(ApiClient api, String path, String id) {
 }
 
 class _RemoteImage extends StatefulWidget {
-  const _RemoteImage({required this.api, required this.path, required this.id});
+  const _RemoteImage({
+    super.key,
+    required this.api,
+    required this.path,
+    required this.id,
+  });
   final ApiClient api;
   final String path, id;
   @override

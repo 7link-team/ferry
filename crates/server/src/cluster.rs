@@ -154,6 +154,10 @@ pub struct WorktreeInfo {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_agent_worktree_result_diff: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_agent_worktree_status: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_agent_worktree_index: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_agent_worktree_search: bool,
     #[serde(default)]
     pub supports_agent: bool,
@@ -173,6 +177,9 @@ pub struct RunnerInfo {
     // from an earlier node must also omit the entire unnegotiated extension.
     #[serde(flatten, skip_serializing_if = "WorktreeInfo::unsupported")]
     pub worktree: WorktreeInfo,
+    // The same registration fingerprint also authenticates ordinary machine sessions.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub runner_registration: String,
     #[serde(default)]
     pub supports_process_timezone: bool,
     #[serde(default)]
@@ -186,7 +193,11 @@ pub struct RunnerInfo {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_agent_live_output: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_agent_codex_goal: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub terminal_v1: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_installation_id: Option<String>,
     #[serde(default)]
     pub supports_agent_reconnect: bool,
     pub managed: bool,
@@ -198,6 +209,18 @@ pub struct RunnerInfo {
     #[serde(default)]
     pub failed_reason: Option<String>,
 }
+impl RunnerInfo {
+    pub(crate) fn registration(&self) -> &str {
+        if !self.runner_registration.is_empty() {
+            &self.runner_registration
+        } else if self.worktree.supports_agent_worktree {
+            &self.worktree.registration
+        } else {
+            ""
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct SessionRoute {
     pub host: String,
@@ -288,6 +311,13 @@ impl Cluster {
         match &self.transport {
             Transport::Nats(broker) => Ok(&broker.coordination),
             Transport::Direct(_) => Err(unavailable()),
+        }
+    }
+
+    pub(crate) fn direct_node(&self) -> Option<&ownership::Node> {
+        match &self.transport {
+            Transport::Direct(direct) => Some(&direct.node),
+            Transport::Nats(_) => None,
         }
     }
 
@@ -850,6 +880,10 @@ impl Cluster {
 
 /// Every fresh worker record must affirm support, including our own.
 pub(crate) async fn servers_advertise_terminal(s: &AppState) -> Result<bool> {
+    servers_advertise(s, "terminal_v1").await
+}
+
+pub(crate) async fn servers_advertise(s: &AppState, flag: &str) -> Result<bool> {
     use crate::entities::worker_ids;
     use sea_orm::{
         ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter,
@@ -869,7 +903,7 @@ pub(crate) async fn servers_advertise_terminal(s: &AppState) -> Result<bool> {
                 .info
                 .as_deref()
                 .and_then(|info| serde_json::from_str::<Value>(info).ok())
-                .is_some_and(|info| info["terminal_v1"].as_bool() == Some(true))
+                .is_some_and(|info| info[flag].as_bool() == Some(true))
         }))
 }
 
@@ -896,18 +930,17 @@ pub(crate) async fn target_advertises_terminal(
         || !info.terminal_v1
         || !info.ready
         || info
-            .worktree
-            .installation_id
+            .terminal_installation_id
             .as_deref()
             .is_none_or(str::is_empty)
-        || info.worktree.registration.is_empty()
+        || info.registration().is_empty()
         || !cluster.node_alive(&owner.node).await?
     {
         return Ok(false);
     }
     Ok(hosts::Entity::find_by_id(i64::from(host))
         .filter(hosts::Column::WorkspaceId.eq(workspace))
-        .filter(hosts::Column::RunnerKeyHash.eq(&info.worktree.registration))
+        .filter(hosts::Column::RunnerKeyHash.eq(info.registration()))
         .filter(hosts::Column::Connection.eq("runner"))
         .filter(cluster.fence_condition(&host.to_string(), &owner.fence))
         .one(&s.db)
@@ -956,7 +989,7 @@ pub(crate) fn terminal_enabled(_s: &AppState) -> bool {
     {
         return true;
     }
-    crate::terminal_conversations::TERMINAL_V1
+    crate::terminal_conversations::enabled()
 }
 
 /// Hold the current Runner ownership row through a terminal transaction.
@@ -1221,6 +1254,49 @@ pub async fn bridge(mut left: Socket, mut right: Socket) {
 mod tests {
     use super::*;
     use crate::state::WakeKind::{Event, State};
+
+    #[tokio::test]
+    async fn terminal_requires_explicit_support_from_each_fresh_worker() {
+        use crate::entities::worker_ids;
+        use sea_orm::{ActiveModelTrait, EntityTrait, Set};
+
+        let (_dir, s) = crate::agents::tests::setup().await;
+        let register = |worker_id, instance_id: String, info| worker_ids::ActiveModel {
+            worker_id: Set(worker_id),
+            instance_id: Set(instance_id),
+            heartbeat_at: Set(crate::db::now()),
+            info: Set(info),
+        };
+        assert!(!servers_advertise_terminal(&s).await.unwrap());
+        register(
+            1,
+            s.instance_id.clone(),
+            Some(r#"{"terminal_v1":true}"#.into()),
+        )
+        .insert(&s.db)
+        .await
+        .unwrap();
+        assert!(servers_advertise_terminal(&s).await.unwrap());
+        register(2, "old-worker".into(), Some(r#"{}"#.into()))
+            .insert(&s.db)
+            .await
+            .unwrap();
+        assert!(!servers_advertise_terminal(&s).await.unwrap());
+        worker_ids::ActiveModel {
+            worker_id: Set(2),
+            info: Set(Some(r#"{"terminal_v1":false}"#.into())),
+            ..Default::default()
+        }
+        .update(&s.db)
+        .await
+        .unwrap();
+        assert!(!servers_advertise_terminal(&s).await.unwrap());
+        worker_ids::Entity::delete_by_id(2)
+            .exec(&s.db)
+            .await
+            .unwrap();
+        assert!(servers_advertise_terminal(&s).await.unwrap());
+    }
 
     #[tokio::test]
     async fn p1_bus_local_filters_and_fans_out_without_replay() {

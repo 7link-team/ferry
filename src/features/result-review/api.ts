@@ -127,7 +127,7 @@ export const reviewApi = {
   diff: (workspace: string, id: string, number: number) => api<DiffSnapshot>(`${one(workspace, id)}/revisions/${number}`),
   loadRevision: (workspace: string, id: string, body: { version: number; source_id?: string }) =>
     api<RevisionResult>(`${one(workspace, id)}/revisions`, json("POST", body)),
-  addComment: (workspace: string, id: string, body: { client_key: string; revision_id: string; anchor: AnchorRange; body: string }) =>
+  addComment: (workspace: string, id: string, body: { client_key: string; revision_id: string; anchor: AnchorRange | null; body: string }) =>
     api<ReviewComment>(`${one(workspace, id)}/comments`, json("POST", body)),
   changeComment: (workspace: string, id: string, comment: string, body: CommentPatch) =>
     api<ReviewComment>(`${one(workspace, id)}/comments/${encodeURIComponent(comment)}`, json("PATCH", body)),

@@ -55,7 +55,7 @@ async fn own_scope(
     Ok((current, c))
 }
 
-pub(super) async fn version(conn: &impl ConnectionTrait, id: Id, user: Id) -> Result<i64> {
+async fn version(conn: &impl ConnectionTrait, id: Id, user: Id) -> Result<i64> {
     Ok(rows::Entity::find_by_id((i64::from(id), i64::from(user)))
         .select_only()
         .column(rows::Column::Version)

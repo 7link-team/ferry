@@ -486,7 +486,7 @@ pub(super) fn head(r: &Record) -> Result<String> {
     Ok(h)
 }
 #[cfg(target_os = "linux")]
-fn rename(from: &File, old: &str, to: &File, new: &str, replace: bool) -> Result<()> {
+pub(super) fn rename(from: &File, old: &str, to: &File, new: &str, replace: bool) -> Result<()> {
     use std::os::fd::AsRawFd;
     let old = std::ffi::CString::new(old)?;
     let new = std::ffi::CString::new(new)?;
@@ -511,10 +511,10 @@ fn rename(from: &File, old: &str, to: &File, new: &str, replace: bool) -> Result
     Ok(())
 }
 #[cfg(not(target_os = "linux"))]
-fn rename(_: &File, _: &str, _: &File, _: &str, _: bool) -> Result<()> {
+pub(super) fn rename(_: &File, _: &str, _: &File, _: &str, _: bool) -> Result<()> {
     bail!("unsupported")
 }
-fn unlink(dir: &File, name: &str) -> Result<()> {
+pub(super) fn unlink(dir: &File, name: &str) -> Result<()> {
     #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsRawFd;

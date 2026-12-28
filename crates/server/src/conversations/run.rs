@@ -901,7 +901,9 @@ async fn append_with_policy(
     let (tx, mut current, mut c) = leased(s, row, owner).await?;
     let tree = Box::pin(admission::dispatch(&tx, &current)).await?;
     let kind = match &event {
-        Event::Approval { .. } | Event::DecisionSent { .. } => WakeKind::State,
+        Event::Approval { .. } | Event::DecisionSent { .. } | Event::NativeGoal { .. } => {
+            WakeKind::State
+        }
         Event::Tool { name, state, .. } if name == "approval" && state == "expired" => {
             WakeKind::State
         }
@@ -951,6 +953,27 @@ pub(super) async fn record_event(
     }
     if matches!(event, Event::ToolOutputs { .. }) {
         return Err(invalid());
+    }
+    if let Event::NativeGoal {
+        native_session_id,
+        mut goal,
+    } = event
+    {
+        if let (Some(tree), Some(value)) = (tree, goal.as_mut()) {
+            let mut public = serde_json::to_value(&*value).map_err(|_| invalid())?;
+            worktrees::public_event(&mut public, tree, current)?;
+            *value = serde_json::from_value(public).map_err(|_| invalid())?;
+        }
+        super::native_goals::record(tx, c, current, &native_session_id, goal.as_ref()).await?;
+        return Ok(None);
+    }
+    if let Event::Session {
+        native_session_id, ..
+    } = &event
+        && !current.native_session_id.is_empty()
+        && current.native_session_id != *native_session_id
+    {
+        super::native_goals::bind(tx, c, current, native_session_id).await?;
     }
     super::step_outputs::close_event(tx, current.id, &event).await?;
     let mut public_event = serde_json::to_value(&event).map_err(|_| invalid())?;
@@ -1312,6 +1335,7 @@ pub(super) async fn heartbeat(
         current.into_active_model().reset_all().update(&tx).await?;
     }
     tx.commit().await?;
+    s.monitor.record_conversation_lease_renewal();
     Ok((cancel, inputs))
 }
 /// "{cli} failed on {host}" for a private conversation's bound host; a group
@@ -1752,8 +1776,11 @@ pub(super) async fn execute(s: AppState, id: Id, stop: watch::Receiver<bool>) ->
         return Ok(());
     };
     let api_token = row.api_token_origin != 0;
-    crate::members::ownership::with_token_origin(api_token, execute_claimed(s, row, c, owner, stop))
-        .await
+    crate::members::ownership::with_token_origin(
+        api_token,
+        Box::pin(execute_claimed(s, row, c, owner, stop)),
+    )
+    .await
 }
 
 async fn execute_claimed(
@@ -1933,6 +1960,7 @@ async fn execute_claimed(
                 )
                 .await,
                 live_output_secrets: Default::default(),
+                codex_goal: runtime == ferry_protocol::agent::Runtime::Codex,
                 claude_background: claude.then_some(if human_started && delegation.is_none() {
                     ClaudeBackground::Human
                 } else {
@@ -2316,11 +2344,8 @@ async fn deliver_files(
     if produced.is_empty() {
         return Ok(());
     }
-    let mut attachments = Vec::new();
-    for file in &produced {
-        attachments.push(files::produced(s, row, file).await?);
-    }
-    attach_reply_files(s, row, owner, attachments).await?;
+    let prepared = files::prepare_produced(s, row, &produced).await?;
+    attach_reply_files(s, row, owner, &prepared).await?;
     agent_files::remove(channel, workdir, &produced).await;
     Ok(())
 }
@@ -2329,10 +2354,11 @@ async fn attach_reply_files(
     s: &AppState,
     row: &turns::Model,
     owner: &str,
-    attachments: Vec<Attachment>,
+    prepared: &files::PreparedFiles,
 ) -> Result<()> {
     let (tx, current, c) = leased(s, row, owner).await?;
     let execution = groups::execution(&tx, &current, c).await?;
+    let attachments = prepared.attach(s, &tx).await?;
     messages::attach_files(&tx, &current, &execution, s.next_id()?.into(), attachments).await?;
     worktrees::bump(&tx, row.conversation_id).await?;
     tx.commit().await?;
@@ -2469,7 +2495,7 @@ fn queue_run_inputs(
 mod write_tests {
     use super::*;
     use crate::conversations::tests::{seeded, sent};
-    use crate::entities::ai_chat_messages as chat;
+    use crate::entities::{ai_chat_files as chat_files, ai_chat_messages as chat};
     use futures::FutureExt;
 
     #[test]
@@ -3349,7 +3375,7 @@ mod write_tests {
 
     #[tokio::test]
     async fn p1_write_commit_sqlite() {
-        let (_dir, s, id) = seeded().await;
+        let (dir, s, id) = seeded().await;
         let turn = sent(&s, id, "commit").await;
         let mut wakes = s.subscribe_conversation(id.into());
         let (row, _, owner) = claim(&s, turn).await.unwrap().unwrap();
@@ -3382,10 +3408,56 @@ mod write_tests {
             .unwrap()
             .unwrap()
             .version;
-        let file = serde_json::from_value(json!({"name":"report.txt","text":"report"})).unwrap();
-        attach_reply_files(&s, &row, &owner, vec![file])
+        let reports = ["report.txt", "duplicate.txt"].map(|name| {
+            let content = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+            std::fs::write(content.path(), b"report").unwrap();
+            crate::workflows::agent_files::Collected {
+                path: name.into(),
+                name: name.into(),
+                mime: "text/plain",
+                content: content.into_temp_path(),
+                size: 6,
+            }
+        });
+        let files = chat_files::Entity::find().filter(chat_files::Column::ConversationId.eq(id));
+        let prepared = files::prepare_produced(&s, &row, &reports).await.unwrap();
+        assert!(files.clone().all(&s.db).await.unwrap().is_empty());
+        s.db.execute_unprepared("CREATE TRIGGER fail_reply BEFORE UPDATE ON ai_chat_messages WHEN NEW.role = 'assistant' BEGIN SELECT RAISE(ABORT, 'rollback'); END").await.unwrap();
+        assert!(
+            attach_reply_files(&s, &row, &owner, &prepared)
+                .await
+                .is_err()
+        );
+        assert!(files.clone().all(&s.db).await.unwrap().is_empty());
+        assert!(wakes.recv().now_or_never().is_none());
+        s.db.execute_unprepared("DROP TRIGGER fail_reply")
             .await
             .unwrap();
+        attach_reply_files(&s, &row, &owner, &prepared)
+            .await
+            .unwrap();
+        let visible = files.all(&s.db).await.unwrap();
+        assert_eq!(visible.len(), 2);
+        assert_eq!(visible[0].asset_id, visible[1].asset_id);
+        let reply = chat::Entity::find()
+            .filter(chat::Column::ConversationId.eq(id))
+            .filter(chat::Column::TurnId.eq(row.id))
+            .filter(chat::Column::Role.eq("assistant"))
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        let published: Vec<Attachment> = serde_json::from_str(&reply.attachments).unwrap();
+        assert_eq!(published.len(), 2);
+        assert_ne!(published[0].file_id, published[1].file_id);
+        for (attachment, report) in published.iter().zip(&reports) {
+            assert_eq!(attachment.name, report.name);
+            assert!(
+                visible
+                    .iter()
+                    .any(|file| attachment.file_id == Some(file.id.into()))
+            );
+        }
         assert_eq!(
             conversations::Entity::find_by_id(id)
                 .one(&s.db)

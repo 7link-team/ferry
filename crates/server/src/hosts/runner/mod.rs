@@ -105,11 +105,14 @@ struct Live {
     supports_native_questions: bool,
     supports_claude_background: bool,
     supports_agent_live_output: bool,
+    supports_agent_codex_goal: bool,
     supports_agent_reconnect: bool,
     supports_agent_worktree: bool,
     supports_agent_worktree_recycle: bool,
     supports_agent_worktree_evidence: bool,
     supports_agent_worktree_result_diff: bool,
+    supports_agent_worktree_status: bool,
+    supports_agent_worktree_index: bool,
     supports_agent_worktree_search: bool,
     installation_id: Option<String>,
     /// Lists and reads the CLIs' own sessions (`SessionKind::NativeSessions`).
@@ -163,6 +166,21 @@ pub(crate) async fn worktree_result_diff_capability(
     .await
 }
 
+pub(crate) async fn worktree_index_capability(
+    s: &AppState,
+    host: &hosts::Model,
+    installation: &str,
+) -> Result<Option<bool>> {
+    worktree_capability(
+        s,
+        host,
+        installation,
+        |info| info.supports_agent_worktree_index,
+        |reg| reg.supports_agent_worktree_index,
+    )
+    .await
+}
+
 pub(crate) fn result_diff_upgrade() -> ApiError {
     ApiError::localized(
         StatusCode::CONFLICT,
@@ -187,7 +205,7 @@ async fn worktree_capability(
         };
         Ok(owner.info.map(|info| {
             i64::from(owner.workspace) == host.workspace_id
-                && info.worktree.registration == host.runner_key_hash
+                && info.registration() == host.runner_key_hash
                 && info.worktree.installation_id.as_deref() == Some(installation)
                 && cluster_supports(&info.worktree)
         }))

@@ -227,6 +227,7 @@
   "workflow.agentCause.cli_request_failed": "CLI 拒絕了協定請求",
   "workflow.agentCause.prompt_unconfirmed": "CLI 未確認收到提示詞，請先檢查對話再傳送",
   "workflow.agentCause.handshake_timeout": "CLI 未在時限內回應初始交握",
+  "workflow.agentCause.native_session_missing": "CLI 找不到已儲存的工作階段",
   "workflow.agentCause.context_too_long": "輸入內容超過模型上限",
   "workflow.agentCause.usage_limit": "帳號用量已達上限",
   "workflow.agentCause.rate_limited": "模型服務限流",

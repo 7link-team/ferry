@@ -522,6 +522,7 @@ async fn a_plan_outlives_its_connection_and_a_rejection() {
         server: format!("http://{}", listener.local_addr().unwrap()),
         token: Some("fixture-token".into()),
         state_dir: lab.dir.path().into(),
+        terminal_conversations: false,
     };
     let (_stop, stopped) = tokio::sync::watch::channel(false);
     let running = tokio::spawn(crate::runtime::run_with_cluster(

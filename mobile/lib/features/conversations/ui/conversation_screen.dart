@@ -9,10 +9,11 @@ import '../../../contracts/conversations.dart';
 import '../../../contracts/json.dart';
 import '../../../core/design/design.dart';
 import '../../../rendering/rendering.dart'
-    show commandText, executionStatusLabel, toolLabel;
+    show commandText, executionStatusLabel, hasInlineGeneratedImage, toolLabel;
 import '../data/execution_view.dart';
 import '../data/native_questions.dart';
 import '../data/timeline.dart';
+import 'approval_fields.dart';
 import 'chat_common.dart';
 import 'question_fields.dart';
 import '../worktrees/panel.dart';
@@ -21,6 +22,16 @@ import '../worktrees/worktrees.dart';
 part 'requests.dart';
 part 'history.dart';
 part 'execution_history.dart';
+
+class _RoomDisclosures {
+  final messages = <String, bool>{};
+  final execution = <String, bool>{};
+}
+
+final _roomDisclosuresProvider = Provider(
+  (ref) => <(ServerScope, String, bool), _RoomDisclosures>{},
+);
+const _maxRememberedRooms = 32;
 
 class ConversationScreen extends ConsumerWidget {
   const ConversationScreen({
@@ -34,6 +45,7 @@ class ConversationScreen extends ConsumerWidget {
     this.edit,
     this.retract,
     this.continueDecision,
+    this.continueMissingSession,
     this.shared = false,
   }) : assert((composer == null) != (composerBuilder == null));
   final String conversationId;
@@ -46,6 +58,7 @@ class ConversationScreen extends ConsumerWidget {
   final Future<void> Function(String, String, String, int)? edit;
   final Future<void> Function(String, String, int)? retract;
   final Future<void> Function(String, String, String, Draft)? continueDecision;
+  final Future<void> Function(String, String)? continueMissingSession;
 
   /// Guest channel adapters must also supply a chat-only composer and repository.
   final bool shared;
@@ -57,14 +70,22 @@ class ConversationScreen extends ConsumerWidget {
       key: ValueKey((conversationId, access.repository, shared)),
       access: access,
       options: this,
+      rememberedDisclosures: ref.watch(_roomDisclosuresProvider),
     ),
   );
 }
 
 class _Room extends StatefulWidget {
-  const _Room({super.key, required this.access, required this.options});
+  const _Room({
+    super.key,
+    required this.access,
+    required this.options,
+    required this.rememberedDisclosures,
+  });
   final ChatAccess access;
   final ConversationScreen options;
+  final Map<(ServerScope, String, bool), _RoomDisclosures>
+  rememberedDisclosures;
   @override
   State<_Room> createState() => _RoomState();
 }
@@ -74,7 +95,7 @@ class _RoomState extends State<_Room> {
   ConversationView? view;
   int snapshot = 0;
   Object? failure;
-  bool typing = false, loadingEarlier = false;
+  bool typing = false, loadingEarlier = false, continuingMissingSession = false;
   Map<String, bool> sentDecisions = const {};
   Map<String, _TurnExecution> runs = const {};
   String get id => widget.options.conversationId;
@@ -87,6 +108,18 @@ class _RoomState extends State<_Room> {
   bool get live =>
       widget.access.online == true && view?.stale == false && failure == null;
   bool get actions => !shared && live && writable;
+
+  _RoomDisclosures _disclosures() {
+    final remembered = widget.rememberedDisclosures;
+    final key = (widget.access.scope, id, shared);
+    final room = remembered.remove(key) ?? _RoomDisclosures();
+    remembered[key] = room;
+    if (remembered.length > _maxRememberedRooms) {
+      remembered.remove(remembered.keys.first);
+    }
+    return room;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -151,6 +184,36 @@ class _RoomState extends State<_Room> {
     } catch (e) {
       if (mounted) Toast.show(context, AppStrings.of(context).t(chatError(e)));
     }
+  }
+
+  bool canContinueMissingSession(Turn turn) {
+    final detail = view?.detail;
+    final owner = widget.access.scope.userId;
+    final permissions = widget.access.permissions;
+    return !shared &&
+        widget.options.continueMissingSession != null &&
+        detail?.str('kind') == 'private' &&
+        detail?.str('state') == 'interrupted' &&
+        detail?.str('owner_id') == owner &&
+        detail?.turns.lastOrNull?.id == turn.id &&
+        turn.ownerId == owner &&
+        turn.state == 'failed' &&
+        turn.canContinueMissingSession &&
+        permissions.contains('conversations.run') &&
+        permissions.contains('conversations.update');
+  }
+
+  Future<void> continueMissingSession(Turn turn) async {
+    final submit = widget.options.continueMissingSession;
+    if (submit == null ||
+        !live ||
+        continuingMissingSession ||
+        !canContinueMissingSession(turn)) {
+      return;
+    }
+    setState(() => continuingMissingSession = true);
+    await run(() => submit(id, turn.id));
+    if (mounted) setState(() => continuingMissingSession = false);
   }
 
   Future<void> earlier() async {
@@ -258,6 +321,7 @@ class _RoomState extends State<_Room> {
   Widget build(BuildContext context) {
     final t = AppStrings.of(context).t;
     final current = view;
+    final disclosures = current == null ? null : _disclosures();
     final status = chatError(failure) == 'mobile.expired'
         ? ConnectionStatus.expired
         : widget.access.online == false ||
@@ -277,12 +341,47 @@ class _RoomState extends State<_Room> {
     final hasSubagents = runs.values.any((run) => run.subagents.isNotEmpty);
     final supported =
         !shared && current != null && supportsTrees(current.detail.map('host'));
+    final goals = current?.detail.nativeGoals ?? const <NativeGoal>[];
     final chat = AppScaffold(
       appBar: pageHeader(
         context,
         title,
         subtitle: info,
         actions: [
+          if (!shared && goals.isNotEmpty)
+            IconButton(
+              tooltip: t('conversations.nativeGoal'),
+              icon: const Icon(Icons.flag_outlined),
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (dialog) => AlertDialog(
+                  scrollable: true,
+                  title: Text(t('conversations.nativeGoal')),
+                  content: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (final goal in goals) ...[
+                        Text(
+                          [
+                            if (goal.agent.isNotEmpty) goal.agent,
+                            t('conversations.nativeGoal_${goal.status}'),
+                          ].join(' · '),
+                        ),
+                        SelectableText(goal.objective),
+                        const SizedBox(height: 12),
+                      ],
+                    ],
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.of(dialog).pop(),
+                      child: Text(t('common.close')),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           if (supported)
             IconButton(
               tooltip: t('mobile.worktree.tree'),
@@ -335,6 +434,7 @@ class _RoomState extends State<_Room> {
                               child: _History(
                                 room: this,
                                 view: current,
+                                openRows: disclosures!.execution,
                                 execution: true,
                                 canEdit: false,
                                 loading: false,
@@ -347,6 +447,7 @@ class _RoomState extends State<_Room> {
                           child: _History(
                             room: this,
                             view: current,
+                            openRows: disclosures!.messages,
                             execution: false,
                             canEdit: actions,
                             loading: loadingEarlier,

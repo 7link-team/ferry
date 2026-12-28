@@ -134,6 +134,10 @@ pub(super) async fn run_with_cluster(
     cluster: Cluster,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
+        !cfg.terminal_conversations || session::terminal::enabled(true),
+        "terminal conversations require a Windows x64 Runner"
+    );
+    anyhow::ensure!(
         cfg.token.is_some() || Enrolment::load(&cfg.state_dir).is_some(),
         "首次运行需要 --token，或已有 {} 中的注册信息。",
         cfg.state_dir.display()
@@ -341,9 +345,13 @@ async fn hold_sampled(
     let installation = crate::agent::worktree::connection_installation(&cfg.state_dir);
     let protected = installation.is_some();
     #[cfg(all(windows, target_arch = "x86_64"))]
-    if protected && session::terminal::enabled() {
-        session::terminal::channel::install_native_gate()?;
-    }
+    let terminal_installation = session::terminal::prepare_installation(
+        cfg.terminal_conversations,
+        terminals,
+        installation.as_ref().map(|(_, id)| id.as_str()),
+    )?;
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    let terminal_installation: Option<String> = None;
     let (hostname, os, arch) = facts();
     let stored = Enrolment::load(&cfg.state_dir)
         .filter(|stored| shared_host.is_none_or(|id| id == stored.host_id));
@@ -360,13 +368,18 @@ async fn hold_sampled(
         (None, None) => anyhow::bail!("没有可用的注册信息。"),
     };
     let hello = wire::Hello {
-        terminal_v1: protected && session::terminal::enabled(),
+        terminal_v1: terminal_installation.is_some(),
         supports_agent_worktree_search: protected,
         supports_agent_worktree: protected,
         supports_agent_worktree_recycle: protected,
         supports_agent_worktree_evidence: protected,
         supports_agent_worktree_result_diff: protected,
-        installation_id: installation.as_ref().map(|(_, id)| id.clone()),
+        supports_agent_worktree_status: protected,
+        supports_agent_worktree_index: protected && cfg!(target_os = "linux"),
+        installation_id: installation
+            .as_ref()
+            .map(|(_, id)| id.clone())
+            .or_else(|| terminal_installation.clone()),
         version: wire::VERSION,
         auth,
         hostname,
@@ -398,6 +411,7 @@ async fn hold_sampled(
         supports_native_questions: true,
         supports_claude_background: true,
         supports_agent_live_output: true,
+        supports_agent_codex_goal: true,
         supports_agent_reconnect: true,
         supports_native_sessions: true,
         supports_agent_tree: true,
@@ -504,7 +518,7 @@ async fn hold_sampled(
                             }
                         }
                         wire::Control::OpenSession { session: id, kind, resource_policy } => {
-                            if (kind == wire::SessionKind::TerminalConversation && !(protected && session::terminal::enabled()))
+                            if (kind == wire::SessionKind::TerminalConversation && terminal_installation.is_none())
                                 || (kind == wire::SessionKind::AgentWorktree && (!protected || resource_policy.is_none())) {
                                 send(&mut socket,&wire::Report::SessionFailed{session:id,error:"unsupported".into(),message:None}).await?;
                                 continue;
@@ -533,7 +547,7 @@ async fn hold_sampled(
                                 }
                                 let owners = Arc::clone(terminals);
                                 let deployment = session_base.clone();
-                                let installation = installation.as_ref().expect("protected installation").1.clone();
+                                let installation = terminal_installation.as_ref().expect("terminal installation").clone();
                                 terminal_channel.spawn(async move {
                                     if session::terminal::channel::run(
                                         &url, hello, policy, &deployment, &installation, owners,
@@ -718,6 +732,7 @@ mod tests {
             server: url.clone(),
             token: Some("fixture-token".into()),
             state_dir: dir.path().to_owned(),
+            terminal_conversations: false,
         };
         let running = tokio::spawn(async move {
             hold_sampled(
@@ -789,6 +804,7 @@ mod tests {
                 server: format!("http://{address}"),
                 token: Some("fixture-token".into()),
                 state_dir: dir.path().to_owned(),
+                terminal_conversations: false,
             },
             stopped,
         ));
@@ -910,6 +926,7 @@ mod tests {
                 server: format!("http://{address}"),
                 token: Some("fixture-token".into()),
                 state_dir: dir.path().to_owned(),
+                terminal_conversations: false,
             },
             stopped,
         ));

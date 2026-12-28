@@ -44,6 +44,13 @@ class _Panel extends ConsumerState<WorktreePanel> {
     'retry' => 'common.retry',
     'detach' => 'conversations.removeAgent',
     'recycle' => 'mobile.worktree.remove',
+    'stage' ||
+    'unstage' ||
+    'staging' ||
+    'unstaging' ||
+    'stageApplied' ||
+    'unstageApplied' ||
+    'indexUnchanged' => 'conversations.conversationExecution.$key',
     _ => 'mobile.worktree.$key',
   });
   Json? agent(Tree r) => r.current
@@ -162,7 +169,7 @@ class _Panel extends ConsumerState<WorktreePanel> {
 
   Future<void> refresh({Tree? head}) => run(() => load(head: head));
   Future<void> changes(Tree r) async {
-    final result = await api.get('${path(r)}/diff');
+    final result = await api.get('${path(r)}/diff?status_fallback=true');
     if (!mounted || !widget.live || !authorized) return;
     await load();
     final latest = selected;
@@ -172,7 +179,7 @@ class _Panel extends ConsumerState<WorktreePanel> {
         !latest.mutable ||
         latest.state != 'ready' ||
         latest.raw['head_oid'] != result['head_oid'] ||
-        result['files'] is! List) {
+        (result['files'] is! List && result['worktree_status'] is! Map)) {
       throw const FormatException();
     }
     diff = result;
@@ -205,7 +212,7 @@ class _Panel extends ConsumerState<WorktreePanel> {
     if (mounted && authorized && widget.live) await load();
   }
 
-  Future<void> submit(Tree r, String action) {
+  Future<void> submit(Tree r, String action, {String? selectedPath}) {
     if (busy || !loaded || !widget.live || !identical(selected, r)) {
       return Future.value();
     }
@@ -214,20 +221,48 @@ class _Panel extends ConsumerState<WorktreePanel> {
         action == 'cancelRemoval') {
       return run(() => member(r, action));
     }
-    final request =
-        retry?.request ??
-        TreeWrite.action(path(r), action, {
-          'version': r.raw['version'],
-          if (action == 'commit') ...{
-            'head_oid': diff!['head_oid'],
-            'index_token': diff!['index_token'],
-            'message': message.text.trim(),
-          },
-        });
+    final index = action == 'stage' || action == 'unstage';
+    final snapshot = diff;
     return run(() async {
       final managing = action == 'recycle' || action == 'restore';
       bool stale = false;
+      TreeWrite? request = retry?.request;
       try {
+        if (request == null && index) {
+          if (snapshot == null ||
+              snapshot['supports_index'] != true ||
+              selectedPath == null) {
+            return;
+          }
+          final selection = <String, Object?>{
+            'version': r.raw['version'],
+            'head_oid': snapshot['head_oid'],
+            'index_token': snapshot['index_token'],
+            'kind': action,
+            'path': selectedPath,
+          };
+          final url = path(r);
+          final proof = await api.send(
+            'POST',
+            '$url/index-preview',
+            body: selection,
+          );
+          final token = proof['path_token'];
+          if (token is! String || token.isEmpty) throw const FormatException();
+          if (!mounted || !authorized || !widget.live) return;
+          request = TreeWrite('$url/index', {
+            ...selection,
+            'path_token': token,
+          });
+        }
+        request ??= TreeWrite.action(path(r), action, {
+          'version': r.raw['version'],
+          if (action == 'commit') ...{
+            'head_oid': snapshot!['head_oid'],
+            'index_token': snapshot['index_token'],
+            'message': message.text.trim(),
+          },
+        });
         final response = await request.send(api);
         if (response['operation_id'] is! String ||
             response['operation_id'] == '') {
@@ -244,13 +279,16 @@ class _Panel extends ConsumerState<WorktreePanel> {
       } catch (e) {
         if (!mounted) return;
         error = errorKey(e);
-        if (uncertain(e)) {
+        if (uncertain(e) && request != null) {
           retry = (id: r.id, action: action, request: request);
           return;
         }
         retry = null;
         stale = e is ApiException && e.status == 409;
-        if (stale && action == 'commit' && widget.live && authorized) {
+        if (stale &&
+            (action == 'commit' || index) &&
+            widget.live &&
+            authorized) {
           await changes(r);
           return;
         }
@@ -377,6 +415,29 @@ class _Panel extends ConsumerState<WorktreePanel> {
     );
   }
 
+  Widget _statusPaths(String kind, Json group) {
+    final state = group['state'];
+    final raw = group['paths'];
+    final paths = (state == 'complete' || state == 'truncated') && raw is List
+        ? raw.whereType<String>().toList()
+        : null;
+    final heading = kind == 'conflicts'
+        ? t('conversations.conversationExecution.conflicts')
+        : label(kind);
+    final count =
+        paths?.length.toString() ??
+        t('conversations.conversationExecution.statusUnknown');
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('$heading · $count'),
+        if (state == 'truncated') Text(label('truncated')),
+        if (paths != null)
+          for (final path in paths) Text(path),
+      ],
+    );
+  }
+
   Widget _summary(Tree r, Set<String> permissions) {
     final viewer = room.str('viewer_id');
     final owner = viewer.isNotEmpty && viewer == room.str('owner_id');
@@ -404,7 +465,11 @@ class _Panel extends ConsumerState<WorktreePanel> {
         reason == 'stale_preview' && checked[r.id] != r.raw['version'];
     final ready = widget.live && loaded && !busy && r.status != null;
     final enabled = ready && retry == null && !frozen(r) && r.mutable;
-    final preview = access && sponsor ? diff : null;
+    final snapshot = access && sponsor ? diff : null;
+    final worktreeStatus = asJson(snapshot?['worktree_status']);
+    final preview = snapshot?['files'] is List && worktreeStatus.isEmpty
+        ? snapshot
+        : null;
     final files = asJsonList(preview?['files']);
     final buttons = <String, bool>{
       if (runAllowed && r.state == 'failed')
@@ -443,6 +508,14 @@ class _Panel extends ConsumerState<WorktreePanel> {
           ),
           Text("${t('common-domain.common.version')} ${r.str('version')}"),
           if (head != null) Text(head.toString()),
+          if (r.op['index_outcome'] case final String outcome)
+            Text(
+              label(switch ((outcome, r.op['index_kind'])) {
+                ('applied', 'unstage') => 'unstageApplied',
+                ('applied', _) => 'stageApplied',
+                _ => 'indexUnchanged',
+              }),
+            ),
           if (r.op['commit_oid'] != null) Text(r.op['commit_oid'].toString()),
           if ((r.raw['branch_kept'] ?? r.op['branch_kept']) == true)
             Text(label('kept')),
@@ -460,7 +533,12 @@ class _Panel extends ConsumerState<WorktreePanel> {
                   ready &&
                       !frozen(r) &&
                       r.id == pending.id &&
-                      ({'commit', 'retry'}.contains(pending.action)
+                      ({
+                            'commit',
+                            'retry',
+                            'stage',
+                            'unstage',
+                          }.contains(pending.action)
                           ? runAllowed
                           : cleanup)
                   ? () => submit(r, pending.action)
@@ -472,6 +550,14 @@ class _Panel extends ConsumerState<WorktreePanel> {
               label: label('diff'),
               onPressed: enabled ? () => run(() => changes(r)) : null,
             ),
+          if (worktreeStatus.isNotEmpty) ...[
+            Text(
+              t('conversations.conversationExecution.statusFallback'),
+              style: AppType.title,
+            ),
+            for (final kind in ['conflicts', 'staged', 'untracked'])
+              _statusPaths(kind, asJson(worktreeStatus[kind])),
+          ],
           if (preview != null) ...[
             Text("${label('diff')} · ${files.length}", style: AppType.title),
             if (preview['truncated'] == true || files.length > 200)
@@ -481,7 +567,7 @@ class _Panel extends ConsumerState<WorktreePanel> {
                 Text(
                   '${label(kind)} · ${files.where((f) => f['kind'] == kind).length}',
                 ),
-                for (final file in files.where((f) => f['kind'] == kind))
+                for (final file in files.where((f) => f['kind'] == kind)) ...[
                   if (file['binary'] == true)
                     Text("${file['path']} · ${t('collaboration.okr.binary')}")
                   else if (kind == 'untracked' || file['patch'] == null)
@@ -500,6 +586,23 @@ class _Panel extends ConsumerState<WorktreePanel> {
                         ),
                       ],
                     ),
+                  if (runAllowed &&
+                      preview['supports_index'] == true &&
+                      preview['truncated'] == false &&
+                      kind != 'cumulative' &&
+                      file['path'] is String)
+                    AppButton(
+                      secondary: true,
+                      label: label(kind == 'staged' ? 'unstage' : 'stage'),
+                      onPressed: enabled
+                          ? () => submit(
+                              r,
+                              kind == 'staged' ? 'unstage' : 'stage',
+                              selectedPath: file['path'] as String,
+                            )
+                          : null,
+                    ),
+                ],
               ],
             if (runAllowed)
               TextInput(

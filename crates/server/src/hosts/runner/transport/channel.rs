@@ -263,7 +263,7 @@ impl RunnerChannel {
         {
             return Err(unsupported());
         }
-        self.check_host(&info.worktree.registration, Some(&owner.fence))
+        self.check_host(info.registration(), Some(&owner.fence))
             .await
     }
 
@@ -300,14 +300,14 @@ impl RunnerChannel {
     ) -> Result<Socket> {
         self.checked_session_with_background_support(kind, installation)
             .await
-            .map(|(socket, _, _)| socket)
+            .map(|(socket, _, _, _)| socket)
     }
 
     async fn checked_session_with_background_support(
         &self,
         kind: wire::SessionKind,
         installation: Option<&str>,
-    ) -> Result<(Socket, bool, bool)> {
+    ) -> Result<(Socket, bool, bool, bool)> {
         if kind == wire::SessionKind::TerminalConversation {
             return Err(crate::cluster::unavailable());
         }
@@ -337,7 +337,7 @@ impl RunnerChannel {
             .await?
             {
                 let info = owner.info.as_ref().ok_or_else(unsupported)?;
-                self.check_host(&info.worktree.registration, Some(&owner.fence))
+                self.check_host(info.registration(), Some(&owner.fence))
                     .await?;
             }
             if installation.is_some() || kind == wire::SessionKind::AgentWorktree {
@@ -408,7 +408,11 @@ impl RunnerChannel {
                     .is_some_and(|info| info.supports_claude_background),
                 owner
                     .info
+                    .as_ref()
                     .is_some_and(|info| info.supports_agent_live_output),
+                owner
+                    .info
+                    .is_some_and(|info| info.supports_agent_codex_goal),
             ));
         }
         let registration = live()
@@ -480,6 +484,7 @@ impl RunnerChannel {
                     socket,
                     registration.supports_claude_background,
                     registration.supports_agent_live_output,
+                    registration.supports_agent_codex_goal,
                 ))
             }
             Ok(Ok(Err(error))) => {
@@ -573,7 +578,12 @@ impl HostChannel for RunnerChannel {
                 .recoverable_agent(request, events, inputs, cancel)
                 .await;
         }
-        let (mut socket, supports_claude_background, supports_agent_live_output) = channel
+        let (
+            mut socket,
+            supports_claude_background,
+            supports_agent_live_output,
+            supports_agent_codex_goal,
+        ) = channel
             .checked_session_with_background_support(
                 wire::SessionKind::Agent,
                 request
@@ -582,7 +592,11 @@ impl HostChannel for RunnerChannel {
                     .map(|e| e.installation_id.as_str()),
             )
             .await?;
-        negotiate_live_output(&mut request, supports_agent_live_output);
+        negotiate_agent_features(
+            &mut request,
+            supports_agent_live_output,
+            supports_agent_codex_goal,
+        );
         if !supports_claude_background {
             request.claude_background = None;
         }
@@ -1121,10 +1135,13 @@ mod tests {
                 supports_native_questions: false,
                 supports_claude_background: false,
                 supports_agent_live_output: false,
+                supports_agent_codex_goal: false,
                 supports_agent_worktree: false,
                 supports_agent_worktree_recycle: false,
                 supports_agent_worktree_evidence: false,
                 supports_agent_worktree_result_diff: false,
+                supports_agent_worktree_status: false,
+                supports_agent_worktree_index: false,
                 supports_agent_worktree_search: false,
                 installation_id: None,
                 supports_agent_reconnect: false,
@@ -1274,12 +1291,15 @@ mod tests {
             supports_native_questions: false,
             supports_claude_background: false,
             supports_agent_live_output: false,
+            supports_agent_codex_goal: false,
             supports_agent_reconnect: true,
             supports_native_sessions: false,
             supports_agent_worktree: true,
             supports_agent_worktree_recycle: false,
             supports_agent_worktree_evidence: false,
             supports_agent_worktree_result_diff: false,
+            supports_agent_worktree_status: false,
+            supports_agent_worktree_index: false,
             supports_agent_worktree_search: false,
             installation_id: Some(installation.clone()),
             version: "fixture".into(),
@@ -1295,13 +1315,31 @@ mod tests {
             workspace: 1.into(),
             info: Some(reg.cluster_info()),
         };
-        assert_eq!(
-            serde_json::to_string(&owner).unwrap(),
-            r#"{"node":"n","fence":"f","workspace":"1","info":{"supports_process_timezone":false,"supports_resource_policy":true,"supports_agent_steer":false,"supports_agent_reconnect":true,"managed":false,"installation_scope":null,"ready":true,"version":"fixture","failed_version":null,"failed_reason":null}}"#
-        );
+        let mut ordinary = json!(owner);
+        let info = ordinary["info"].as_object_mut().unwrap();
+        assert_eq!(info["runner_registration"], reg.key_hash);
+        assert!(info.get("registration").is_none());
+        assert!(info.get("supports_agent_worktree").is_none());
+        assert!(info.get("installation_id").is_none());
+
+        let current: crate::cluster::Owner = serde_json::from_value(ordinary.clone()).unwrap();
+        let current = current.info.unwrap();
+        assert_eq!(current.registration(), reg.key_hash);
+        assert!(!remote_supported(&current, false));
+        check_registration(&reg, wire::SessionKind::Exec, None, None, false).unwrap();
+
+        ordinary["info"]
+            .as_object_mut()
+            .unwrap()
+            .remove("runner_registration");
+        let legacy: crate::cluster::Owner = serde_json::from_value(ordinary.clone()).unwrap();
+        assert!(legacy.info.as_ref().unwrap().registration().is_empty());
+        assert_eq!(json!(legacy), ordinary);
+
         reg.supports_agent_worktree = true;
         let negotiated = json!(reg.cluster_info());
         assert_eq!(negotiated["registration"], reg.key_hash);
+        assert!(negotiated.get("runner_registration").is_none());
         assert_eq!(negotiated["installation_id"], installation);
         assert_eq!(negotiated["supports_agent_worktree"], true);
         assert_eq!(negotiated["supports_agent"], true);
@@ -1416,10 +1454,13 @@ mod tests {
                 supports_native_questions: false,
                 supports_claude_background: false,
                 supports_agent_live_output: false,
+                supports_agent_codex_goal: false,
                 supports_agent_worktree: false,
                 supports_agent_worktree_recycle: false,
                 supports_agent_worktree_evidence: false,
                 supports_agent_worktree_result_diff: false,
+                supports_agent_worktree_status: false,
+                supports_agent_worktree_index: false,
                 supports_agent_worktree_search: false,
                 installation_id: None,
                 supports_agent_reconnect: false,
@@ -1518,7 +1559,7 @@ async fn installation(s: &AppState, host: &hosts::Model, require_recycle: bool) 
             return Err(offline());
         }
         if owner.workspace != Id::from(host.workspace_id)
-            || info.worktree.registration != host.runner_key_hash
+            || info.registration() != host.runner_key_hash
             || !remote_supported(&info, require_recycle)
         {
             return Err(unsupported());
@@ -1573,7 +1614,7 @@ impl WorktreeChannel {
     pub(crate) fn fence(&self) -> Option<&str> {
         self.fence.as_deref()
     }
-    async fn current(&mut self) -> Result<(bool, bool, bool)> {
+    async fn current(&mut self) -> Result<(bool, bool, bool, bool, bool)> {
         let channel = &self._channel;
         let installation = Some(self.installation.as_str());
         if let Some(cluster) = &channel.cluster {
@@ -1585,7 +1626,7 @@ impl WorktreeChannel {
                 || owner
                     .info
                     .as_ref()
-                    .is_none_or(|i| i.worktree.registration != self.key_hash)
+                    .is_none_or(|i| i.registration() != self.key_hash)
             {
                 return Err(unsupported());
             }
@@ -1595,6 +1636,8 @@ impl WorktreeChannel {
                 info.worktree.supports_agent_worktree_evidence,
                 info.worktree.supports_agent_worktree_search,
                 info.worktree.supports_agent_worktree_result_diff,
+                info.worktree.supports_agent_worktree_status,
+                info.worktree.supports_agent_worktree_index,
             ))
         } else {
             let reg = self.registration.as_ref().ok_or_else(unsupported)?;
@@ -1605,12 +1648,20 @@ impl WorktreeChannel {
                 reg.supports_agent_worktree_evidence,
                 reg.supports_agent_worktree_search,
                 reg.supports_agent_worktree_result_diff,
+                reg.supports_agent_worktree_status,
+                reg.supports_agent_worktree_index,
             ))
         }
     }
     pub(crate) async fn send(&mut self, mut frame: wire::Session) -> Result<()> {
         use wire::worktree::Request::*;
-        let (evidence_supported, search_supported, result_diff_supported) = self.current().await?;
+        let (
+            evidence_supported,
+            search_supported,
+            result_diff_supported,
+            status_supported,
+            index_supported,
+        ) = self.current().await?;
         match &mut frame {
             wire::Session::AgentWorktree(req) => {
                 match req {
@@ -1618,12 +1669,20 @@ impl WorktreeChannel {
                     Diff {
                         evidence,
                         result_view,
+                        status_fallback,
                         ..
                     } => {
                         *evidence =
                             diff_evidence(*result_view, result_diff_supported, evidence_supported)?;
+                        *status_fallback &= status_supported && !*result_view;
                     }
                     OrphanEvidence { .. } if !evidence_supported => return Err(unsupported()),
+                    IndexPreview { .. } | IndexUpdate { .. } if !index_supported => {
+                        return Err(unsupported());
+                    }
+                    Inspect { original, .. } if original == "index_update" && !index_supported => {
+                        return Err(unsupported());
+                    }
                     Commit { index_token, .. }
                         if !evidence_supported
                             && index_token.starts_with(wire::worktree::EVIDENCE_INDEX_PREFIX) =>
@@ -1636,14 +1695,14 @@ impl WorktreeChannel {
                     Head { .. } | Recycle { .. } | Restore { .. } => true,
                     Inspect { original, .. } => match original.as_str() {
                         "restore" | "recycle" => true,
-                        "create" | "commit" | "remove" | "turn" => false,
+                        "create" | "commit" | "remove" | "turn" | "index_update" => false,
                         _ => return Err(unsupported()),
                     },
                     Remove {
                         recheck_only: false,
                         ..
                     } => return Err(unsupported()),
-                    OrphanEvidence { .. } => false,
+                    OrphanEvidence { .. } | IndexPreview { .. } | IndexUpdate { .. } => false,
                     Probe { .. } | Create { .. } | Diff { .. } | Commit { .. } | Remove { .. } => {
                         false
                     }
@@ -1660,7 +1719,24 @@ impl WorktreeChannel {
     }
     pub(crate) async fn receive(&mut self) -> Result<wire::Session> {
         let frame = next_frame(&mut self.socket).await?;
-        let (evidence_supported, search_supported, result_diff_supported) = self.current().await?;
+        let (
+            evidence_supported,
+            search_supported,
+            result_diff_supported,
+            status_supported,
+            index_supported,
+        ) = self.current().await?;
+        if !index_supported
+            && matches!(&frame, wire::Session::AgentWorktreeResult(r)
+                if r.path_token.is_some() || r.index_outcome.is_some())
+        {
+            return Err(unsupported());
+        }
+        if !status_supported
+            && matches!(&frame, wire::Session::AgentWorktreeResult(r) if r.worktree_status.is_some())
+        {
+            return Err(unsupported());
+        }
         if !result_diff_supported
             && matches!(&frame, wire::Session::AgentWorktreeResult(r) if r.result_diff.is_some())
         {
@@ -1734,7 +1810,7 @@ pub(crate) async fn worktree_channel(
         let owner = cluster.owner(&id).await?.ok_or_else(unsupported)?;
         if owner.workspace != Id::from(host.workspace_id)
             || owner.info.as_ref().is_none_or(|i| {
-                i.worktree.registration != host.runner_key_hash
+                i.registration() != host.runner_key_hash
                     || i.worktree.installation_id.as_deref() != Some(installation)
             })
         {
@@ -1765,12 +1841,23 @@ pub(crate) async fn worktree_channel(
 }
 
 /// The session may have moved to a different Runner since admission.
-fn negotiate_live_output(request: &mut ferry_protocol::agent::Request, supported: bool) {
-    if supported || !request.live_output {
+fn negotiate_agent_features(
+    request: &mut ferry_protocol::agent::Request,
+    supports_live_output: bool,
+    supports_codex_goal: bool,
+) {
+    let disable_output = request.live_output && !supports_live_output;
+    let disable_goal = request.codex_goal && !supports_codex_goal;
+    if !disable_output && !disable_goal {
         return;
     }
-    request.live_output = false;
-    request.live_output_secrets.clear();
+    if disable_output {
+        request.live_output = false;
+        request.live_output_secrets.clear();
+    }
+    if disable_goal {
+        request.codex_goal = false;
+    }
     if request.execution.is_some() {
         let fingerprint = ferry_protocol::worktree::agent_fingerprint(request);
         if let Some(execution) = &mut request.execution {
@@ -1791,9 +1878,9 @@ fn e3_old_runner_does_not_receive_new_request_fields() {
     let mut upgraded = request.clone();
     upgraded.live_output = true;
     upgraded.live_output_secrets.0.push("/private".into());
-    negotiate_live_output(&mut upgraded, true);
+    negotiate_agent_features(&mut upgraded, true, true);
     assert!(upgraded.live_output);
-    negotiate_live_output(&mut upgraded, false);
+    negotiate_agent_features(&mut upgraded, false, false);
     assert_eq!(
         serde_json::to_value(upgraded).unwrap(),
         serde_json::to_value(request).unwrap()

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useInternalNavigation } from "../../app/router";
 import { i18n } from "../../shared/i18n/i18n";
 import { AttachmentView } from "./AttachmentView";
+import { ConversationMarkdown } from "./ConversationMarkdown";
 
 let host: HTMLDivElement;
 let root: Root;
@@ -38,7 +39,8 @@ const click = async (label: string) => {
 /** The application shell opens links; without it a click would leave the page. */
 function Shell({ children }: { children: ReactNode }) { useInternalNavigation(); return children; }
 const open = async (agentDelivery: boolean, name = "Notes.md") => {
-  await act(async () => root.render(<Shell><AttachmentView endpoint={endpoint} agentDelivery={agentDelivery}
+  await act(async () => root.render(<Shell><AttachmentView endpoint={endpoint}
+    renderReport={agentDelivery ? text => <ConversationMarkdown endpoint={endpoint}>{text}</ConversationMarkdown> : undefined}
     attachment={{ name, file_id: "31", mime: "text/markdown" }} /></Shell>));
   await settle();
 };

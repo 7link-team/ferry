@@ -41,6 +41,8 @@ android {
     defaultConfig {
         applicationId = brand.getProperty("applicationId")
         manifestPlaceholders["deepLinkScheme"] = brand.getProperty("deepLinkScheme")
+        manifestPlaceholders["releaseVersion"] = System.getenv("CLIENT_RELEASE_VERSION") ?: "local"
+        manifestPlaceholders["releaseCommit"] = System.getenv("GITHUB_SHA")?.let { "git:$it" } ?: "local"
         minSdk = 26
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode

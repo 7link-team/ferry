@@ -1,13 +1,20 @@
 //! Human submission of structured actions proposed by a running Agent.
 use super::*;
-use crate::entities::ai_chat_actions as cards;
-use crate::entities::users;
+use crate::entities::{
+    ai_chat_actions as cards, ai_chat_thread_items as thread_items, ai_chat_turns as links, users,
+};
+use sha2::{Digest, Sha256};
 
 pub(super) fn routes() -> Router<AppState> {
-    Router::new().route(
-        "/{workspace}/conversations/{id}/action-cards/{card}/decisions",
-        post(decide),
-    )
+    Router::new()
+        .route(
+            "/{workspace}/conversations/{id}/action-cards/{card}/decisions",
+            post(decide),
+        )
+        .route(
+            "/{workspace}/conversations/{id}/action-cards/{card}/feedback",
+            post(feedback),
+        )
 }
 
 #[derive(Deserialize, Serialize)]
@@ -221,6 +228,7 @@ pub(super) async fn list(
         let targets: Targets = serde_json::from_str(&card.targets).map_err(|_| invalid())?;
         Ok(json!({"id":Id::from(card.id),"turn_id":Id::from(card.turn_id),
             "state":card.state,"title":payload.title,"targets":targets.agents,"members":targets.members,
+            "can_feedback":card.state == "pending" && scope.require("conversations.run").is_ok(),
             "created_at":card.created_at,"result_id":Id::from(card.result_conversation_id)}))
     }).collect()
 }
@@ -320,6 +328,88 @@ async fn decide(
     .await
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Feedback {
+    text: String,
+}
+
+// The next message is anchored to the card's own source turn even if a new turn has begun.
+pub(super) async fn feedback_source(
+    conn: &impl ConnectionTrait,
+    scope: &Scope,
+    room: Id,
+    card: Id,
+) -> Result<turns::Model> {
+    scope.require("conversations.run")?;
+    let card = find(conn, scope, room, card).await?;
+    if card.state != "pending" {
+        return Err(conflict());
+    }
+    turns::Entity::find_by_id(card.turn_id)
+        .filter(turns::Column::ConversationId.eq(room))
+        .filter(turns::Column::WorkspaceId.eq(scope.workspace_id))
+        .filter(turns::Column::OwnerId.eq(scope.user.id))
+        .one(conn)
+        .await?
+        .ok_or_else(ApiError::missing)
+}
+
+async fn feedback(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, room, card)): Path<(String, Id, Id)>,
+    Json(body): Json<Feedback>,
+) -> Result<Json<Value>> {
+    let source = feedback_source(&s.db, &scope, room, card).await?;
+    if body.text.encode_utf16().count() > 4096 {
+        return Err(bad("conversations.messageTooLong"));
+    }
+    let text = body.text.trim().to_owned();
+    let client_id = format!("proposal-{card}-{:x}", Sha256::digest(text.as_bytes()));
+    check_message(&text, &client_id, &[])?;
+    let resources = crate::accounts::resource_policy::load(&s.db).await?;
+    check_message_resources(&text, &[], &resources)?;
+    if !groups::is_group(&s.db, room).await? {
+        return Box::pin(queue::enqueue_proposal_feedback(
+            s,
+            scope,
+            room,
+            card,
+            source.id.into(),
+            text,
+            client_id,
+        ))
+        .await;
+    }
+    let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
+    let source = feedback_source(&tx, &scope, room, card).await?;
+    let link = links::Entity::find_by_id(source.id)
+        .filter(links::Column::ConversationId.eq(room))
+        .filter(links::Column::WorkspaceId.eq(scope.workspace_id))
+        .one(&tx)
+        .await?
+        .ok_or_else(ApiError::missing)?;
+    let thread = thread_items::Entity::find_by_id(link.message_id)
+        .one(&tx)
+        .await?
+        .map(|item| Id::from(item.thread_id));
+    let message = serde_json::from_value(json!({
+        "prompt": text,
+        "client_id": client_id,
+        "agents": [Id::from(link.chat_agent_id)],
+        "reply_to": Id::from(link.message_id),
+        "thread_id": thread,
+    }))
+    .map_err(|_| invalid())?;
+    let sent = Box::pin(groups::send_in(&s, &tx, &scope, room, message, None)).await?;
+    tx.commit().await?;
+    if sent.created {
+        s.wake_conversation(room.into(), WakeKind::State).await;
+    }
+    Ok(Json(json!({"id":sent.message})))
+}
+
 pub(super) async fn delete(conn: &impl ConnectionTrait, room: Id) -> Result<()> {
     cards::Entity::delete_many()
         .filter(cards::Column::ConversationId.eq(room))
@@ -357,6 +447,53 @@ mod tests {
         );
         let card: Id = serde_json::from_value(proposed["id"].clone()).unwrap();
         assert!(list(&s.db, &member, room).await.unwrap().is_empty());
+
+        let reply = |scope: Scope, text: &str| {
+            feedback(
+                State(s.clone()),
+                scope,
+                Path(("1".into(), room, card)),
+                Json(Feedback { text: text.into() }),
+            )
+        };
+        assert!(
+            matches!(reply(member.clone(), "Try a smaller group").await, Err(error) if error.0 == StatusCode::NOT_FOUND)
+        );
+        assert!(
+            matches!(reply(owner.clone(), "   ").await, Err(error) if error.0 == StatusCode::BAD_REQUEST)
+        );
+
+        let (first_reply, retry_reply) = tokio::join!(
+            reply(owner.clone(), "Try a smaller group"),
+            reply(owner.clone(), " Try a smaller group "),
+        );
+        let first_reply = first_reply.unwrap().0;
+        assert_eq!(first_reply, retry_reply.unwrap().0);
+        let reply_id: Id = serde_json::from_value(first_reply["id"].clone()).unwrap();
+        let source_link = links::Entity::find_by_id(turn.id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        let reply_msg = crate::entities::ai_chat_messages::Entity::find_by_id(reply_id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply_msg.prompt, "Try a smaller group");
+        assert_eq!(reply_msg.reply_to, Some(source_link.message_id));
+        let destination = links::Entity::find()
+            .filter(links::Column::MessageId.eq(reply_id))
+            .all(&s.db)
+            .await
+            .unwrap();
+        assert_eq!(destination.len(), 1);
+        assert_eq!(destination[0].chat_agent_id, source_link.chat_agent_id);
+        assert_eq!(
+            find(&s.db, &owner, room, card).await.unwrap().state,
+            "pending"
+        );
+
         let submit = |scope: Scope, id| {
             decide(
                 State(s.clone()),
@@ -375,6 +512,9 @@ mod tests {
         assert!(first.0 == StatusCode::OK || retry.0 == StatusCode::OK);
         let result_id: Id = serde_json::from_value(first.1.0["id"].clone()).unwrap();
         let result = super::super::find(&s.db, &owner, result_id).await.unwrap();
+        assert!(
+            matches!(reply(owner.clone(), "Now change it").await, Err(error) if error.0 == StatusCode::CONFLICT)
+        );
         assert_eq!(result.title, "Proposed group");
         assert_eq!(result.owner_id, i64::from(owner.user.id));
         assert!(groups::is_group(&s.db, result_id).await.unwrap());

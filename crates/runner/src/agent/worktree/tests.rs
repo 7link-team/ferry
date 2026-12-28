@@ -2777,6 +2777,56 @@ fn stale_head_conflicting_lock_and_large_diff() {
             .all(|f| f.binary && f.patch.is_none())
     );
 }
+
+#[test]
+fn status_fallback_reports_independent_groups_when_conflicts_block_diff() {
+    let mut f = Fixture::new();
+    f.create();
+    let target = &f.tree.target;
+    let clean = diff::status(&f.tree).unwrap().worktree_status.unwrap();
+    assert!(matches!(clean.conflicts, w::StatusPaths::Complete { paths } if paths.is_empty()));
+    assert!(matches!(clean.staged, w::StatusPaths::Complete { paths } if paths.is_empty()));
+    assert!(matches!(clean.untracked, w::StatusPaths::Complete { paths } if paths.is_empty()));
+    fs::write(target.join("staged.txt"), "staged").unwrap();
+    fs::write(target.join("hidden"), "ignored").unwrap();
+    raw(target, &["add", "staged.txt"]);
+    let blob = raw(target, &["rev-parse", "HEAD:sub/file"]);
+    let stages = format!("100644 {blob} 2\tconflict.txt\n100644 {blob} 3\tconflict.txt\n");
+    git::bytes(
+        &f.tree,
+        &["update-index", "--index-info"],
+        Some(stages.as_bytes()),
+    )
+    .unwrap();
+    assert!(diff::evidence_preview(&f.tree).is_err());
+    let index = f.tree.admin().unwrap().join("index");
+    let before = fs::read(&index).unwrap();
+    let unsupported_path = target.join("unsupported\nname");
+    fs::write(&unsupported_path, []).unwrap();
+    let with_unknown = diff::status(&f.tree).unwrap().worktree_status.unwrap();
+    assert!(matches!(with_unknown.untracked, w::StatusPaths::Unknown));
+    assert!(
+        matches!(with_unknown.conflicts, w::StatusPaths::Complete { paths } if paths == ["conflict.txt"])
+    );
+    fs::remove_file(&unsupported_path).unwrap();
+    for i in 0..=w::STATUS_PATH_LIMIT {
+        fs::write(target.join(format!("untracked-{i:03}")), []).unwrap();
+    }
+    let fallback = diff::status(&f.tree).unwrap();
+    assert_eq!(fallback.head_oid.as_deref(), Some(f.tree.head.as_str()));
+    assert!(fallback.index_token.is_none());
+    assert!(fallback.files.is_none());
+    let status = fallback.worktree_status.unwrap();
+    assert!(
+        matches!(status.conflicts, w::StatusPaths::Complete { paths } if paths == ["conflict.txt"])
+    );
+    assert!(matches!(status.staged, w::StatusPaths::Complete { paths } if paths == ["staged.txt"]));
+    assert!(
+        matches!(status.untracked, w::StatusPaths::Truncated { paths }
+            if paths.len() == w::STATUS_PATH_LIMIT && paths.iter().all(|p| p.starts_with("untracked-")))
+    );
+    assert_eq!(fs::read(&index).unwrap(), before);
+}
 #[test]
 fn crash_after_each_phase_never_restarts() {
     for phase in [
@@ -3337,4 +3387,305 @@ fn a_turn_starts_before_the_cli_has_made_its_own_folder() {
     turn.register_shared(&root).unwrap();
     turn.publish_shared().unwrap();
     assert!(root.is_dir());
+}
+
+fn index_preview(r: &Record, action: index::Action, path: &str) -> (String, String, String) {
+    let head = r.verify().unwrap();
+    let token = diff::evidence_token(&diff::snapshot(r, &head).unwrap().0);
+    let proof = index::path_token(r, action, path, &head, &token).unwrap();
+    (head, token, proof)
+}
+
+fn index_selection<'a>(
+    action: index::Action,
+    path: &'a str,
+    (head, index, proof): &'a (String, String, String),
+) -> index::Selection<'a> {
+    index::Selection {
+        action,
+        path,
+        head_oid: head,
+        index_token: index,
+        path_token: proof,
+    }
+}
+
+#[test]
+fn index_transaction_stages_and_unstages_one_literal_path() {
+    let mut f = Fixture::new();
+    f.create();
+    let target = &f.tree.target;
+    let selected = "sub/-literal [x]";
+    fs::write(target.join(selected), "selected\r\n").unwrap();
+    fs::write(target.join("sub/file"), "other\n").unwrap();
+    raw(target, &["add", "--", "sub/file"]);
+    let unrelated = raw(target, &["ls-files", "--stage", "--", "sub/file"]);
+    let source_head = raw(&f.src, &["rev-parse", "HEAD"]);
+    let before = index_preview(&f.tree, index::Action::Stage, selected);
+    let j = f.begin("stage", "2");
+    assert_eq!(
+        index::apply(
+            &j,
+            &f.tree,
+            index_selection(index::Action::Stage, selected, &before)
+        )
+        .unwrap(),
+        index::Outcome::Applied
+    );
+    j.end(Evidence::default()).unwrap();
+    drop(j);
+    assert_eq!(
+        raw(target, &["rev-parse", ":sub/-literal [x]"]),
+        raw(target, &["hash-object", "--no-filters", "--", selected])
+    );
+    assert_eq!(
+        raw(target, &["ls-files", "--stage", "--", "sub/file"]),
+        unrelated
+    );
+    let before = index_preview(&f.tree, index::Action::Unstage, selected);
+    let j = f.begin("unstage", "3");
+    assert_eq!(
+        index::apply(
+            &j,
+            &f.tree,
+            index_selection(index::Action::Unstage, selected, &before)
+        )
+        .unwrap(),
+        index::Outcome::Applied
+    );
+    j.end(Evidence::default()).unwrap();
+    assert_eq!(
+        raw(target, &["diff", "--cached", "--name-only"]),
+        "sub/file"
+    );
+    assert_eq!(
+        raw(target, &["ls-files", "--stage", "--", "sub/file"]),
+        unrelated
+    );
+    assert_eq!(fs::read(target.join(selected)).unwrap(), b"selected\r\n");
+    assert_eq!(fs::read(target.join("sub/file")).unwrap(), b"other\n");
+    assert_eq!(fs::read(f.src.join("sub/file")).unwrap(), b"base\n");
+    assert_eq!(raw(&f.src, &["rev-parse", "HEAD"]), source_head);
+    assert_eq!(raw(target, &["rev-parse", "HEAD"]), source_head);
+    assert!(raw(&f.src, &["status", "--porcelain"]).is_empty());
+}
+
+#[test]
+fn index_transaction_rejects_stale_selected_file_head_and_index() {
+    for change in ["file", "head", "index"] {
+        let mut f = Fixture::new();
+        f.create();
+        let target = &f.tree.target;
+        fs::write(target.join("sub/file"), "chosen\n").unwrap();
+        let before = index_preview(&f.tree, index::Action::Stage, "sub/file");
+        match change {
+            "file" => fs::write(target.join("sub/file"), "changed\n").unwrap(),
+            "head" => {
+                raw(target, &["commit", "--allow-empty", "-qm", "new head"]);
+            }
+            "index" => {
+                fs::write(target.join("sub/other"), "other\n").unwrap();
+                raw(target, &["add", "--", "sub/other"]);
+            }
+            _ => unreachable!(),
+        }
+        let idx = f.tree.admin().unwrap().join("index");
+        let original = fs::read(&idx).unwrap();
+        let j = f.begin("stage", "2");
+        let result = index::apply(
+            &j,
+            &f.tree,
+            index_selection(index::Action::Stage, "sub/file", &before),
+        );
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            w::STALE_PREVIEW,
+            "{change}"
+        );
+        assert_eq!(fs::read(idx).unwrap(), original, "{change}");
+        assert!(
+            !f.tree.admin().unwrap().join("index.lock").exists(),
+            "{change}"
+        );
+    }
+}
+
+#[test]
+fn index_transaction_refuses_ignored_unsafe_and_index_flags() {
+    let mut f = Fixture::new();
+    f.create();
+    let target = &f.tree.target;
+    fs::write(target.join("sub/file"), "chosen\n").unwrap();
+    fs::write(target.join("hidden"), "ignored\n").unwrap();
+    fs::hard_link(target.join("sub/file"), target.join("sub/hard")).unwrap();
+    std::os::unix::fs::symlink(f.src.join("sub/file"), target.join("sub/link")).unwrap();
+    let head = f.tree.verify().unwrap();
+    let token = diff::snapshot(&f.tree, &head).unwrap().0;
+    for path in [
+        "hidden",
+        "sub/hard",
+        "sub/link",
+        "../file",
+        "sub/.gitmodules",
+    ] {
+        assert!(
+            index::path_token(&f.tree, index::Action::Stage, path, &head, &token).is_err(),
+            "{path}"
+        );
+    }
+    fs::remove_file(target.join("sub/hard")).unwrap();
+    fs::write(target.join("sub/intent"), "intent\n").unwrap();
+    raw(target, &["add", "--intent-to-add", "--", "sub/intent"]);
+    let token = diff::snapshot(&f.tree, &head).unwrap().0;
+    assert_eq!(
+        index::path_token(&f.tree, index::Action::Stage, "sub/file", &head, &token)
+            .unwrap_err()
+            .to_string(),
+        "unsupported"
+    );
+}
+
+#[test]
+fn index_transaction_respects_foreign_git_lock() {
+    let mut f = Fixture::new();
+    f.create();
+    fs::write(f.tree.target.join("sub/file"), "chosen\n").unwrap();
+    let before = index_preview(&f.tree, index::Action::Stage, "sub/file");
+    let admin = f.tree.admin().unwrap();
+    let lock = admin.join("index.lock");
+    let original = fs::read(admin.join("index")).unwrap();
+    fs::write(&lock, "foreign").unwrap();
+    let j = f.begin("stage", "2");
+    assert_eq!(
+        index::apply(
+            &j,
+            &f.tree,
+            index_selection(index::Action::Stage, "sub/file", &before)
+        )
+        .unwrap_err()
+        .to_string(),
+        "busy"
+    );
+    assert_eq!(fs::read(lock).unwrap(), b"foreign");
+    assert_eq!(fs::read(admin.join("index")).unwrap(), original);
+}
+
+#[test]
+fn index_transaction_recovery_classifies_owned_lock_and_publication() {
+    for (point, expected) in [
+        ("linked", index::Outcome::NotApplied),
+        ("published", index::Outcome::Applied),
+    ] {
+        let mut f = Fixture::new();
+        f.create();
+        fs::write(f.tree.target.join("sub/file"), "chosen\n").unwrap();
+        let before = index_preview(&f.tree, index::Action::Stage, "sub/file");
+        let index = f.tree.admin().unwrap().join("index");
+        let old = fs::read(&index).unwrap();
+        let j = f.begin("index_update", "2");
+        index::INTERRUPT.with(|stop| stop.set(point));
+        let result = index::apply(
+            &j,
+            &f.tree,
+            index_selection(index::Action::Stage, "sub/file", &before),
+        );
+        index::INTERRUPT.with(|stop| stop.set(""));
+        assert_eq!(result.unwrap_err().to_string(), "injected interruption");
+        drop(j);
+        let interrupted = fs::read(&index).unwrap();
+        assert_eq!(interrupted == old, expected == index::Outcome::NotApplied);
+        assert_eq!(index::recover(&f.tree, "2").unwrap(), expected);
+        assert_eq!(index::recover(&f.tree, "2").unwrap(), expected);
+        assert_eq!(fs::read(index).unwrap(), interrupted);
+        assert!(!f.tree.admin().unwrap().join("index.lock").exists());
+        let response =
+            journal::inspect(&f.state, &f.tree.owner, "index_update", "2", 2, true).unwrap();
+        assert_eq!(response.index_outcome, Some(expected));
+        assert_eq!(response.outcome.as_deref(), Some("ended"));
+        assert!(response.result.is_none());
+        let b = journal::load(&f.state).unwrap();
+        b.idle(&f.tree.owner).unwrap();
+        let (evidence, replay) = journal::replay(
+            &f.state,
+            &f.tree.owner,
+            "index_update",
+            "2",
+            2,
+            &"a".repeat(64),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(replay, Some(expected));
+        assert_eq!(serde_json::to_value(evidence).unwrap(), json!({}));
+    }
+}
+
+#[test]
+fn index_transaction_recovery_leaves_replaced_lock_untouched() {
+    let mut f = Fixture::new();
+    f.create();
+    fs::write(f.tree.target.join("sub/file"), "chosen\n").unwrap();
+    let before = index_preview(&f.tree, index::Action::Stage, "sub/file");
+    let lock = f.tree.admin().unwrap().join("index.lock");
+    let j = f.begin("index_update", "2");
+    index::INTERRUPT.with(|stop| stop.set("linked"));
+    let result = index::apply(
+        &j,
+        &f.tree,
+        index_selection(index::Action::Stage, "sub/file", &before),
+    );
+    index::INTERRUPT.with(|stop| stop.set(""));
+    assert_eq!(result.unwrap_err().to_string(), "injected interruption");
+    drop(j);
+    fs::remove_file(&lock).unwrap();
+    fs::write(&lock, "foreign").unwrap();
+    assert!(index::recover(&f.tree, "2").is_err());
+    assert_eq!(fs::read(lock).unwrap(), b"foreign");
+}
+
+#[test]
+fn index_transaction_stages_a_deletion_and_restores_it_to_the_index_only() {
+    let mut f = Fixture::new();
+    f.create();
+    let target = &f.tree.target;
+    let path = "sub/file";
+    fs::remove_file(target.join(path)).unwrap();
+    let staged = index_preview(&f.tree, index::Action::Stage, path);
+    let work = f.begin("index_update", "2");
+    let outcome = index::apply(
+        &work,
+        &f.tree,
+        index_selection(index::Action::Stage, path, &staged),
+    )
+    .unwrap();
+    work.end_index(outcome).unwrap();
+    drop(work);
+    assert_eq!(
+        raw(
+            target,
+            &["diff", "--cached", "--name-only", "--diff-filter=D"]
+        ),
+        path
+    );
+
+    let unstaged = index_preview(&f.tree, index::Action::Unstage, path);
+    let work = f.begin("index_update", "3");
+    let outcome = index::apply(
+        &work,
+        &f.tree,
+        index_selection(index::Action::Unstage, path, &unstaged),
+    )
+    .unwrap();
+    work.end_index(outcome).unwrap();
+    drop(work);
+    assert!(raw(target, &["diff", "--cached", "--name-only"]).is_empty());
+    assert_eq!(
+        raw(target, &["diff", "--name-only", "--diff-filter=D"]),
+        path
+    );
+    assert_eq!(fs::read(f.src.join(path)).unwrap(), b"base\n");
+
+    let result = journal::inspect(&f.state, &f.tree.owner, "index_update", "3", 1, false).unwrap();
+    assert_eq!(result.index_outcome, Some(w::IndexOutcome::Applied));
+    assert!(result.result.is_none());
 }

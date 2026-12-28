@@ -268,6 +268,25 @@ impl Node {
         &self.id
     }
 
+    pub(crate) async fn shared_record(&self, key: &str) -> Result<Option<Record>> {
+        self.require_held()?;
+        Ok(self.leases.record(key).await?)
+    }
+
+    pub(crate) async fn edit_shared_record(
+        &self,
+        key: &str,
+        change: RecordChange<'_>,
+    ) -> Result<bool> {
+        self.require_held()?;
+        let changed = self
+            .leases
+            .edit_record(Some(&self.lease), key, change)
+            .await?;
+        self.require_held()?;
+        Ok(changed.is_some())
+    }
+
     pub(crate) async fn fence_transaction(
         &self,
         txn: &sea_orm::DatabaseTransaction,

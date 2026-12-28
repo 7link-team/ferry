@@ -2,7 +2,7 @@
 use super::api::Caller;
 use crate::{
     accounts::workspace::StreamCredential,
-    cluster::{terminal_operation, unavailable},
+    cluster::{leases::RecordChange, terminal_operation, unavailable},
     entities::{hosts, terminal_conversations as tc},
     error::{ApiError, Result},
     hosts::runner::TerminalOperation,
@@ -33,7 +33,7 @@ const CLIENT_BYTES: usize = 6 * MAX_INPUT_BYTES + 1024;
 const SUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(10);
 const VIEW_LEASE: Duration = Duration::from_secs(15);
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 struct ViewerSlot {
     #[serde(skip)]
     local_instance: usize,
@@ -116,17 +116,80 @@ enum LeaseChange {
     Release,
 }
 
+fn update_viewers(
+    value: Option<&[u8]>,
+    slot: ViewerSlot,
+    change: LeaseChange,
+    now: i64,
+) -> Result<Vec<(ViewerSlot, i64)>> {
+    let mut viewers: Vec<(ViewerSlot, i64)> = value
+        .map(serde_json::from_slice)
+        .transpose()
+        .map_err(|_| unavailable())?
+        .unwrap_or_default();
+    viewers.retain(|(_, expiry)| *expiry > now);
+    let expires = now + VIEW_LEASE.as_millis() as i64;
+    match change {
+        LeaseChange::Reserve => {
+            check_capacity(slot, viewers.iter().map(|(viewer, _)| *viewer))?;
+            viewers.push((slot, expires));
+        }
+        LeaseChange::Renew => {
+            let (_, expiry) = viewers
+                .iter_mut()
+                .find(|(viewer, _)| *viewer == slot)
+                .ok_or_else(unavailable)?;
+            *expiry = expires;
+        }
+        LeaseChange::Release => viewers.retain(|(viewer, _)| *viewer != slot),
+    }
+    Ok(viewers)
+}
+
+#[cfg(test)]
+#[test]
+fn serialized_viewer_leases_keep_the_quota_and_expire() {
+    let slot = ViewerSlot {
+        local_instance: 0,
+        host: 1,
+        conversation: 2,
+        user: 3,
+        socket: uuid::Uuid::new_v4(),
+    };
+    let viewers: Vec<_> = (0..8)
+        .map(|_| {
+            (
+                ViewerSlot {
+                    socket: uuid::Uuid::new_v4(),
+                    ..slot
+                },
+                100,
+            )
+        })
+        .collect();
+    let value = serde_json::to_vec(&viewers).unwrap();
+    let refused = update_viewers(Some(&value), slot, LeaseChange::Reserve, 99).unwrap_err();
+    assert_eq!(refused.0, StatusCode::TOO_MANY_REQUESTS);
+
+    let viewers = update_viewers(Some(&value), slot, LeaseChange::Reserve, 100).unwrap();
+    assert_eq!(viewers.len(), 1);
+    let value = serde_json::to_vec(&viewers).unwrap();
+    let renewed = update_viewers(Some(&value), slot, LeaseChange::Renew, 101).unwrap();
+    assert_eq!(renewed[0].1, viewers[0].1 + 1);
+    assert!(
+        update_viewers(Some(&value), slot, LeaseChange::Release, 101)
+            .unwrap()
+            .is_empty()
+    );
+}
+
 async fn cluster_slot(s: &AppState, slot: ViewerSlot, change: LeaseChange) -> Result<()> {
     use async_nats::jetstream::kv::Operation;
     use sea_orm::{
         ConnectionTrait,
         sea_query::{Alias, Query},
     };
-    let kv = s
-        .cluster
-        .as_ref()
-        .ok_or_else(unavailable)?
-        .nats_coordination()?;
+    let cluster = s.cluster.as_ref().ok_or_else(unavailable)?;
     let key = format!("terminal-viewers.{}", slot.host);
     let now = Query::select()
         .expr_as(
@@ -140,34 +203,39 @@ async fn cluster_slot(s: &AppState, slot: ViewerSlot, change: LeaseChange) -> Re
                 .await?
                 .ok_or_else(unavailable)?
                 .try_get("", "ms")?;
+        if let Some(node) = cluster.direct_node() {
+            let record = node.shared_record(&key).await?;
+            let value = record.as_ref().map(|record| record.value.as_bytes());
+            let viewers = update_viewers(value, slot, change, now)?;
+            let value = serde_json::to_string(&viewers).map_err(|_| unavailable())?;
+            let edit = match record {
+                Some(record) if viewers.is_empty() => RecordChange::Delete {
+                    old: record.revision,
+                },
+                Some(record) => RecordChange::Replace {
+                    old: record.revision,
+                    value: &value,
+                    fence: "",
+                },
+                None if viewers.is_empty() => return Ok(()),
+                None => RecordChange::Insert {
+                    value: &value,
+                    fence: "",
+                },
+            };
+            if node.edit_shared_record(&key, edit).await? {
+                return Ok(());
+            }
+            continue;
+        }
+        let kv = cluster.nats_coordination()?;
         let entry = kv
             .entry(&key)
             .await
             .map_err(|_| unavailable())?
             .filter(|entry| entry.operation == Operation::Put);
-        let mut viewers: Vec<(ViewerSlot, i64)> = entry
-            .as_ref()
-            .map_or_else(
-                || Ok(Vec::new()),
-                |entry| serde_json::from_slice(&entry.value),
-            )
-            .map_err(|_| unavailable())?;
-        viewers.retain(|(_, expiry)| *expiry > now);
-        let expires = now + VIEW_LEASE.as_millis() as i64;
-        match change {
-            LeaseChange::Reserve => {
-                check_capacity(slot, viewers.iter().map(|(viewer, _)| *viewer))?;
-                viewers.push((slot, expires));
-            }
-            LeaseChange::Renew => {
-                let (_, expiry) = viewers
-                    .iter_mut()
-                    .find(|(viewer, _)| *viewer == slot)
-                    .ok_or_else(unavailable)?;
-                *expiry = expires;
-            }
-            LeaseChange::Release => viewers.retain(|(viewer, _)| *viewer != slot),
-        }
+        let value = entry.as_ref().map(|entry| entry.value.as_ref());
+        let viewers = update_viewers(value, slot, change, now)?;
         let bytes = serde_json::to_vec(&viewers)
             .map_err(|_| unavailable())?
             .into();
@@ -180,6 +248,55 @@ async fn cluster_slot(s: &AppState, slot: ViewerSlot, change: LeaseChange) -> Re
         }
     }
     Err(unavailable())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn terminal_viewer_limits_and_renewal_are_shared_by_direct_nodes() {
+    let (_home, mut state) = crate::agents::tests::setup().await;
+    let (left, right) = crate::cluster::direct::test_pair(&state.db).await;
+    let slot = ViewerSlot {
+        local_instance: 0,
+        host: 1,
+        conversation: 2,
+        user: 3,
+        socket: uuid::Uuid::new_v4(),
+    };
+    let node = std::sync::Arc::get_mut(&mut state).unwrap();
+    node.cluster = Some(left.clone());
+    cluster_slot(&state, slot, LeaseChange::Reserve)
+        .await
+        .unwrap();
+    for _ in 0..7 {
+        let extra = ViewerSlot {
+            socket: uuid::Uuid::new_v4(),
+            ..slot
+        };
+        cluster_slot(&state, extra, LeaseChange::Reserve)
+            .await
+            .unwrap();
+    }
+
+    std::sync::Arc::get_mut(&mut state).unwrap().cluster = Some(right.clone());
+    let extra = ViewerSlot {
+        socket: uuid::Uuid::new_v4(),
+        ..slot
+    };
+    let refused = cluster_slot(&state, extra, LeaseChange::Reserve)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.0, StatusCode::TOO_MANY_REQUESTS);
+    cluster_slot(&state, slot, LeaseChange::Renew)
+        .await
+        .unwrap();
+    cluster_slot(&state, slot, LeaseChange::Release)
+        .await
+        .unwrap();
+    cluster_slot(&state, extra, LeaseChange::Reserve)
+        .await
+        .unwrap();
+    left.finish().await.unwrap();
+    right.finish().await.unwrap();
 }
 
 async fn renew_cluster_slot(s: &AppState, slot: ViewerSlot) -> Result<()> {
@@ -393,6 +510,7 @@ pub(super) async fn chat_receipt(
     id: Id,
     generation: u64,
     send_id: String,
+    dismiss: bool,
 ) -> Result<Response> {
     let view = View {
         s,
@@ -405,14 +523,17 @@ pub(super) async fn chat_receipt(
     };
     let started = Instant::now();
     let reply = timeout_at(started + CHECK_LIFE, async {
-        let row = view.check(false).await?;
-        view.exchange(
-            &row,
+        let row = view.check(dismiss).await?;
+        let action = if dismiss {
+            ViewerAction::ChatDismiss {
+                send_id: send_id.clone(),
+            }
+        } else {
             ViewerAction::ChatLookup {
                 send_id: send_id.clone(),
-            },
-        )
-        .await
+            }
+        };
+        view.exchange(&row, action).await
     })
     .await
     .map_err(|_| unavailable())??;

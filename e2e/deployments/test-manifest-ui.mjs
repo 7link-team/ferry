@@ -140,6 +140,33 @@ try {
   const saved = await save; assert.equal(saved.status(),201,await saved.text());
   const created = await saved.json();
   let stored = await get(root+'/deployments/'+created.id);
+  await p.goto(`${origin}/zh-CN/workspaces/${workspace_tenant}/deployments/${created.id}`);
+  const header = p.locator('[data-resource-heading]').filter({ has: p.locator('[data-row-actions]') });
+  const actions = header.locator('[data-row-actions]');
+  const layoutEvidence = await evidence('deployment-detail-layout');
+  for (const width of [1366, 900, 320]) {
+    await p.setViewportSize({ width, height: 800 });
+    await actions.waitFor();
+    const actionBox = await actions.boundingBox();
+    const titleBox = await header.getByRole('heading', { name: 'Visual application', exact: true }).boundingBox();
+    assert(actionBox && titleBox && actionBox.y >= 0 && actionBox.y + actionBox.height <= 800
+      && actionBox.y < titleBox.y + titleBox.height && titleBox.y < actionBox.y + actionBox.height,
+    'deployment actions share the record heading and appear in the initial viewport');
+    assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'detail fits viewport');
+    await p.screenshot({ path: join(layoutEvidence, `deployment-detail-${width}.png`) });
+    if (width === 320) {
+      const menu = actions.locator('[data-row-actions-more]');
+      await menu.waitFor();
+      assert((await menu.boundingBox()).height >= 44, 'phone menu has a 44px touch target');
+      await menu.click();
+      for (const key of ['edit', 'clone', 'history']) {
+        await p.getByRole('menuitem').and(p.locator(`[data-row-action="${key}"]`)).waitFor();
+      }
+      await p.keyboard.press('Escape');
+    }
+  }
+  await p.setViewportSize({ width: 1280, height: 800 });
+
   assert.equal(stored.target_ref,host.id);
   assert.equal(parse(stored.manifest).services[0].image,'nginx:alpine');
   assert.equal(parse(stored.manifest).metadata.labels.release,'01');

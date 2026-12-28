@@ -6,6 +6,11 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      worktree_acceptance:
+        description: Verify a signed Linux x64 worktree and native Runner candidate without publication
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -638,8 +643,11 @@ jobs:
   # which releases leave out.
   e2e-reviews:
     uses: ./.github/workflows/e2e-script.yml
+    permissions:
+      actions: read
+      contents: read
     with:
-      names: result-review-diff result-review-file result-review-document
+      names: result-review-diff result-review-file result-review-document conversation-proposal-ui
       jobs: "3"
 
   desktop:
@@ -699,12 +707,16 @@ jobs:
         run: npm run build:launcher
       - name: Build the server, the runner and the bundled Actions workers
         shell: bash
+        env:
+          WORKTREE_ACCEPTANCE: ${{ github.event_name == 'workflow_dispatch' && inputs.worktree_acceptance && matrix.target == 'x86_64-unknown-linux-gnu' }}
         run: |
+          features=()
+          if [[ "$WORKTREE_ACCEPTANCE" == true ]]; then features=(--features ferry-runner/worktrees); fi
           # Go and Rust builds are independent; run them side by side.
           mkdir -p harness-logs
           bash scripts/build-actions-workers.sh desktop/resources/actions-workers > harness-logs/workers.log 2>&1 &
           workers=$!
-          python .github/scripts/annotate-failures.py --run cargo build --locked --release --target ${{ matrix.target }} -p ferry-server -p ferry-runner -p ferry-sandbox
+          python .github/scripts/annotate-failures.py --run cargo build --locked --release --target ${{ matrix.target }} -p ferry-server -p ferry-runner -p ferry-sandbox "${features[@]}"
           if ! wait "$workers"; then
             cat harness-logs/workers.log
             python .github/scripts/annotate-failures.py harness-logs/workers.log
@@ -862,24 +874,38 @@ jobs:
     uses: ./.github/workflows/mobile-client.yml
     secrets: inherit
 
+  flutter-mobile:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/mobile-app.yml
+    with:
+      release_android: true
+
   cluster-images:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: |
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.worktree_acceptance)
     uses: ./.github/workflows/server-image.yml
     permissions:
       contents: read
       packages: write
       id-token: write
+    with:
+      acceptance_candidate: ${{ github.event_name == 'workflow_dispatch' && inputs.worktree_acceptance }}
 
   release:
     # Dispatch exercises the exact collection/checksum path without publishing.
     if: |
       !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
-      ((startsWith(github.ref, 'refs/tags/v') && needs.cluster-images.result == 'success') ||
-       github.event_name == 'workflow_dispatch')
-    needs: [checks, preview-domains, storage, backends, e2e, e2e-reviews, desktop, runner-linux-arm64, runner-services, cluster, mobile, cluster-images]
+      ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.cluster-images.result == 'success') ||
+       (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' &&
+        (!inputs.worktree_acceptance || needs.cluster-images.result == 'success')))
+    needs: [checks, preview-domains, storage, backends, e2e, e2e-reviews, desktop, runner-linux-arm64, runner-services, cluster, mobile, flutter-mobile, cluster-images]
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      signed_artifact: ${{ steps.tag-artifact.outputs.name }}
+      previous_tag: ${{ steps.tag-artifact.outputs.previous_tag }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -898,6 +924,10 @@ jobs:
           merge-multiple: true
       - name: Require complete verified mobile release assets
         run: python3 .github/scripts/mobile-release.py verify --output release-assets
+      - name: Verify collected Flutter Android release assets
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"
+          python3 .github/scripts/mobile-release.py verify-flutter-android --output release-assets
       - name: Generate signed updater manifest
         env:
           REPOSITORY: ${{ github.repository }}
@@ -924,14 +954,121 @@ jobs:
         run: |
           sha256sum -- * > SHA256SUMS.txt
           cat SHA256SUMS.txt
+      - name: Name the signed release assets
+        id: tag-artifact
+        env:
+          WORKTREE_ACCEPTANCE: ${{ inputs.worktree_acceptance }}
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            name="release-final-signed-$GITHUB_RUN_ATTEMPT"
+          elif [[ "$WORKTREE_ACCEPTANCE" == true ]]; then
+            name=release-worktree-acceptance
+          else
+            name=release-dry-run
+          fi
+          printf 'name=%s\n' "$name" >> "$GITHUB_OUTPUT"
+          # The shipped baseline for the v0.20.1-alpha upgrade and rollback.
+          printf 'previous_tag=v0.20.0-alpha\n' >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'workflow_dispatch'
         with:
-          name: release-dry-run
+          name: ${{ steps.tag-artifact.outputs.name }}
           path: release-assets/*
+          overwrite: ${{ github.event_name == 'workflow_dispatch' }}
           if-no-files-found: error
+
+  release-worktree-acceptance:
+    name: Linux signed worktree release acceptance
+    if: |
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.worktree_acceptance)
+    needs: release
+    uses: ./.github/workflows/e2e-script.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      names: conversation-worktree-release
+      previous_release: ${{ needs.release.outputs.previous_tag }}
+      signed_release_artifact: ${{ needs.release.outputs.signed_artifact }}
+
+  release-runner-acceptance:
+    name: Signed Runner service release acceptance
+    if: |
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.worktree_acceptance)
+    needs: release
+    uses: ./.github/workflows/runner-release-acceptance.yml
+    permissions:
+      actions: read
+      contents: read
+      packages: read
+    with:
+      previous_release: ${{ needs.release.outputs.previous_tag }}
+      signed_release_artifact: ${{ needs.release.outputs.signed_artifact }}
+
+  cluster-image-promotion:
+    name: Promote verified cluster images
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [release, release-worktree-acceptance, release-runner-acceptance]
+    uses: ./.github/workflows/server-image.yml
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    with:
+      promote: true
+      promote_artifact: ${{ needs.release.outputs.signed_artifact }}
+      previous_release: ${{ needs.release.outputs.previous_tag }}
+
+  publish-release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [release, release-worktree-acceptance, release-runner-acceptance, cluster-image-promotion]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.release.outputs.signed_artifact }}
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-worktree-verified-${{ needs.release.outputs.signed_artifact }}
+          path: release-verification
+      - uses: actions/download-artifact@v4
+        with:
+          name: cluster-oci-promoted-${{ needs.release.outputs.signed_artifact }}
+          path: release-verification
+      - name: Verify the gated release assets before publishing
+        env:
+          SIGNED_RELEASE_ARTIFACT: ${{ needs.release.outputs.signed_artifact }}
+        run: |
+          checksums_sha256=$(sha256sum release-assets/SHA256SUMS.txt | cut -d ' ' -f 1)
+          jq -e --arg sha "$GITHUB_SHA" --arg tag "$GITHUB_REF_NAME" \
+            --arg artifact "$SIGNED_RELEASE_ARTIFACT" --arg checksums_sha256 "$checksums_sha256" \
+            '. == {sha: $sha, tag: $tag, artifact: $artifact, checksums_sha256: $checksums_sha256, default_enabled: true}' \
+            release-verification/worktree-acceptance.json
+          (cd release-assets && sha256sum --check --strict SHA256SUMS.txt)
+          version=$(node -p 'require("./package.json").version')
+          test -f release-assets/cluster-update.json
+          node .github/scripts/runner-manifest.mjs release-assets "$version" "$GITHUB_REPOSITORY" --verify
+          jq -e --arg sha "$GITHUB_SHA" --arg tag "$GITHUB_REF_NAME" --arg artifact "$SIGNED_RELEASE_ARTIFACT" \
+            --slurpfile catalog release-assets/cluster-update.json '
+            . == {
+              sha: $sha, tag: $tag, artifact: $artifact,
+              server_digest: ($catalog[0].cluster.server_image | split("@")[1]),
+              node_digest: ($catalog[0].cluster.node_image | split("@")[1])
+            }' release-verification/oci-promotion.json
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"
+          python3 .github/scripts/mobile-release.py verify-flutter-android --output release-assets \
+            --commit "$GITHUB_SHA" --release-tag "$GITHUB_REF_NAME"
       - name: Prepare release notes with mobile signing disclosure
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
@@ -941,12 +1078,28 @@ jobs:
           else : > release-notes.md; fi
           printf '\n\n### Mobile packages\n\n' >> release-notes.md
           cat release-assets/*-mobile-SIGNING.txt >> release-notes.md
+          printf '\nThe Flutter Android app has signed arm64-v8a and x86_64 APKs with `-flutter-android-` filenames. It has a separate application ID from the Tauri Android client.\n' >> release-notes.md
       - uses: softprops/action-gh-release@v2
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         with:
+          overwrite_files: false
           files: release-assets/*
           fail_on_unmatched_files: true
           body_path: release-notes.md
           generate_release_notes: true
           # A tag like v1.2.0-rc.1 is a pre-release; v1.2.0 is not.
           prerelease: ${{ contains(github.ref_name, '-') }}
+      - name: Verify all published release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          published="$RUNNER_TEMP/published-release"
+          mkdir -p "$published"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern '*' --dir "$published"
+          diff -u <(ls -1 release-assets) <(ls -1 "$published")
+          cmp release-assets/SHA256SUMS.txt "$published/SHA256SUMS.txt"
+          (cd "$published" && sha256sum --check --strict SHA256SUMS.txt)
+      - name: Verify published Flutter Android release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/mobile-release.py verify-flutter-android --output release-assets --published-tag "$GITHUB_REF_NAME"

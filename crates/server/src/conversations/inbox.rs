@@ -238,11 +238,19 @@ async fn collect_inbox(conn: &impl ConnectionTrait, scope: &Scope) -> Result<Val
         };
         let submit = scope.require("conversations.create").is_ok()
             && actions::targets_match(conn, scope, &card).await?;
+        let mut actions = if submit {
+            vec!["submit", "reject"]
+        } else {
+            vec!["reject"]
+        };
+        if scope.require("conversations.run").is_ok() && room.state == "active" {
+            actions.push("feedback");
+        }
         let payload: Value = serde_json::from_str(&card.payload).map_err(|_| invalid())?;
         let targets: Value = serde_json::from_str(&card.targets).map_err(|_| invalid())?;
         items.push(json!({"kind":"action_card","conversation_id":Id::from(room.id),"conversation_title":room.title,
             "turn_id":Id::from(card.turn_id),"request_id":card.request_id,"created_at":card.created_at,
-            "approximate":false,"host_id":null,"actions":if submit {json!(["submit","reject"])} else {json!(["reject"])},
+            "approximate":false,"host_id":null,"actions":actions,
             "reason":null,"card_id":Id::from(card.id),"title":payload["title"],"targets":targets["agents"],"members":targets["members"]}));
     }
     for r in due {
@@ -539,7 +547,11 @@ mod tests {
             ("old", "ended_approval", json!(["resumed", "dismissed"])),
             ("ask", "question", json!(["continue", "abandon"])),
             ("waiting", "question", json!([])),
-            ("card", "action_card", json!(["submit", "reject"])),
+            (
+                "card",
+                "action_card",
+                json!(["submit", "reject", "feedback"]),
+            ),
             ("due", "reminder", json!(["complete", "snooze", "cancel"])),
         ] {
             assert_eq!(item(&v, key)["kind"], kind);
