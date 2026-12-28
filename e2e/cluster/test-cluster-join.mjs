@@ -223,9 +223,19 @@ try {
     const { items } = (await one.ok('GET', `/api/workspaces/${workspace}/nodes`, undefined, cookies)).json;
     return items.length === 3 && items.every(node => node.state === 'online') && items;
   }, 'all three explicitly shared machines are online', 90);
-  const command = async (via, machine, session) => {
+  const command = async (via, machine, session, waitForRunner = false) => {
     const node = nodes.find(node => node.name === machine.name);
-    const answer = await via.ok('POST', `/api/workspaces/${workspace}/nodes/${node.id}/commands`, { command: 'hostname', timeout_seconds: 20 }, session);
+    const path = `/api/workspaces/${workspace}/nodes/${node.id}/commands`;
+    const body = { command: 'hostname', timeout_seconds: 20 };
+    const answer = waitForRunner
+      ? await until(async () => {
+        const response = await via.send('POST', path, body, session);
+        if (response.status === 503
+          && response.json?.error === `The agent on host "${machine.name}" is disconnected. Check that ferry-runner is running.`) return false;
+        return response;
+      }, `${machine.name} accepts commands through ${via.name}`, 90)
+      : await via.ok('POST', path, body, session);
+    assert(answer.status >= 200 && answer.status < 300, `${via.name} POST ${path}: ${answer.status} ${answer.text}`);
     assert(answer.text.includes(machine.name), answer.text);
   };
   await command(two, three, cookies);
@@ -303,6 +313,7 @@ try {
   await command(three, two, cookies);
   three.must('docker', 'start', 'ferry-cluster-ferry');
   assert.equal(await three.working(), instances[2]);
+  await command(two, three, cookies, true);
   passed('the entry, files and commands work with a server away');
 
   // --------------------------------------------------------- certificates

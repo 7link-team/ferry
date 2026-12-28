@@ -889,8 +889,9 @@ pub(super) async fn execute_with(
             files.as_ref(),
             &node_name,
         );
-        host::on_host(s, run, node, target, move |row, lease| async move {
-            on_runner(
+        host::on_host(s, run, node, target, move |row, lease| {
+            // Keep the Runner exchange out of the host lease's async state.
+            Box::pin(on_runner(
                 s,
                 run,
                 node_run,
@@ -907,8 +908,7 @@ pub(super) async fn execute_with(
                 workspace_timezone,
                 items.len(),
                 retry_policy(node),
-            )
-            .await
+            ))
         })
     };
     let item = |(object, binary): (Map<String, Value>, BTreeMap<String, Asset>)| {
