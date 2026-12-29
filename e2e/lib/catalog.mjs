@@ -61,7 +61,7 @@ export const BY_NAME = {
   'agents/test-conversation-continuity-ui.mjs': 'A17 browser acceptance for reading position, stream following and responsive layouts',
   'agents/test-execution-view-ui.mjs': 'browser acceptance with independent V2, V3, V5 and V7 parts',
   'agents/test-result-review-diff-ui.mjs': 'responsive review acceptance against the built web interface',
-  'account/test-account-otp.mjs': outdated,
+  'account/test-account-otp.mjs': 'requires Python Pillow and zxing-cpp for independent QR decoding',
   'agents/test-agent-platform-tools.mjs': outdated,
   'agents/test-agent-runtime.mjs': outdated,
   'agents/test-ai-agents.mjs': outdated,

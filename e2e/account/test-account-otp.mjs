@@ -1,25 +1,25 @@
 /** Isolated acceptance. Never enrolls an existing deployment's user. */
-import { builtBinary, launchBrowser, python } from '../lib/env.mjs';
+import { builtBinary, evidence as evidenceDirectory, launchBrowser, python } from '../lib/env.mjs';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createHmac } from 'node:crypto';
-import { mkdtemp, mkdir, open, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { resolve, join } from 'node:path';
+import { join } from 'node:path';
 import { createServer } from 'node:net';
 
 const work = await mkdtemp(join(tmpdir(), 'account-otp-'));
-const evidence = resolve('data/maintenance/account-otp'); await mkdir(evidence,{recursive:true});
+const evidence = await evidenceDirectory('account-otp');
 const listener = createServer(); await new Promise(done=>listener.listen(0,'127.0.0.1',done));
 const bind = `127.0.0.1:${listener.address().port}`, origin = `http://${bind}`;
 await new Promise(done=>listener.close(done));
 const env = {...process.env,FERRY_DATA_DIR:work,FERRY_BIND:bind};
 for (const key of ['FERRY_DATABASE_URL','FERRY_NATS_URL','FERRY_CLUSTER_NAMESPACE']) delete env[key];
-const log = await open(join(evidence,'acceptance-server.log'),'a');
+const log = await open(join(evidence,'acceptance-server.log'),'w');
 const binary = builtBinary('ferry-server');
 let server, browser;
-const report={work,checks:[],result:'RUNNING'};
+const report={checks:[],result:'RUNNING'};
 const pass=name=>{report.checks.push(name);console.log('PASS',name);};
 const wait=async fn=>{for(let i=0;i<200;i++){if(await fn())return;await new Promise(done=>setTimeout(done,150));}throw Error('Acceptance timed out');};
 async function start(){server=spawn(binary,[],{env,windowsHide:true,stdio:['ignore',log.fd,log.fd]});await wait(async()=>{assert.equal(server.exitCode,null);try{return(await fetch(origin+'/api/status')).ok;}catch{return false;}});}
@@ -40,7 +40,7 @@ try {
   const admin=await browser.newContext(),user=await browser.newContext(),other=await browser.newContext(),fresh=await browser.newContext();
   const a=request(admin),u=request(user),o=request(other),f=request(fresh);
   await a('/setup',{email:'owner@example.invalid',name:'Owner',password:'otp-test-password',token:(await readFile(join(work,'setup-token'),'utf8')).trim()});
-  let config=await(await a('/platform/settings/1')).json();
+  const config=await(await a('/platform/settings/1')).json();
   assert.equal(config.otp_enabled,false);assert.equal(config.site_title_prefix_enabled,false);
   await a('/platform/settings/1', {
     version: config.version,
@@ -54,7 +54,11 @@ try {
   await u('/profile/otp/enrollment',{current_password:'otp-test-password',user_id:'2'},'POST',422);
   pass('Defaults disabled; unauthenticated and non-admin access rejected; injected account IDs rejected');
   const page=await user.newPage(),errors=[];page.on('pageerror',error=>errors.push(error.message));
-  await page.goto(origin+'/zh-CN/account');await page.getByRole('button',{name:'绑定验证器',exact:true}).click();
+  await page.goto(origin+'/zh-CN/account');
+  await page.getByRole('tab', { name: '账号安全' }).or(
+    page.getByRole('button', { name: '账号安全' })).or(
+    page.getByRole('link', { name: '账号安全' })).first().click();
+  await page.getByRole('button',{name:'绑定验证器',exact:true}).click();
   await page.getByLabel('当前密码',{exact:true}).last().fill('otp-test-password');await page.getByRole('dialog').getByRole('button',{name:'确认',exact:true}).click();
   const manual=page.getByLabel('手工绑定密钥',{exact:true});await manual.waitFor();const secret=await manual.inputValue();assert.equal(secret.length,32);
   const status=await(await u('/profile/otp')).json();assert.equal(status.enabled,false);
@@ -71,8 +75,9 @@ try {
     assert(buttons.reduce((sum,button)=>sum+button.width,0)>box.width*0.75);
     await page.screenshot({path:join(evidence,`enrollment-${width}.png`)});
   }
-  await page.getByRole('dialog').locator('img').screenshot({path:join(evidence,'qr-test.png')});
-  const decoded=spawnSync(python,['-c',"import sys,pathlib; sys.path.insert(0,str(pathlib.Path('data/maintenance/account-otp/python-libs').resolve())); import zxingcpp; from PIL import Image; from urllib.parse import urlparse,parse_qs; text=zxingcpp.read_barcode(Image.open('data/maintenance/account-otp/qr-test.png')).text; uri=urlparse(text); assert uri.scheme=='otpauth' and uri.netloc=='totp'; query=parse_qs(uri.query); assert query['secret'][0]==sys.stdin.read().strip(); assert query.get('digits',['6'])==['6'] and query.get('period',['30'])==['30']; print('PASS independent QR decode')"],{input:secret,encoding:'utf8',windowsHide:true});
+  const qrImage = join(evidence, 'qr-test.png');
+  await page.getByRole('dialog').locator('img').screenshot({path:qrImage});
+  const decoded=spawnSync(python,['-c',"import sys; import zxingcpp; from PIL import Image; from urllib.parse import urlparse,parse_qs; text=zxingcpp.read_barcode(Image.open(sys.argv[1])).text; uri=urlparse(text); assert uri.scheme=='otpauth' and uri.netloc=='totp'; query=parse_qs(uri.query); assert query['secret'][0]==sys.stdin.read().strip(); assert query.get('digits',['6'])==['6'] and query.get('period',['30'])==['30']; print('PASS independent QR decode')",qrImage],{input:secret,encoding:'utf8',windowsHide:true});
   assert.equal(decoded.status,0,decoded.stderr);pass('Independent QR decoder confirms otpauth TOTP secret, digits and period');
   await page.getByLabel('六位动态验证码',{exact:true}).fill(otp(secret));
   await page.getByRole('dialog').getByRole('button',{name:'确认',exact:true}).click();
@@ -83,7 +88,12 @@ try {
   const download=await downloadPromise;const downloaded=await readFile(await download.path(),'utf8');assert.equal(downloaded,codes.join('\n')+'\n');
   await page.getByLabel('我已安全保存恢复码',{exact:true}).check();await page.getByRole('button',{name:'完成',exact:true}).click();
   assert.equal((await(await u('/profile/otp')).json()).enabled,true);
-  const now=await(await a('/platform/settings/1')).json();await a('/platform/settings/1',{...now,otp_enabled:false},'PATCH');
+  const current = await (await a('/platform/settings/1')).json();
+  await a('/platform/settings/1', {
+    version: current.version,
+    registration_enabled: current.registration_enabled,
+    otp_enabled: false,
+  }, 'PATCH');
   const passwordOnly=await f('/sessions',{email:'otp@example.invalid',password:'otp-test-password'});
   assert.equal(passwordOnly.headers()['cache-control'],'no-store');assert(!passwordOnly.headers()['set-cookie']);
   let challenge=await passwordOnly.json();assert.equal(challenge.otp_required,true);
@@ -141,4 +151,4 @@ try {
   pass('Disabled title prefixes never flash across initial HTML, delayed settings and refresh');
   assert.deepEqual(errors,[]);report.result='PASS';
 } catch(error) {report.error=error.stack;report.result='FAIL';throw error;}
-finally {await writeFile(join(evidence,'acceptance.json'),JSON.stringify(report,null,2));await browser?.close();await stop();await log.close();}
+finally {await writeFile(join(evidence,'acceptance.json'),JSON.stringify(report,null,2));await browser?.close();await stop();await log.close();await rm(work,{recursive:true,force:true});}
