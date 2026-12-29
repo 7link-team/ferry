@@ -39,6 +39,53 @@ fn current_primary_overrides_the_bootstrap_role_for_database_access() {
     assert!(database_host(Some(&route), 2, "server"));
 }
 
+#[tokio::test]
+async fn bootstrap_file_service_stays_admitted_after_database_switch() {
+    let (dir, s) = setup().await;
+    let (_, bootstrap) = first(&s).await;
+    let invited = token(&s, 60).await;
+    let joined = host("10.0.0.2");
+    let now = db::now();
+    let joined = decide(&s, &joined.ask(&invited, now), now)
+        .await
+        .unwrap()
+        .unwrap();
+    let route = DatabaseRoute::new(dir.path());
+    let route_file = dir.path().join("database-route.json");
+    for generation in [None, Some("after-switch")] {
+        std::fs::write(
+            &route_file,
+            serde_json::to_vec(&serde_json::json!({
+                "protected": true,
+                "primary": joined.id,
+                "generation": generation,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(!database_host(
+            Some(&route),
+            bootstrap.id.parse().unwrap(),
+            "database"
+        ));
+        assert_eq!(
+            file_activation(&s.db, bootstrap.id.parse().unwrap())
+                .await
+                .unwrap(),
+            FileActivation::Waiting
+        );
+        require_file_activation(&s.db, &bootstrap.id, Some(&route))
+            .await
+            .unwrap();
+        let ordinary = require_file_activation(&s.db, &joined.id, Some(&route)).await;
+        if generation.is_some() {
+            ordinary.unwrap();
+        } else {
+            assert_eq!(ordinary.unwrap_err().0, StatusCode::CONFLICT);
+        }
+    }
+}
+
 fn signed(key: &str, id: &str, path: &str, payload: impl serde::Serialize) -> Json<SignedCall> {
     let mut proof = SignedCall {
         id: id.into(),

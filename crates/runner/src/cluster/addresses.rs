@@ -222,12 +222,26 @@ pub(super) async fn online(
         }
         return Err(error);
     }
-    let request = AddressRequest::Prepare {
+    let prepare = |serial| AddressRequest::Prepare {
         operation: edit.operation.clone(),
-        serial: edit.serial.clone(),
-        change: edit.change,
+        serial,
+        change: edit.change.clone(),
     };
-    let reply = server.call_as(&node, ADDRESSES, &request).await?;
+    let mut reply = server
+        .call_as(&node, ADDRESSES, &prepare(edit.serial.clone()))
+        .await?;
+    // Offline renewal changes the local certificate before the cluster sees it.
+    // After an explicit rejection, use the serial from the authenticated member list
+    // as the comparison value for the same address operation.
+    if matches!(reply, AddressReply::Conflict)
+        && let Some(member) = node.members.active.iter().find(|member| {
+            member.id == node.id && !member.serial.is_empty() && member.serial != edit.serial
+        })
+    {
+        reply = server
+            .call_as(&node, ADDRESSES, &prepare(member.serial.clone()))
+            .await?;
+    }
     let certificate = match reply {
         AddressReply::Prepared { issued } => issued,
         AddressReply::Busy { member } => {

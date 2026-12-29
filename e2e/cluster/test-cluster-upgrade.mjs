@@ -464,7 +464,15 @@ async function mixedRaft(registryPort, next, oldImage, targetImage, targetNode) 
       const joinArgs = [];
       if (index) {
         const file = join(state, 'join.token');
-        await writeFile(file, machines[0].ferry('token') + '\n', { mode: 0o600 });
+        const { name: firstName, state: firstState } = machines[0];
+        const token = await until(() => {
+          const result = run(realDocker, ['exec', firstName, 'ferry', 'cluster', '--state-dir', firstState, 'token']);
+          // The first Server can restart after registration. A refused connection never reached the endpoint.
+          if (result.status !== 0 && result.stderr?.includes('Connection refused (os error 111)')) return undefined;
+          return result;
+        }, 'initial member can issue a join token', 45);
+        assert.equal(token.status, 0, String(token.error || token.stderr));
+        await writeFile(file, token.stdout.trim() + '\n', { mode: 0o600 });
         joinArgs.push('--join', machines[0].ip, '--token', file);
       }
       const boot = start('start', '--foreground', '--private-ip', ip, ...joinArgs);

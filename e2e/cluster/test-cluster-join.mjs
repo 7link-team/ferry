@@ -489,6 +489,10 @@ try {
   const original = identity(three);
   const originalServer = startedAt(three);
   const originalCertificate = await three.shown();
+  const registered = one.status().node.members.find(member => member.id === original[1]);
+  assert(registered?.serial, 'the recovered node still has a registered certificate serial');
+  assert.notEqual(registered.serial, readNode(three).certificates.serial,
+    'offline recovery issued a different certificate before the address change');
   const previousStart = startArgs(three);
   const newHost = at('public', 113);
   addAddress(three, newHost);

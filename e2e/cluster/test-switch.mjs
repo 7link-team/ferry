@@ -89,13 +89,17 @@ async function upload(machine, assets, name, cookies) {
     bytes, Buffer.from(`\r\n--${boundary}--\r\n`),
   ]);
   const { json } = await machine.ok('POST', assets, body, cookies, `multipart/form-data; boundary=${boundary}`);
-  return { path: `${assets}/${json.asset.slice(7)}`, digest: hash(bytes) };
+  return { path: `${assets}/${json.asset.slice(7)}`, digest: hash(bytes), name, uploadedTo: machine.name };
 }
 
 async function expectAssets(machine, files, cookies) {
-  for (const { path, digest } of files) {
-    const { bytes } = await machine.ok('GET', path, undefined, cookies);
-    assert.equal(hash(bytes), digest, `${path} has the acknowledged bytes`);
+  for (const { path, digest, name, uploadedTo } of files) {
+    try {
+      const { bytes } = await machine.ok('GET', path, undefined, cookies);
+      assert.equal(hash(bytes), digest, `${path} has the acknowledged bytes`);
+    } catch (cause) {
+      throw new Error(`File ${name} acknowledged by ${uploadedTo} is unreadable from ${machine.name}`, { cause });
+    }
   }
 }
 
@@ -204,6 +208,7 @@ try {
   await waitForWrites([one, two, three], 'writes through every entry after the planned switch');
   const plannedRows = [...acknowledgedRows];
   const plannedFiles = [...acknowledgedFiles];
+  await one.working();
   await expectRows(two, plannedRows);
   await expectAssets(three, plannedFiles, cookies);
   passed('planned switch retains acknowledged rows and files and every entry resumes writes');
@@ -228,6 +233,7 @@ try {
   await waitForWrites([one, three], 'writes through both survivors after an unplanned shutdown');
   running = false;
   await Promise.all(writerTasks);
+  await Promise.all([one, three].map(machine => machine.working()));
   await expectRows(current, acknowledgedRows);
   await expectAssets(current, acknowledgedFiles, cookies);
   passed('after a hard power cut and manual failover every acknowledged row and file is present');
@@ -239,6 +245,8 @@ try {
   passed('the old primary returns as a read-only copy');
 
   const via = [one, two, three].find(machine => machine !== current);
+  await until(() => via.ok('GET', `/api/workspaces/${workspace}`, undefined, cookies),
+    'replacement entry reconnects to the database after the old primary rejoins', 60);
   await join(replacement, via);
   await replacement.working();
   await until(() => expectRows(replacement, acknowledgedRows, true), 'a replacement finishes its copy before removal', 180);

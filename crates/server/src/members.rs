@@ -1087,6 +1087,12 @@ pub(crate) fn database_host(route: Option<&DatabaseRoute>, member: i64, role: &s
     }
 }
 
+fn file_activation_exempt(route: Option<&DatabaseRoute>, member: i64, role: &str) -> bool {
+    // The bootstrap member was admitted with the initial file store. Its file
+    // service must keep serving durable copies after another member takes over SQL.
+    role == "database" || database_host(route, member, role)
+}
+
 pub(crate) async fn require_file_activation(
     conn: &impl ConnectionTrait,
     member: &str,
@@ -1098,7 +1104,7 @@ pub(crate) async fn require_file_activation(
         .one(conn)
         .await?
         .ok_or_else(ApiError::missing)?;
-    if database_host(route, id, &row.role) || file_activation(conn, id).await?.allowed() {
+    if file_activation_exempt(route, id, &row.role) || file_activation(conn, id).await?.allowed() {
         Ok(())
     } else {
         Err(ApiError(
@@ -1127,7 +1133,7 @@ async fn activation_wait(
     for host in active(db)
         .await?
         .into_iter()
-        .filter(|host| host.id != id && !database_host(route, host.id, &host.role))
+        .filter(|host| host.id != id && !file_activation_exempt(route, host.id, &host.role))
     {
         let state = file_activation(db, host.id).await?;
         if matches!(state, FileActivation::Granted) || host.id < id && !state.working() {
@@ -1175,7 +1181,7 @@ async fn activation(
         .as_ref()
         .and_then(|cluster| cluster.database_route());
     // Asked every few seconds by every host; only a change needs the lock.
-    if database_host(route, id, &member.role)
+    if file_activation_exempt(route, id, &member.role)
         || current.working() && body.ready != Some(false)
         || current.allowed() && body.ready.is_none()
     {
