@@ -257,6 +257,16 @@ try {
   await mustCluster(via, ['failover', String(memberId(via))]);
   const replacementPrimary = via;
   await protectedOn(replacement, replacementPrimary, 2, beforeReplacement.epoch);
+  const replacementId = String(memberId(replacement));
+  await until(() => {
+    const raw = replacementPrimary.must('ferry', 'cluster', 'status', '--json');
+    // Raft member IDs are u64; preserve them when parsing the CLI snapshot.
+    const { node } = JSON.parse(raw, (_key, value, context) =>
+      Number.isInteger(value) && !Number.isSafeInteger(value) ? context.source : value);
+    const status = node?.failover;
+    return status?.reachable && String(status.record?.replacement?.member_id) === replacementId
+      && !status.voters.some(voter => String(voter) === replacementId);
+  }, 'the new primary confirms the replacement copy in Raft', 180);
   const retired = memberId(current);
   await mustCluster(replacementPrimary, ['remove', String(retired)]);
   await until(() => {

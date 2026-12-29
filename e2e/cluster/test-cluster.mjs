@@ -337,6 +337,10 @@ try {
       await assets.read(B,degradedHash,503);
       await assets.read(B,'0'.repeat(64),404);
 
+      await until(async()=> (await fileStatus()).hosts.some(host=>
+        host.id===members[2]&&host.state==='offline'),'A observes C going offline');
+      // Keep the offline topology through the source's five-second repair poll.
+      await sleep(10000);
       servers[2]=await startServer(2);
       await readyServer(2);
       await until(async()=>(await storedOn(degradedHash)).includes(members[2]),'returning C repairs the missing durable copy',90);

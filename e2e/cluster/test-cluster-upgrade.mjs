@@ -486,17 +486,19 @@ async function mixedRaft(registryPort, next, oldImage, targetImage, targetNode) 
         await until(() => {
           const { code, signal, spawnError } = boot.diagnostics();
           if (code !== null || signal !== null || spawnError) return true;
-          observed = status().node;
-          return observed?.membership?.state === 'ready';
+          observed = status();
+          return observed.phase === 'committed' && observed.node?.membership?.state === 'ready';
         }, name + ' registered', 400);
-        assert.equal(observed?.membership?.state, 'ready', name + ' exited before registration');
+        assert.equal(observed?.phase, 'committed', name + ' exited before committing installation');
+        assert.equal(observed.node?.membership?.state, 'ready', name + ' exited before registration');
       } catch (error) {
         const details = {
           launcher: boot.diagnostics(),
-          membership: observed?.membership,
-          database: observed?.database,
-          channel: observed?.channel,
-          activation: observed?.activation,
+          phase: observed?.phase,
+          membership: observed?.node?.membership,
+          database: observed?.node?.database,
+          channel: observed?.node?.channel,
+          activation: observed?.node?.activation,
         };
         console.error(`Join evidence for ${name}: ${JSON.stringify(details).replace(/setup=\w+/g, 'setup=[redacted]')}`);
         throw error;

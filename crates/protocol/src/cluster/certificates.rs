@@ -6,13 +6,14 @@ use super::members::Issued;
 use anyhow::{Context, anyhow, ensure};
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
-    KeyUsagePurpose, PKCS_ECDSA_P256_SHA256, PublicKeyData, SerialNumber, SignatureAlgorithm,
-    SigningKey,
+    KeyUsagePurpose, PKCS_ECDSA_P256_SHA256, PKCS_ECDSA_P384_SHA384, PublicKeyData, SerialNumber,
+    SignatureAlgorithm, SigningKey,
 };
 use ring::{
     rand::{SecureRandom, SystemRandom},
     signature::{
-        ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, UnparsedPublicKey,
+        ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_FIXED_SIGNING, ECDSA_P384_SHA384_ASN1,
+        EcdsaKeyPair, UnparsedPublicKey,
     },
 };
 use sha2::{Digest, Sha256};
@@ -155,6 +156,28 @@ pub fn verify(public_key: &str, message: &[u8], signature: &str) -> bool {
         .is_ok()
 }
 
+/// The cluster CA can be P-256 or P-384 depending on when it was created.
+pub fn verify_authority_signature(
+    key: &str,
+    message: &[u8],
+    signature: &str,
+) -> anyhow::Result<bool> {
+    let key = KeyPair::from_pem(key)?;
+    let algorithm = if key.algorithm() == &PKCS_ECDSA_P256_SHA256 {
+        &ECDSA_P256_SHA256_ASN1
+    } else if key.algorithm() == &PKCS_ECDSA_P384_SHA384 {
+        &ECDSA_P384_SHA384_ASN1
+    } else {
+        return Err(anyhow!("unsupported cluster authority"));
+    };
+    let Ok(signature) = unhex(signature) else {
+        return Ok(false);
+    };
+    Ok(UnparsedPublicKey::new(algorithm, key.public_key_raw())
+        .verify(message, &signature)
+        .is_ok())
+}
+
 /// `names` are the addresses and domains under which the host is reached;
 /// `id` is known once it is a member.
 pub fn issue(
@@ -250,6 +273,20 @@ mod tests {
         ));
         assert!(!verify("zz", b"nonce and request", &signature));
         assert!(!verify(&public, b"nonce and request", "é1"));
+    }
+
+    #[test]
+    fn offline_recovery_verifies_with_the_clusters_own_authority() {
+        let other = create_authority("other").unwrap();
+        for algorithm in [&PKCS_ECDSA_P256_SHA256, &PKCS_ECDSA_P384_SHA384] {
+            let key = KeyPair::generate_for(algorithm).unwrap().serialize_pem();
+            let message = b"offline address map";
+            let signature = sign(&key, message).unwrap();
+            assert!(verify_authority_signature(&key, message, &signature).unwrap());
+            assert!(!verify_authority_signature(&key, b"changed", &signature).unwrap());
+            assert!(!verify_authority_signature(&other.key, message, &signature).unwrap());
+            assert!(!verify_authority_signature(&key, message, "zz").unwrap());
+        }
     }
 
     #[test]

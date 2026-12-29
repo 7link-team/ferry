@@ -287,12 +287,12 @@ pub(super) async fn command(
         }
         AddressRequest::Recover { recovery } => {
             let key = authority(&s, &info)?.key;
-            let public_key =
-                certificates::public_key(&key).map_err(|_| broken("invalid cluster authority"))?;
             let message = recovery.map.message().map_err(|_| ApiError::missing())?;
             let invalid = if recovery.map.cluster_id != info.cluster_id {
                 Some("cluster mismatch")
-            } else if !certificates::verify(&public_key, &message, &recovery.signature) {
+            } else if !certificates::verify_authority_signature(&key, &message, &recovery.signature)
+                .map_err(|_| broken("invalid cluster authority"))?
+            {
                 Some("signature rejected")
             } else if recovery.map.members.is_empty() || !recovery.map.members.values().all(valid) {
                 Some("invalid address map")

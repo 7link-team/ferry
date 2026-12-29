@@ -791,9 +791,12 @@ exec '${must('sh', '-c', 'command -v docker')}' "$@"
     assert.notEqual(ciphertext(), before, 'rotation re-seals the stored variable');
     assert.equal((await rotated.ok('POST', `${root}/variables/${id}/disclosures`)).value, value);
   }
-  await until(async () => (await rotated.ok('GET', `${root}/nodes`)).items
-    .some(host => host.id === replacementHost && host.state === 'online'), 'the new Runner key reconnects', 90);
-  await command(rotated, workspace, replacementHost);
+  await until(async () => {
+    const { items } = await rotated.ok('GET', `${root}/nodes`);
+    if (!items.some(host => host.id === replacementHost && host.state === 'online')) return false;
+    await command(rotated, workspace, replacementHost);
+    return true;
+  }, 'the Runner accepts commands with the rotated key', 90);
   const verificationBrowser = await launchBrowser();
   try {
     const context = await verificationBrowser.newContext({ ignoreHTTPSErrors: true });
