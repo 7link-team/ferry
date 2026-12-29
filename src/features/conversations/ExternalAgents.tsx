@@ -16,9 +16,10 @@ type Props = { workspace: string; room: string; endpoint: string };
 
 export function ExternalAgents(props: Props) {
   const title = t("connectExternalAgent");
+  const webhook = t("conversationWebhook");
   return <Dialog.Root>
-    <Dialog.Trigger asChild><Button type="button" variant="ghost" className="min-h-11 md:w-11 md:px-0" aria-label={title} title={title}>
-      <Bot /><span className="md:hidden">{title}</span>
+    <Dialog.Trigger asChild><Button type="button" variant="outline" className="my-3 h-auto min-h-11 w-full justify-start whitespace-normal [overflow-wrap:anywhere]">
+      <Bot />{webhook}
     </Button></Dialog.Trigger>
     <Dialog.Portal>
       <Dialog.Overlay className="fixed inset-0 z-50 bg-black/50" />

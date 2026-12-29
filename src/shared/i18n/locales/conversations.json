@@ -274,6 +274,7 @@
   "shareWithWorkspace": ["Share with a workspace", "共享到工作区", "共享到工作區", "ワークスペースに共有", "워크스페이스에 공유", "Kongsi dengan ruang kerja"],
   "sharedOutgoingHelp": ["Invite a workspace on this instance. Its administrator chooses who can access this conversation.", "邀请本实例内的工作区，由对方管理员指定可访问此群聊的成员。", "邀請本執行個體內的工作區，由對方管理員指定可存取此群聊的成員。", "同じインスタンスのワークスペースを招待します。アクセスできるメンバーは相手の管理者が選びます。", "이 인스턴스의 워크스페이스를 초대합니다. 접근할 구성원은 상대 관리자가 선택합니다.", "Jemput ruang kerja dalam tika ini. Pentadbirnya memilih ahli yang boleh mengakses perbualan ini."],
   "sharedUnavailable": ["This shared conversation is unavailable.", "此共享会话已不可用。", "此共享會話已無法使用。", "この共有会話は利用できません。", "이 공유 대화를 사용할 수 없습니다.", "Perbualan dikongsi ini tidak tersedia."],
+  "conversationWebhook": ["External Agent webhook", "外部智能体 Webhook", "外部智慧體 Webhook", "外部エージェントの Webhook", "외부 에이전트 웹훅", "Webhook ejen luaran"],
   "connectExternalAgent": ["Connect an external Agent", "接入外部智能体", "接入外部智慧體", "外部エージェントを接続", "외부 에이전트 연결", "Sambungkan ejen luaran"],
   "externalConnectHelp": ["Create or select an external identity, then grant it access to post in this group.", "创建或选择外部身份，再授权该身份在本群发送消息。", "建立或選擇外部身分，再授權該身分在本群傳送訊息。", "外部 ID を作成または選択し、このグループへの投稿を許可します。", "외부 ID를 만들거나 선택한 다음 이 그룹에 메시지를 보낼 권한을 부여합니다.", "Cipta atau pilih identiti luaran, kemudian benarkan identiti itu menghantar mesej dalam kumpulan ini."],
   "externalRetry": ["Retry loading", "重新加载", "重新載入", "再読み込み", "다시 불러오기", "Muat semula"],

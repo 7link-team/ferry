@@ -41,7 +41,7 @@ export function memberWorkState(turns: MemberTurn[], connected: boolean) {
 }
 export function ConversationMembers({ open, onOpenChange, selected, onSelect, title, members, turns, connected,
   ownerId, viewerId, primaryAgentId, workspace, permissions, onOpenConversation, manage, executionDetails, activity, files, onJumpToTurn,
-  roomControls, onApprovalMode, onRemoveAgent, onCancelRemoval }: {
+  roomControls, deleteAction, onApprovalMode, onRemoveAgent, onCancelRemoval }: {
   open: boolean; onOpenChange: (value: boolean) => void;
   selected: string; onSelect: (value: string) => void; title: string;
   members: ConversationMember[]; turns: MemberTurn[]; connected: boolean;
@@ -56,6 +56,7 @@ export function ConversationMembers({ open, onOpenChange, selected, onSelect, ti
   onJumpToTurn?: ((turnId: string) => void) | undefined;
   /** Room-wide controls shown under the member list (relay, adding Agents). */
   roomControls?: ReactNode;
+  deleteAction?: ReactNode;
   onApprovalMode?: ((agentId: string, mode: string) => Promise<void>) | undefined;
   onRemoveAgent?: ((agentId: string) => Promise<void>) | undefined;
   onCancelRemoval?: (agentId:string, target:Pick<Tree, "id" | "version">) => Promise<void>;
@@ -88,8 +89,8 @@ export function ConversationMembers({ open, onOpenChange, selected, onSelect, ti
       <Dialog.Overlay className="fixed inset-0 z-50 bg-black/40" />
       <Dialog.Content aria-describedby={undefined} className="fixed inset-y-0 right-0 z-50 flex w-full max-w-lg flex-col border-l bg-background text-foreground shadow-xl">
         <header className="flex shrink-0 items-center gap-2 border-b px-4 py-3">
-          {member && <Button variant="ghost" size="icon" className="size-11" aria-label={t("conversationMembers")} onClick={() => { onSelect(""); setError(""); }}><ArrowLeft /></Button>}
-          <div className="min-w-0 flex-1"><Dialog.Title className="font-semibold">{t(member ? "memberDetails" : "conversationMembers")}</Dialog.Title><p className="truncate text-xs text-muted-foreground">{title}</p></div>
+          {member && <Button variant="ghost" size="icon" className="size-11" aria-label={t("conversationInfo")} onClick={() => { onSelect(""); setError(""); }}><ArrowLeft /></Button>}
+          <div className="min-w-0 flex-1"><Dialog.Title className="font-semibold">{t(member ? "memberDetails" : "conversationInfo")}</Dialog.Title><p className="max-h-20 overflow-auto text-sm text-muted-foreground [overflow-wrap:anywhere]">{title}</p></div>
           <Dialog.Close asChild><Button variant="ghost" size="icon" className="size-11" disabled={busy} aria-label={t("close")}><X /></Button></Dialog.Close>
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4">
@@ -139,6 +140,7 @@ export function ConversationMembers({ open, onOpenChange, selected, onSelect, ti
             {member.kind === "agent" && <MemberActivity turns={memberTurns(member)} items={activity ?? NO_ACTIVITY} files={files} onJump={turnId => { onOpenChange(false); onJumpToTurn?.(turnId); }} />}
             <p className="mt-3 text-xs leading-relaxed text-muted-foreground">{t(member.kind === "agent" ? "memberStatusScope" : "humanPresenceUnavailable")}</p>
           </> : <>
+            <h3 className="mb-2 text-sm font-semibold">{t("conversationMembers")}</h3>
             <div className="relative mb-4"><Search className="pointer-events-none absolute left-3 top-3 size-4 text-muted-foreground" /><Input className="min-h-11 pl-9" value={search} onChange={event => setSearch(event.target.value)} placeholder={t("searchMembers")} aria-label={t("searchMembers")} /></div>
             <p className="mb-3 text-xs text-muted-foreground">{t("memberStatusScope")}</p>
             <ul className="space-y-1">{filtered.map(item => <li key={`${item.kind}:${item.id}`}><button type="button" className="flex min-h-20 w-full flex-wrap items-center gap-3 rounded-xl border border-transparent px-3 py-3 text-left hover:border-border hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring" onClick={() => onSelect(`${item.kind}:${item.id}`)}><IdentityAvatar {...item} value={item.avatar} className="size-12" /><span className="min-w-0 flex-1 basis-24"><span className="block truncate font-medium">{item.name}</span><span className="block text-xs text-muted-foreground">{t(item.kind === "agent" ? "agent" : "member")}{item.id === viewerId && item.kind === "user" ? ` · ${t("you")}` : ""}</span></span>{item.kind === "agent" && <span className={`max-w-full rounded-full px-2.5 py-1 text-xs [overflow-wrap:anywhere] ${["running", "queued", "statusApproval", "stopping"].includes(status(item)) ? "bg-primary/15 text-primary" : "bg-muted text-muted-foreground"}`}>{t(status(item))}</span>}</button></li>)}</ul>
@@ -148,7 +150,7 @@ export function ConversationMembers({ open, onOpenChange, selected, onSelect, ti
           </>}
           {error && <InlineAlert className="mt-4">{error}</InlineAlert>}
         </div>
-        {(canChat || !member && manage) && <footer className="shrink-0 border-t bg-background p-4 pb-[max(1rem,env(safe-area-inset-bottom))] [&>button]:h-auto [&>button]:min-h-11 [&>button]:min-w-0 [&>button]:w-full [&>button]:whitespace-normal [&>button]:[overflow-wrap:anywhere]">{member ? <Button disabled={busy} onClick={() => void startChat()}><MessageSquare />{t(busy ? "creatingConversation" : "startDirectChat")}</Button> : manage}</footer>}
+        {(canChat || !member && (manage || deleteAction)) && <footer className="shrink-0 border-t bg-background p-4 pb-[max(1rem,env(safe-area-inset-bottom))] space-y-2 [&>button]:h-auto [&>button]:min-h-11 [&>button]:min-w-0 [&>button]:w-full [&>button]:whitespace-normal [&>button]:[overflow-wrap:anywhere]">{member ? <Button disabled={busy} onClick={() => void startChat()}><MessageSquare />{t(busy ? "creatingConversation" : "startDirectChat")}</Button> : <>{manage}{deleteAction}</>}</footer>}
       </Dialog.Content>
     </Dialog.Portal>
   </Dialog.Root>;

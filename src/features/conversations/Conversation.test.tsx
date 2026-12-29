@@ -19,16 +19,45 @@ it.each(["private", "group"])("shows server execution for an API Agent in a %s c
     messages: [], turns: [], version: 1, revision_id: "1", members_version: "1",
     config: { name: "API Agent", runtime: "api", model: "model", cwd: "" }, binding: null, host: null,
   };
-  const mocked = vi.spyOn(apiModule, "api").mockImplementation(async path => /\/(events|live)\?|\/runs$/.test(String(path))
+  const mocked = vi.spyOn(apiModule, "api").mockImplementation(async path => /external-agents/.test(String(path))
+    ? { items: [], total: 0 } as never : /\/(events|live)\?|\/runs$/.test(String(path))
     ? { items: [], next: 0, has_more: false } as never : structuredClone(row) as never);
   const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
   try {
-    await act(async () => root.render(<Conversation workspace="1" id="2" permissions={new Set(["conversations.read"])} />));
+    await act(async () => root.render(<Conversation workspace="1" id="2" permissions={new Set(["conversations.read", "conversations.update", "members.update"])} />));
     expect(host.querySelector("header")?.textContent).toContain(workflowText("execution.server"));
     expect(host.querySelector("header")?.textContent).not.toContain(conversationText("hostPending"));
-    const info = host.querySelector<HTMLButtonElement>(`button[aria-label="${conversationText(kind === "group" ? "conversationMembers" : "conversationInfo")}"]`)!;
+    const info = host.querySelector<HTMLButtonElement>(`button[aria-label="${conversationText("conversationInfo")}"]`)!;
+    const deleteLabel = conversationText("deleteConversation");
+    expect([...host.querySelectorAll("header button")].some(button =>
+      button.getAttribute("aria-label") === deleteLabel || button.textContent === deleteLabel)).toBe(false);
     await act(async () => info.click());
     const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.getAttribute("aria-labelledby")).toBeTruthy();
+    expect(dialog.textContent).toContain(conversationText("conversationInfo"));
+    expect(dialog.textContent).toContain(row.title);
+    expect(dialog.textContent).toContain(conversationText("conversationMembers"));
+    const webhook = [...dialog.querySelectorAll("button")].find(button =>
+      button.textContent === conversationText("conversationWebhook"));
+    expect(Boolean(webhook)).toBe(kind === "group");
+    if (webhook) {
+      await act(async () => webhook.click());
+      const integration = [...document.querySelectorAll('[role="dialog"]')].find(panel =>
+        panel !== dialog && panel.textContent?.includes(conversationText("externalConnectHelp")))!;
+      expect(integration).toBeTruthy();
+      await act(async () => integration.querySelector<HTMLButtonElement>(
+        `button[aria-label="${conversationText("close")}"]`)!.click());
+      expect(integration.isConnected).toBe(false);
+    }
+    const remove = [...dialog.querySelectorAll<HTMLButtonElement>("footer button")].find(button => button.textContent === deleteLabel)!;
+    await act(async () => remove.click());
+    const confirmation = document.querySelector('[role="alertdialog"]')!;
+    expect(confirmation.textContent).toContain(conversationText("deleteHelp"));
+    const cancel = [...confirmation.querySelectorAll("button")].find(button => button.textContent === conversationText("close"))!;
+    await act(async () => cancel.click());
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(dialog.isConnected).toBe(true);
+    expect(mocked.mock.calls.some(([, options]) => options?.method === "DELETE")).toBe(false);
     expect(dialog.textContent).not.toContain(conversationText("hostPending"));
     if (kind === "private") expect(dialog.textContent).not.toContain(conversationText("directory"));
     const member = [...dialog.querySelectorAll("button")].find(button => button.textContent?.includes("API Agent"))!;

@@ -315,7 +315,7 @@ try {
     room.version++;
     await page.reload();
     await page.locator('[data-worktrees]').waitFor();
-    await page.locator('[data-conversation-header]').getByRole('button',{name:t('conversationMembers'),exact:true}).click();
+    await page.locator('[data-conversation-header]').getByRole('button',{name:t('conversationInfo'),exact:true}).click();
     await page.getByRole('dialog').locator('li button',{hasText:agents[0].name}).click();
     await page.locator('[data-continue-removal]').waitFor();
     await page.locator('[data-cancel-removal]').click();

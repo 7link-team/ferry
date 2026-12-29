@@ -496,6 +496,7 @@ export function Conversation({
   const [memberSearch, setMemberSearch] = useState("");
   const [deleting, setDeleting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
   const [infoOpen, setInfoOpen] = useState(false);
   const [selectedMember, setSelectedMember] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
@@ -1390,14 +1391,14 @@ export function Conversation({
   }
   async function removeConversation() {
     setDeleting(true);
-    setError("");
+    setDeleteError("");
     try {
       await api(endpoint, { method: "DELETE" });
       if (viewer) forgetPlaces(([a, w, c]) => a === viewer && w === workspace && c === id);
       setConfirmDelete(false);
       onDeleted?.();
     } catch (cause) {
-      setError(errorText(cause));
+      setDeleteError(errorText(cause));
     } finally {
       setDeleting(false);
     }
@@ -1531,7 +1532,6 @@ export function Conversation({
             {data.can_manage && permissions.has("conversations.update") && <ConversationAppearance showLabel endpoint={endpoint} value={data.config.appearance} canUpload={permissions.has("conversations.run") && data.state === "active"} onSaved={appearance => setData(old => old ? { ...old, config: { ...old.config, appearance } } : old)} />}
             {data.kind === "group" && data.owner_id === data.viewer_id && permissions.has("conversations.update") && permissions.has("members.update") && <>
               <SharedChannels endpoint={endpoint} />
-              <ExternalAgents workspace={workspace} room={id} endpoint={endpoint} />
             </>}
             <Button
               variant="ghost"
@@ -1555,14 +1555,10 @@ export function Conversation({
             <Button
               variant="ghost"
               size="icon"
-              aria-label={t(
-                data.kind === "group"
-                  ? "conversationMembers"
-                  : "conversationInfo",
-              )}
+              aria-label={t("conversationInfo")}
               onClick={() => { setMoreOpen(false); setSelectedMember(""); setInfoOpen(true); }}
             >
-              {data.kind === "group" ? <Users /> : <Info />}<span data-conversation-action-label className="md:hidden">{t(data.kind === "group" ? "conversationMembers" : "conversationInfo")}</span>
+              <Info /><span data-conversation-action-label className="md:hidden">{t("conversationInfo")}</span>
             </Button>
             {data.can_manage && <div onClick={() => setMoreOpen(false)}>{headerActions}</div>}
             {data.can_manage && permissions.has("conversations.run") && permissions.has("conversations.update") &&
@@ -1571,18 +1567,37 @@ export function Conversation({
                   {t("stopAllRuns")}
                 </Button>
             )}
-            {data.can_manage && (
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label={t("deleteConversation")}
-                disabled={busy || data.turns.some(turn => active(turn.state) || turn.state === "waiting")}
-                onClick={() => { setMoreOpen(false); setConfirmDelete(true); }}
-              >
-                <Trash2 /><span data-conversation-action-label className="md:hidden">{t("deleteConversation")}</span>
-              </Button>
-            )}
   </>;
+  const deleteAction = data.can_manage ? (
+    <AlertDialog.Root open={confirmDelete} onOpenChange={value => {
+      if (deleting) return;
+      setDeleteError("");
+      setConfirmDelete(value);
+    }}>
+      <AlertDialog.Trigger asChild>
+        <Button variant="outline" className="border-destructive/30 text-destructive"
+          disabled={busy || data.turns.some(turn => active(turn.state) || turn.state === "waiting")}>
+          <Trash2 />{t("deleteConversation")}
+        </Button>
+      </AlertDialog.Trigger>
+      <AlertDialog.Portal>
+        <AlertDialog.Overlay className="fixed inset-0 z-50 bg-black/40" />
+        <AlertDialog.Content className="fixed left-1/2 top-1/2 z-50 w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 space-y-4 rounded-lg border bg-background p-5 shadow-lg">
+          <AlertDialog.Title className="font-semibold">{t("deleteConversation")}</AlertDialog.Title>
+          <AlertDialog.Description className="text-sm text-muted-foreground">{t("deleteHelp")}</AlertDialog.Description>
+          {deleteError && <InlineAlert>{deleteError}</InlineAlert>}
+          <div className="flex flex-wrap justify-end gap-2">
+            <AlertDialog.Cancel asChild>
+              <Button variant="outline" disabled={deleting}>{t("close")}</Button>
+            </AlertDialog.Cancel>
+            <Button variant="destructive" disabled={deleting} onClick={() => void removeConversation()}>
+              {t("deleteConversation")}
+            </Button>
+          </div>
+        </AlertDialog.Content>
+      </AlertDialog.Portal>
+    </AlertDialog.Root>
+  ) : null;
   const messageFilters = <>
         {["allMessages", "unread", "mentions", "saved", "pending"].map((value) => (
           <Button
@@ -1719,6 +1734,8 @@ export function Conversation({
         }} ownerId={data.owner_id} viewerId={data.viewer_id} primaryAgentId={data.agent_id}
         onOpenConversation={onOpenConversation}
         roomControls={data.kind === "group" ? <>
+          {data.owner_id === data.viewer_id && permissions.has("conversations.update") && permissions.has("members.update") &&
+            <ExternalAgents workspace={workspace} room={id} endpoint={endpoint} />}
           <RoomControls workspace={workspace} endpoint={endpoint} relayEnabled={data.config.relay_enabled !== false}
             canRun={permissions.has("conversations.run")} onChanged={async () => setData(await fetchConversation(endpoint))} />
         </> : null}
@@ -1758,6 +1775,7 @@ export function Conversation({
           }
         }}
         manage={data.kind === "group" && data.can_manage ? <Button variant="outline" disabled={busy || data.turns.some(turn => active(turn.state))} onClick={() => { setInfoOpen(false); void openMembers(); }}>{t("manageMembers")}</Button> : null}
+        deleteAction={deleteAction}
         executionDetails={<>            <details className="mt-5 border-t pt-3 text-xs text-muted-foreground">
               <summary className="cursor-pointer">
                 {t("executionDetails")}
@@ -2660,33 +2678,6 @@ export function Conversation({
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
-      <AlertDialog.Root open={confirmDelete} onOpenChange={setConfirmDelete}>
-        <AlertDialog.Portal>
-          <AlertDialog.Overlay className="fixed inset-0 z-50 bg-black/40" />
-          <AlertDialog.Content className="fixed left-1/2 top-1/2 z-50 w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 space-y-4 rounded-lg border bg-background p-5 shadow-lg">
-            <AlertDialog.Title className="font-semibold">
-              {t("deleteConversation")}
-            </AlertDialog.Title>
-            <AlertDialog.Description className="text-sm text-muted-foreground">
-              {t("deleteHelp")}
-            </AlertDialog.Description>
-            <div className="flex justify-end gap-2">
-              <AlertDialog.Cancel asChild>
-                <Button variant="outline" disabled={deleting}>
-                  {t("close")}
-                </Button>
-              </AlertDialog.Cancel>
-              <Button
-                variant="destructive"
-                disabled={deleting}
-                onClick={() => void removeConversation()}
-              >
-                {t("deleteConversation")}
-              </Button>
-            </div>
-          </AlertDialog.Content>
-        </AlertDialog.Portal>
-      </AlertDialog.Root>
     </section>
     </StepOutputFeed.Provider>
   );

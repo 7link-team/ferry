@@ -161,7 +161,7 @@ it("takes back only a frozen current room instance and asks again after a stale 
     return {items:[],next:0,has_more:false} as never;
   });
   await act(async()=>root.render(<Conversation workspace="1" id="2" permissions={permissions}/>));
-  await act(async()=>host.querySelector<HTMLButtonElement>(`button[aria-label="${conversationText("conversationMembers")}"]`)!.click());
+  await act(async()=>host.querySelector<HTMLButtonElement>(`button[aria-label="${conversationText("conversationInfo")}"]`)!.click());
   await act(async()=>[...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] li button')].find(b=>b.textContent?.includes("Builder"))!.click());
   const cancel=()=>document.querySelector<HTMLButtonElement>("[data-cancel-removal]");
   for (const expected of [6,7]) {
