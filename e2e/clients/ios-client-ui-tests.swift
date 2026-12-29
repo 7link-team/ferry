@@ -111,8 +111,16 @@ final class ClientAcceptanceTests: XCTestCase {
         // after the existing value, then ordinary Delete key events clear the field.
         address.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
         address.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count + 1))
-        let empty = address.value as? String ?? ""
-        XCTAssertTrue(empty.isEmpty || empty == "https://", "Input did not clear through actual keyboard events")
+        // WKWebView can deliver the synthesized Delete events after typeText returns.
+        let cleared = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@ OR value == %@", "", "https://"),
+            object: address
+        )
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [cleared], timeout: 25),
+            .completed,
+            "Input did not clear through actual keyboard events"
+        )
         address.typeText(value)
         assertTypedAddress(app, address: address, expected: value)
     }
