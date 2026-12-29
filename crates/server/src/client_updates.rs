@@ -132,9 +132,6 @@ fn query(raw: &str) -> Option<(Target, &'static str)> {
         .into_iter()
         .chain([
             Target::new("web", "any", "any", "web"),
-            Target::new("android", "android", "aarch64", "flutter"),
-            Target::new("android", "android", "x86_64", "flutter"),
-            Target::new("ios", "ios", "aarch64", "flutter"),
             Target::new("ios", "ios", "aarch64", "tauri"),
         ])
         .find(|t| {
@@ -683,7 +680,7 @@ mod tests {
             let raw = if i == 1 {
                 "kind=unknown"
             } else {
-                "kind=ios&os=ios&arch=aarch64&package=flutter&channel=alpha"
+                "kind=ios&os=ios&arch=aarch64&package=tauri&channel=alpha"
             };
             let response = check(
                 Extension(service.clone()),
@@ -718,7 +715,7 @@ mod tests {
             assert_eq!(body["state"], state);
             assert_eq!(body["server_version"], env!("CARGO_PKG_VERSION"));
             if i > 1 {
-                assert_eq!(body["target"]["package"], "flutter");
+                assert_eq!(body["target"]["package"], "tauri");
                 assert_eq!(body["channel"], "alpha");
             }
             for key in ["latest", "build", "notes", "action", "url"] {

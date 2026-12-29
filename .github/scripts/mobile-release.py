@@ -8,11 +8,9 @@ import plistlib
 import re
 import shutil
 import subprocess
-import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 
-ANDROID_RELEASE_SIGNER = '7dfd8b4844cc4ea96628af69e04e8156df5b1cd7a6b5ac2241e55391b6d2652c'
 ANDROID_NS = '{http://schemas.android.com/apk/res/android}'
 
 
@@ -42,21 +40,6 @@ def names(config):
         'simulator': f'{stem}-ios-arm64-simulator.app.zip',
         'signing': f'{stem}-mobile-SIGNING.txt',
     }
-
-
-def flutter_configuration(root, config, sha):
-    brand = json.loads((root / 'mobile/brand/brand.json').read_text(encoding='utf-8'))
-    identifier = brand['applicationId']
-    require(identifier != config['identifier'], 'Flutter and Tauri must use distinct Android application IDs')
-    require(re.fullmatch(r'[0-9a-f]{40}', sha), 'Expected the exact release commit SHA')
-    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
-    require(head == sha, 'Checked-out commit differs from the release commit')
-    return {**config, 'identifier': identifier, 'commit': sha}
-
-
-def flutter_names(config):
-    stem = f"{config['name']}-v{config['version']}-flutter-android"
-    return {abi: f'{stem}-{abi}.apk' for abi in ('arm64-v8a', 'x86_64')}
 
 
 def contents(package):
@@ -131,79 +114,6 @@ def stage_android(config, apks, output, aapt, apksigner=None, expected_signer=No
         checksum(target)
 
 
-def check_flutter_apk(config, apk, abi, apkanalyzer, apksigner):
-    require(android_abi(apk) == abi, 'Flutter Android ABI mismatch')
-    with zipfile.ZipFile(apk) as package:
-        for name in (f'lib/{abi}/libapp.so', f'lib/{abi}/libflutter.so'):
-            require(name in package.namelist() and package.getinfo(name).file_size > 0,
-                    f'Missing Flutter Android content: {name}')
-        require(any(entry.filename.startswith('assets/flutter_assets/') and entry.file_size > 0
-                    for entry in package.infolist()), 'Missing Flutter application assets')
-    manifest = ET.fromstring(subprocess.check_output([str(apkanalyzer), 'manifest', 'print', str(apk)], text=True))
-    require(manifest.get('package') == config['identifier'], 'Flutter Android package identity mismatch')
-    numeric = re.split(r'[-+]', config['version'], maxsplit=1)[0]
-    require(manifest.get(ANDROID_NS + 'versionName') == numeric, 'Flutter Android versionName mismatch')
-    require(re.fullmatch(r'[1-9][0-9]*', manifest.get(ANDROID_NS + 'versionCode', '')),
-            'Invalid Flutter Android versionCode')
-    application = manifest.find('application')
-    require(application is not None, 'Missing Flutter Android application manifest')
-    require(application.get(ANDROID_NS + 'debuggable', 'false') == 'false', 'Flutter APK must be a release build')
-    for key, expected in [('client.release_version', config['version']), ('client.release_commit', 'git:' + config['commit'])]:
-        values = [entry.get(ANDROID_NS + 'value') for entry in application.findall('meta-data')
-                  if entry.get(ANDROID_NS + 'name') == key]
-        require(values == [expected], f'Flutter Android manifest mismatch: {key}')
-    require(signer(apksigner, apk) == ANDROID_RELEASE_SIGNER,
-            'Flutter APK is not signed with the persistent release key')
-
-
-def stage_flutter_android(config, source, output, apkanalyzer, apksigner):
-    for abi, name in flutter_names(config).items():
-        apk = source / f'app-{abi}-release.apk'
-        require(apk.is_file(), f'Missing Flutter split APK: {apk.name}')
-        check_flutter_apk(config, apk, abi, apkanalyzer, apksigner)
-        target = output / name
-        shutil.copyfile(apk, target)
-        checksum(target)
-
-
-def verify_flutter_android(config, output, apkanalyzer, apksigner):
-    names_by_abi = flutter_names(config)
-    for abi, name in names_by_abi.items():
-        check_flutter_apk(config, verify_checksum(output, name), abi, apkanalyzer, apksigner)
-    expected = {asset for name in names_by_abi.values() for asset in (name, name + '.sha256')}
-    require({path.name for path in output.glob('*-flutter-android-*')} == expected,
-            'Unexpected Flutter Android release asset')
-
-
-def verify_flutter_tag(config, tag, *, published=False):
-    require(tag == f"v{config['version']}", 'Release tag differs from the Flutter package version')
-    repo = os.environ['GITHUB_REPOSITORY']
-    refs = json.loads(subprocess.check_output(
-        ['gh', 'api', f'repos/{repo}/git/matching-refs/tags/{tag}'], text=True))
-    target = next((ref['object'] for ref in refs if ref['ref'] == f'refs/tags/{tag}'), None)
-    if target is None:
-        require(not published, 'Published Flutter release is missing its Git tag')
-        return
-    while target['type'] == 'tag':
-        detail = subprocess.check_output(['gh', 'api', f"repos/{repo}/git/tags/{target['sha']}"], text=True)
-        target = json.loads(detail)['object']
-    require(target['type'] == 'commit' and target['sha'] == config['commit'],
-            'Release tag points to a different commit than the Flutter APKs')
-
-
-def verify_published_flutter_android(config, output, tag, apkanalyzer, apksigner):
-    verify_flutter_tag(config, tag, published=True)
-    with tempfile.TemporaryDirectory(prefix='published-flutter-android-') as directory:
-        subprocess.run(['gh', 'release', 'download', tag, '--repo', os.environ['GITHUB_REPOSITORY'],
-                        '--pattern', '*-flutter-android-*', '--dir', directory], check=True)
-        published = pathlib.Path(directory)
-        verify_flutter_android(config, published, apkanalyzer, apksigner)
-        for name in flutter_names(config).values():
-            checksum_name = name + '.sha256'
-            require((output / checksum_name).read_bytes() == (published / checksum_name).read_bytes(),
-                    f'Published Flutter APK differs from the collected artifact: {name}')
-
-
 def stage_ios(config, ipa, simulator, output):
     for key, source, platform in [('device', ipa, 'iPhoneOS'), ('simulator', simulator, 'iPhoneSimulator')]:
         apple_contents(config, source, platform)
@@ -241,11 +151,8 @@ def verify(config, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=['android', 'flutter-android', 'ios', 'verify', 'verify-flutter-android', 'version'])
+    parser.add_argument('mode', choices=['android', 'ios', 'verify', 'version'])
     parser.add_argument('--output', type=pathlib.Path, default=pathlib.Path('release-assets'))
-    parser.add_argument('--commit', default=os.environ.get('GITHUB_SHA', ''))
-    parser.add_argument('--release-tag')
-    parser.add_argument('--published-tag')
     args = parser.parse_args()
     root = pathlib.Path.cwd()
     config = configuration(root, os.environ.get('GITHUB_REF', ''))
@@ -261,19 +168,6 @@ def main():
         require(expected or not os.environ.get('GITHUB_REF', '').startswith('refs/tags/'),
                 'Tagged releases require the persistent Android signing certificate')
         stage_android(config, apks, args.output, tools / 'aapt', tools / 'apksigner', expected)
-    elif args.mode in ('flutter-android', 'verify-flutter-android'):
-        sdk = pathlib.Path(os.environ['ANDROID_HOME'])
-        analyzer = sdk / 'cmdline-tools/latest/bin/apkanalyzer'
-        apksigner = sdk / 'build-tools/36.0.0/apksigner'
-        flutter = flutter_configuration(root, config, args.commit)
-        if args.mode == 'flutter-android':
-            stage_flutter_android(flutter, root / 'mobile/build/app/outputs/flutter-apk', args.output, analyzer, apksigner)
-        else:
-            verify_flutter_android(flutter, args.output, analyzer, apksigner)
-            if args.release_tag:
-                verify_flutter_tag(flutter, args.release_tag)
-            if args.published_tag:
-                verify_published_flutter_android(flutter, args.output, args.published_tag, analyzer, apksigner)
     elif args.mode == 'ios':
         ipas = list((root / 'desktop/gen/apple/build/arm64').glob('*.ipa'))
         require(len(ipas) == 1, 'One unsigned device IPA is required')

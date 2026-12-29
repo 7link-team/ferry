@@ -108,10 +108,7 @@ jobs:
           (cd release-assets && sha256sum --check --strict SHA256SUMS.txt)
           test -s release-assets/cluster-update.json
           test -s release-assets/cluster-update.json.sig
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"
           python3 .github/scripts/mobile-release.py verify --output release-assets
-          python3 .github/scripts/mobile-release.py verify-flutter-android --output release-assets \
-            --commit "$RELEASE_SHA" --release-tag "v$version"
           node .github/scripts/runner-manifest.mjs release-assets "$version" "$GITHUB_REPOSITORY" --verify
           cp release-assets/latest.json /tmp/verified-latest.json
           node .github/scripts/updater-manifest.mjs release-assets "$version" "$GITHUB_REPOSITORY"
@@ -168,10 +165,3 @@ jobs:
           diff -u <(ls -1 release-assets) <(ls -1 "$published")
           cmp release-assets/SHA256SUMS.txt "$published/SHA256SUMS.txt"
           (cd "$published" && sha256sum --check --strict SHA256SUMS.txt)
-      - name: Verify published Flutter Android release assets
-        env:
-          RELEASE_SHA: ${{ steps.source.outputs.sha }}
-        run: |
-          version=$(node -p 'require("./package.json").version')
-          python3 .github/scripts/mobile-release.py verify-flutter-android --output release-assets \
-            --commit "$RELEASE_SHA" --published-tag "v$version"

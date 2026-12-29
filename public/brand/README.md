@@ -13,13 +13,12 @@
 After a change of `logo.svg` run, in this order:
 
 ```
-node scripts/render-brand-icon.mjs     # logo.png and the two images in mobile/brand
+node scripts/render-brand-icon.mjs     # logo.png
 python scripts/export-brand-icon.py    # web sizes and logo.ico, needs Pillow
 npm run brand:icons                    # desktop icons
-cd mobile && dart run tool/brand/apply.dart
 ```
 
-The corners outside the tile stay transparent. Small sizes use the same complete artwork. The phone icon fills the whole square and has no frame, because the system cuts the corners itself.
+The corners outside the tile stay transparent. Small sizes use the same complete artwork.
 
 The login mark displays at 128px on phones and 160px from the small-screen breakpoint; navigation retains its compact size.
 

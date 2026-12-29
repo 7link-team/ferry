@@ -1,8 +1,6 @@
 /**
  * npm run e2e -- terminal-claude-smoke
  * npm run e2e -- terminal-claude-smoke -- --real-approval
- * npm run e2e -- terminal-claude-smoke -- --android-device SERIAL
- * npm run e2e -- terminal-claude-smoke -- --android-device SERIAL --node-change
  * npm run e2e -- terminal-claude-smoke -- --measure N [--case NAME]
  * npm run e2e -- terminal-claude-smoke -- --node-change --measure 1
  * npm run e2e -- terminal-claude-smoke -- --node-change --measure 20
@@ -47,16 +45,13 @@ async function smoke() {
   const { values } = parseArgs({ options: {
     'real-approval': { type: 'boolean' },
     'node-change': { type: 'boolean' },
-    'android-device': { type: 'string' },
     measure: { type: 'string' },
     case: { type: 'string', multiple: true },
   } });
   assert(!values.case?.length || values.measure, '--case requires --measure');
-  assert(!values['android-device'] || (!values['real-approval'] && !values.measure),
-    '--android-device runs the App smoke separately from measurements and approvals');
-  assert(!values['node-change'] || values['android-device'] || (values.measure && !values['real-approval'] &&
+  assert(!values['node-change'] || (values.measure && !values['real-approval'] &&
     (values.case ?? []).every(name => name.startsWith('node-change/'))),
-  '--node-change requires --android-device or --measure with node-change cases only');
+  '--node-change requires --measure with node-change cases only');
   if (values.measure !== undefined) {
     assert(Number.isSafeInteger(Number(values.measure)) && Number(values.measure) > 0,
       '--measure requires a positive trial count');
@@ -309,70 +304,8 @@ async function smoke() {
       pass('genuine Claude approval stayed open and blocked a second chat send');
     }
 
-    let androidMarker;
-    if (values['android-device']) {
-      stage = 'test the Android App against the running Claude terminal';
-      await browser.close();
-      browser = undefined;
-      page = undefined;
-      const runnerPid = runner.pid;
-      const observe = (node, previous) => cluster.observeOwner(node, String(host.id), previous,
-        api, workspacePath, agent.id);
-      if (cluster) {
-        report.androidHandoff = {
-          runnerPid, before: await observe('A'),
-          identity: (await wait('original Claude Job on A', () => cluster.lane(String(id), generation))).identity,
-        };
-      }
-      androidMarker = randomUUID();
-      const { androidTerminalSmoke } = await import('./android-smoke.mjs');
-      report.android = await androidTerminalSmoke({
-        device: values['android-device'], origin, reconnectOrigin: cluster?.originB, credentials,
-        workspace: String(workspace), room: String(id), title: 'Real Claude smoke',
-        generation, api, endpoint, output, marker: androidMarker,
-        disconnect: async () => {
-          await destroyChild(server);
-          if (cluster) {
-            cluster.routeB();
-            nodeUnderTest = cluster.originB;
-          }
-        },
-        reconnect: async () => {
-          if (cluster) {
-            const handoff = report.androidHandoff;
-            handoff.after = await observe('B', handoff.before);
-            assert.notEqual(handoff.after.instance, handoff.before.instance);
-            assert.equal(runner.pid, runnerPid, 'Runner was replaced during the App handoff');
-            assert.equal(runner.exitCode, null, 'Runner exited during the App handoff');
-            const stayed = await wait('same live Claude Job on B', () => cluster.lane(String(id), generation));
-            assert.deepEqual(stayed.identity, handoff.identity);
-            return;
-          }
-          await startServerA('a');
-          await wait('same Runner and terminal to reconnect', async () => {
-            assert.equal(runner.pid, runnerPid, 'Runner was replaced during the App reconnect');
-            assert.equal(runner.exitCode, null, 'Runner exited during the App reconnect');
-            const node = await api(workspacePath + '/nodes/' + host.id);
-            if (node.state !== 'online') return false;
-            const current = await api(endpoint, undefined, { transient: true });
-            return current?.generation === generation && current.phase === 'running';
-          }, 45_000);
-        },
-      });
-      pass(cluster ? 'Android App sent once on Server A and rejoined the same Claude terminal on Server B'
-        : 'Android App sent once and rejoined the real Claude terminal');
-    }
-
     stage = 'stop Claude and confirm the Job emptied';
     await stopLane(true);
-    if (report.androidHandoff) {
-      const ended = await wait('Android terminal journal exit proof on B',
-        () => cluster.lane(String(id), generation, true));
-      assert.deepEqual(ended.identity, report.androidHandoff.identity);
-      const nativeCount = await cluster.countNative(ended.path, androidMarker);
-      assert.equal(nativeCount, 1, 'the App prompt did not appear exactly once in the native transcript');
-      Object.assign(report.androidHandoff, { nativeCount, exit: 'job_empty' });
-    }
     pass('terminal ended with job_empty exit proof');
     if (values.measure) {
       stage = 'measure terminal sends';

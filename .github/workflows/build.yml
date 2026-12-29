@@ -893,13 +893,6 @@ jobs:
     uses: ./.github/workflows/mobile-client.yml
     secrets: inherit
 
-  flutter-mobile:
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    uses: ./.github/workflows/mobile-app.yml
-    with:
-      release_android: true
-    secrets: inherit
-
   cluster-images:
     if: |
       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
@@ -919,7 +912,7 @@ jobs:
       ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.cluster-images.result == 'success') ||
        (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' &&
         (!inputs.worktree_acceptance || needs.cluster-images.result == 'success')))
-    needs: [checks, preview-domains, storage, backends, e2e, e2e-review-diff, e2e-reviews, desktop, runner-linux-arm64, runner-services, cluster, mobile, flutter-mobile, cluster-images]
+    needs: [checks, preview-domains, storage, backends, e2e, e2e-review-diff, e2e-reviews, desktop, runner-linux-arm64, runner-services, cluster, mobile, cluster-images]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -944,10 +937,6 @@ jobs:
           merge-multiple: true
       - name: Require complete verified mobile release assets
         run: python3 .github/scripts/mobile-release.py verify --output release-assets
-      - name: Verify collected Flutter Android release assets
-        run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"
-          python3 .github/scripts/mobile-release.py verify-flutter-android --output release-assets
       - name: Generate signed updater manifest
         env:
           REPOSITORY: ${{ github.repository }}
@@ -1085,9 +1074,6 @@ jobs:
               server_digest: ($catalog[0].cluster.server_image | split("@")[1]),
               node_digest: ($catalog[0].cluster.node_image | split("@")[1])
             }' release-verification/oci-promotion.json
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"
-          python3 .github/scripts/mobile-release.py verify-flutter-android --output release-assets \
-            --commit "$GITHUB_SHA" --release-tag "$GITHUB_REF_NAME"
       - name: Prepare release notes with mobile signing disclosure
         env:
           RELEASE_TAG: ${{ github.ref_name }}
@@ -1098,7 +1084,6 @@ jobs:
           else : > release-notes.md; fi
           printf '\n\n### Mobile packages\n\n' >> release-notes.md
           cat release-assets/*-mobile-SIGNING.txt >> release-notes.md
-          printf '\nThe Flutter Android app has signed arm64-v8a and x86_64 APKs with `-flutter-android-` filenames. It has a separate application ID from the Tauri Android client.\n' >> release-notes.md
       - uses: softprops/action-gh-release@v2
         with:
           overwrite_files: false
@@ -1119,7 +1104,3 @@ jobs:
           diff -u <(ls -1 release-assets) <(ls -1 "$published")
           cmp release-assets/SHA256SUMS.txt "$published/SHA256SUMS.txt"
           (cd "$published" && sha256sum --check --strict SHA256SUMS.txt)
-      - name: Verify published Flutter Android release assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 .github/scripts/mobile-release.py verify-flutter-android --output release-assets --published-tag "$GITHUB_REF_NAME"
