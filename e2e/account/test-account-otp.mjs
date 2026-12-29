@@ -42,7 +42,11 @@ try {
   await a('/setup',{email:'owner@example.invalid',name:'Owner',password:'otp-test-password',token:(await readFile(join(work,'setup-token'),'utf8')).trim()});
   let config=await(await a('/platform/settings/1')).json();
   assert.equal(config.otp_enabled,false);assert.equal(config.site_title_prefix_enabled,false);
-  await a('/platform/settings/1',{...config,otp_enabled:true},'PATCH');
+  await a('/platform/settings/1', {
+    version: config.version,
+    registration_enabled: config.registration_enabled,
+    otp_enabled: true,
+  }, 'PATCH');
   await u('/users',{email:'otp@example.invalid',name:'OTP User',password:'otp-test-password'});
   await o('/users',{email:'other@example.invalid',name:'Other User',password:'otp-test-password'});
   await f('/profile/otp',undefined,'GET',401);

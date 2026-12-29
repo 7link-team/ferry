@@ -1,15 +1,15 @@
 /** Isolated API and real-browser acceptance; never connects to the running deployment. */
-import { launchBrowser } from '../lib/env.mjs';
+import { builtBinary, evidence, launchBrowser } from '../lib/env.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFile, mkdtemp, mkdir, open, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, open, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createServer } from 'node:net';
 
 const work = await mkdtemp(join(tmpdir(), 'site-settings-'));
-const output = join(work, 'evidence'); await mkdir(output);
+const output = await evidence('site-settings');
 const listener = createServer();
 await new Promise(r => listener.listen(0, '127.0.0.1', r));
 const bind = `127.0.0.1:${listener.address().port}`, origin = `http://${bind}`;
@@ -17,8 +17,7 @@ await new Promise(r => listener.close(r));
 const env = {...process.env, FERRY_DATA_DIR:work, FERRY_BIND:bind};
 for (const key of ['FERRY_DATABASE_URL','FERRY_NATS_URL','FERRY_CLUSTER_NAMESPACE']) delete env[key];
 const log = await open(join(work,'server.log'),'a');
-const binary = join(work, `site-test-server${process.platform==='win32'?'.exe':''}`);
-await copyFile(resolve(process.env.FERRY_BINARY || `target/debug/ferry-server${process.platform==='win32'?'.exe':''}`), binary);
+const binary = builtBinary('ferry-server');
 const report = {work, checks:[]};
 const pass = name => {report.checks.push(name); console.log('PASS',name);};
 let server, browser;
@@ -46,7 +45,12 @@ try {
   let config=await request('/platform/settings/1');
   assert.equal(config.site_name,''); assert.equal(config.site_title_prefix_enabled,false);
   const savedName='Example <&> Console';
-  const patch=async data=>{const result=await request('/platform/settings/1',{...config,...data},'PATCH');config=await request('/platform/settings/1');return result;};
+  const settingsPatch = data => ({
+    version: config.version,
+    registration_enabled: config.registration_enabled,
+    ...data,
+  });
+  const patch=async data=>{const result=await request('/platform/settings/1',settingsPatch(data),'PATCH');config=await request('/platform/settings/1');return result;};
   await patch({site_name:savedName,site_title_prefix_enabled:true,site_title_visible_prefix:'🌞',site_title_hidden_prefix:'🌚',footer_html:'<p>Existing footer</p>',analytics_enabled:false,analytics_js:'window.__siteTest = true;'});
   let view=await publicRequest('/platform/footer');
   assert.equal(view.site_name,savedName);assert.equal(view.content,'<p>Existing footer</p>');
@@ -55,15 +59,15 @@ try {
   assert(html.includes('<title>Example &lt;&amp;&gt; Console</title>'));
   pass('API persists site identity; public payload excludes scripts/secrets; first HTML escapes custom name');
   for(const data of [{site_name:'a'.repeat(121)},{site_title_hidden_prefix:'🌙'.repeat(33)},{site_name:'line\nbreak'},{site_title_prefix_enabled:'yes'}]) {
-    await request('/platform/settings/1',{...config,...data},'PATCH',400);
+    await request('/platform/settings/1',settingsPatch(data),'PATCH',400);
     assert.equal((await request('/platform/settings/1')).version,config.version);
   }
-  await request('/platform/settings/1',{...config,version:config.version-1,site_name:'stale'},'PATCH',409);
+  await request('/platform/settings/1',settingsPatch({version:config.version-1,site_name:'stale'}),'PATCH',409);
   await publicRequest('/platform/settings/1',undefined,'GET',401);
   const member=await browser.newContext(), memberRequest=api(member);
   await memberRequest('/users',{name:'Reader',email:'reader@example.invalid',password:'temporary-reader-password'});
   await memberRequest('/platform/settings/1',undefined,'GET',403);
-  await memberRequest('/platform/settings/1',{...config,site_name:'unauthorized'},'PATCH',403);
+  await memberRequest('/platform/settings/1',settingsPatch({site_name:'unauthorized'}),'PATCH',403);
   pass('Invalid settings roll back; stale version and non-admin writes are blocked');
 
   const page=await admin.newPage();

@@ -711,7 +711,11 @@ exec '${must('sh', '-c', 'command -v docker')}' "$@"
   console.log('PASS Docker and the service restart, and everything returns');
 
   const settings = await browser.ok('GET', '/api/platform/settings/1');
-  await browser.ok('PATCH', '/api/platform/settings/1', { ...settings, otp_enabled: true });
+  await browser.ok('PATCH', '/api/platform/settings/1', {
+    version: settings.version,
+    registration_enabled: settings.registration_enabled,
+    otp_enabled: true,
+  });
   const { secret: otpSecret } = await browser.ok('POST', '/api/profile/otp/enrollment', { current_password: person.password });
   await browser.ok('POST', '/api/profile/otp/enrollment/confirm', { code: otp(otpSecret) });
   assert.equal((await browser.ok('GET', '/api/profile/otp')).enabled, true);
