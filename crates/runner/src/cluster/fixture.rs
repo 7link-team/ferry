@@ -237,6 +237,10 @@ impl Host for Fake {
         })
         .await
     }
+    #[cfg(target_os = "linux")]
+    async fn refresh_files(&self, spec: &Spec<'_>) -> anyhow::Result<()> {
+        self.write_files(spec).await
+    }
     async fn forget_files(&self, keep: &BTreeSet<String>) -> anyhow::Result<()> {
         self.call(|world| {
             world.files.retain(|name| keep.contains(name));

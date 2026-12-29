@@ -412,7 +412,7 @@ try {
   await three.ready();
   assert(offline.stdout.includes(await three.shown()), 'the one that was printed');
   cookies = await login(three);
-  await command(one, three, cookies);
+  await command(one, three, cookies, true);
   passed('after a long absence the recovery file is enough to resume peer operations');
 
   two.stop();

@@ -45,6 +45,9 @@ pub(super) trait Host: Send + Sync + 'static {
     fn available(&self) -> impl Future<Output = bool> + Send;
     fn pull(&self, image: &str) -> impl Future<Output = Answer<()>> + Send;
     fn write_files(&self, spec: &Spec<'_>) -> impl Future<Output = Answer<()>> + Send;
+    /// Refreshes files for a container that has been removed.
+    #[cfg(target_os = "linux")]
+    fn refresh_files(&self, spec: &Spec<'_>) -> impl Future<Output = Answer<()>> + Send;
     /// Removes the files of every container not in `keep`.
     fn forget_files(&self, keep: &BTreeSet<String>) -> impl Future<Output = Answer<()>> + Send;
     fn container(&self, name: &str) -> impl Future<Output = Answer<Option<Container>>> + Send;
@@ -267,6 +270,16 @@ fn publish(target: &Path, files: &[HostFile]) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn refresh(target: &Path, files: &[HostFile]) -> anyhow::Result<()> {
+    match std::fs::remove_dir_all(target) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    publish(target, files)
+}
+
 impl Host for Docker {
     async fn available(&self) -> bool {
         let args = ["version", "--format", "{{.Server.Version}}"];
@@ -283,6 +296,11 @@ impl Host for Docker {
 
     async fn write_files(&self, spec: &Spec<'_>) -> Answer<()> {
         publish(&self.files_of(spec), &spec.files())
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn refresh_files(&self, spec: &Spec<'_>) -> Answer<()> {
+        refresh(&self.files_of(spec), &spec.files())
     }
 
     async fn forget_files(&self, keep: &BTreeSet<String>) -> Answer<()> {
@@ -670,6 +688,24 @@ mod tests {
             let mode = std::fs::metadata(path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o440);
         }
+    }
+
+    #[test]
+    fn removed_replica_containers_can_publish_fresh_credentials() {
+        let file = |content: &str| HostFile {
+            name: "0".into(),
+            content: content.into(),
+            owner: None,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("replica.1");
+        refresh(&target, &[file("initial")]).unwrap();
+        refresh(&target, &[file("renewed")]).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(target.join("0")).unwrap(),
+            "renewed"
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[tokio::test]

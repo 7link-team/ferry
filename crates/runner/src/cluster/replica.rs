@@ -817,16 +817,17 @@ impl<H: Host, R: Remote> Follower<H, R> {
         let role = copy.role(password, false);
         let name = container::name(&role.name);
         let found = self.container(cluster, &name).await?;
-        if found.is_none() {
-            self.host.pull(database::IMAGE).await?;
-            let spec = Self::spec(cluster, &role);
-            self.host.write_files(&spec).await?;
-            self.host.create(&spec).await?;
+        if found.as_ref().is_some_and(|container| container.running) {
+            return Ok(());
         }
-        if !found.is_some_and(|c| c.running) {
-            self.host.start(&name).await?;
+        if found.is_some() {
+            self.host.remove(&name).await?;
         }
-        Ok(())
+        self.host.pull(database::IMAGE).await?;
+        let spec = Self::spec(cluster, &role);
+        self.host.refresh_files(&spec).await?;
+        self.host.create(&spec).await?;
+        self.host.start(&name).await
     }
 
     async fn container(
