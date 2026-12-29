@@ -319,12 +319,21 @@ try {
     const snapshot = host.ferry('status', '--json');
     if (snapshot.status !== 0) continue;
     try {
-      const { node } = JSON.parse(snapshot.stdout);
-      const evidence = { failover: node.failover, replicas: node.replicas, replica_epoch: node.replica_epoch };
+      const { node, phase, roles, error: planError } = JSON.parse(snapshot.stdout);
+      const evidence = {
+        phase, roles, planError,
+        database: node.database, server: node.server, membership: node.membership, activation: node.activation,
+        files: node.files, failover: node.failover, replicas: node.replicas, replica_epoch: node.replica_epoch,
+      };
       console.error(`--- ${host.name} failover\n${JSON.stringify(evidence, null, 2)}`);
     } catch {
       console.error(`--- ${host.name} failover status unavailable`);
     }
+    const route = host.exec('cat', '/var/lib/ferry-cluster/cluster/sockets/database-route.json');
+    const server = host.exec('docker', 'container', 'inspect', '--format',
+      '{{.State.Status}} {{.State.ExitCode}} {{.RestartCount}}', 'ferry-cluster-ferry');
+    console.error(`--- ${host.name} route: ${route.stdout || route.stderr}`);
+    console.error(`--- ${host.name} Server state, exit code, restart count: ${server.stdout || server.stderr}`);
     const postgres = host.exec('docker', 'ps', '-a', '--format', '{{.Names}}');
     for (const name of postgres.stdout?.trim().split('\n') ?? []) {
       if (name !== primaryDatabase && !replicaName.test(name)) continue;

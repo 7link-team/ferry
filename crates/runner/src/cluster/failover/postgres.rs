@@ -759,7 +759,18 @@ impl Actuator {
         .start()
         .await
         .map_err(|halt| match halt {
-            Halt::Final(error) | Halt::Action(error) => error,
+            Halt::Final(error) => {
+                let refusal = Health::Refused(format!("{error:#}"));
+                self.health.send_if_modified(|health| {
+                    if *health == refusal {
+                        return false;
+                    }
+                    *health = refusal;
+                    true
+                });
+                error
+            }
+            Halt::Action(error) => error,
         })
     }
 

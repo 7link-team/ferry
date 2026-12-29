@@ -369,12 +369,19 @@ try {
   }
   await restartFixture();
   let index = events.length; command = 'cancel';
-  await delay(9000);
-  assert.ok(events.slice(index).some((event) => event.path === '/late'));
-  assert.ok(events.slice(index).some((event) => event.path === '/current'));
-  assert.ok(events.slice(index).some((event) => event.type === 'superseded-closed'));
-  assert.ok(events.slice(index).some((event) => event.type === 'stale-abort'));
-  await delay(26000);
+  const cancelDeadline = Date.now() + 45000;
+  while (Date.now() < cancelDeadline && !events.slice(index).some((event) => event.type === 'stale-abort')) {
+    await delay(250);
+  }
+  const navigationEvents = events.slice(index);
+  const pending = navigationEvents.find((event) => event.path === '/late');
+  const current = navigationEvents.find((event) => event.path === '/current');
+  const superseded = navigationEvents.find((event) => event.type === 'superseded-closed');
+  const staleAbort = navigationEvents.find((event) => event.type === 'stale-abort');
+  assert.ok(pending, 'The provisional request never reached the fixture');
+  assert.ok(current && current.at >= pending.at, 'The replacement request did not follow the provisional request');
+  assert.ok(superseded && staleAbort && superseded.at < staleAbort.at, 'The provisional request did not close before the delayed abort');
+  await delay(Math.max(0, pending.at + 35000 - Date.now()));
   assert.match(await observe('canceled-and-stale-stable'), /NATIVE CURRENT PAGE/i);
   record('real-superseded-and-late-aborted-navigation-preserves-current-page', 'Pending request superseded by /current, late abort, visible page beyond old 30-second deadline; no NSError instrumentation');
   await restartFixture();
