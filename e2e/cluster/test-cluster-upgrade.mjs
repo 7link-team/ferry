@@ -467,7 +467,7 @@ async function mixedRaft(registryPort, next, oldImage, targetImage, targetNode) 
       await until(() => call('docker', 'version'), name + ' Docker', 90);
       const joinArgs = [];
       if (index) {
-        const file = join(state, 'join.token');
+        const file = '/run/ferry-upgrade-join.token';
         const { name: firstName, state: firstState } = machines[0];
         const token = await until(() => {
           const result = run(realDocker, ['exec', firstName, 'ferry', 'cluster', '--state-dir', firstState, 'token']);
@@ -476,7 +476,8 @@ async function mixedRaft(registryPort, next, oldImage, targetImage, targetNode) 
           return result;
         }, 'initial member can issue a join token', 45);
         assert.equal(token.status, 0, String(token.error || token.stderr));
-        await writeFile(file, token.stdout.trim() + '\n', { mode: 0o600 });
+        must(realDocker, ['exec', '-i', name, 'sh', '-ec', 'umask 077; cat > "$1"; test -s "$1"', 'sh', file],
+          { input: token.stdout.trim() + '\n' });
         joinArgs.push('--join', machines[0].ip, '--token', file);
       }
       const boot = start('start', '--foreground', '--private-ip', ip, ...joinArgs);

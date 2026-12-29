@@ -290,11 +290,21 @@ pub(super) async fn command(
             let public_key =
                 certificates::public_key(&key).map_err(|_| broken("invalid cluster authority"))?;
             let message = recovery.map.message().map_err(|_| ApiError::missing())?;
-            if recovery.map.cluster_id != info.cluster_id
-                || !certificates::verify(&public_key, &message, &recovery.signature)
-                || !recovery.map.members.values().all(valid)
-                || recovery.map.members.is_empty()
-            {
+            let invalid = if recovery.map.cluster_id != info.cluster_id {
+                Some("cluster mismatch")
+            } else if !certificates::verify(&public_key, &message, &recovery.signature) {
+                Some("signature rejected")
+            } else if recovery.map.members.is_empty() || !recovery.map.members.values().all(valid) {
+                Some("invalid address map")
+            } else {
+                None
+            };
+            if let Some(reason) = invalid {
+                tracing::warn!(
+                    member = node.id,
+                    reason,
+                    "Rejected offline address recovery"
+                );
                 return Ok(Json(AddressReply::Conflict));
             }
             let mut changes = Vec::new();
@@ -311,10 +321,24 @@ pub(super) async fn command(
                 if current == change.old {
                     changes.push((peer, change));
                 } else if current != change.new {
+                    tracing::warn!(
+                        member = peer.id,
+                        private_matches_old = current.place.private == change.old.place.private,
+                        public_matches_old = current.place.public == change.old.place.public,
+                        port_matches_old = current.place.port == change.old.place.port,
+                        cluster_port_matches_old =
+                            current.place.cluster_port == change.old.place.cluster_port,
+                        domain_matches_old = current.domain == change.old.domain,
+                        "Offline address recovery does not match the registered address"
+                    );
                     return Ok(Json(AddressReply::Conflict));
                 }
             }
             if !unique(&tx, &final_addresses).await? {
+                tracing::warn!(
+                    member = node.id,
+                    "Offline address recovery has duplicate endpoints"
+                );
                 return Ok(Json(AddressReply::Conflict));
             }
             if !changes.is_empty() {

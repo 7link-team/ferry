@@ -766,6 +766,10 @@ exec '${must('sh', '-c', 'command -v docker')}' "$@"
   assert.equal(intent.step, 'prepared');
   assert.equal(container('ferry').State.Running, false);
   must('systemctl', 'restart', service);
+  await until(() => {
+    const status = run(builtBinary('ferry-runner'), ['cluster', 'status', '--json', '--name', service]);
+    return status.status === 0 && JSON.parse(status.stdout).node;
+  }, 'the restarted Runner answers on its local control socket', 60);
   const resumed = rotate();
   assert.equal(resumed.status, 0, resumed.stdout + resumed.stderr);
   const changed = await local();

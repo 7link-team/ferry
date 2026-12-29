@@ -245,8 +245,11 @@ try {
   passed('the old primary returns as a read-only copy');
 
   const via = [one, two, three].find(machine => machine !== current);
-  await until(() => via.ok('GET', `/api/workspaces/${workspace}`, undefined, cookies),
-    'replacement entry reconnects to the database after the old primary rejoins', 60);
+  await until(async () => {
+    const { json } = await via.ok('GET', `/api/platform/workspaces/${workspace}`, undefined, cookies);
+    assert.equal(json.id, workspace);
+    return true;
+  }, 'replacement entry reconnects to the database after the old primary rejoins', 60);
   await join(replacement, via);
   await replacement.working();
   await until(() => expectRows(replacement, acknowledgedRows, true), 'a replacement finishes its copy before removal', 180);

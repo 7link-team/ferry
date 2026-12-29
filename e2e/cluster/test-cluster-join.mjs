@@ -535,6 +535,14 @@ try {
     map.members[node.id] = { old, new: next };
     Object.assign(machine, { webHost: nextHost, port: next.place.port });
   }
+  const registeredAddresses = JSON.parse(readDatabase(one, primaryDatabase, `
+    select coalesce(json_object_agg(id::text,
+      json_build_object('place', place::json, 'domain', nullif(domain, ''))), '{}')
+    from cluster_nodes where state = 'active'
+  `));
+  assert.deepEqual(registeredAddresses,
+    Object.fromEntries(Object.entries(map.members).map(([id, change]) => [id, change.old])),
+    'the offline map starts from the registered addresses of all active members');
   for (const machine of hosts) machine.stop();
   const raftBefore = hosts.map(raftHash);
   for (const machine of hosts) {
