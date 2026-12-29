@@ -350,7 +350,7 @@ try {
   passed('the machine that was joined through is gone, and nothing else is');
 
   docker('start', two.name);
-  await two.ready();
+  await two.working();
   await until(() => login(two), 'the second is back', 60);
   const gone = one.status().node.members.find(member => member.name === two.name).id;
   const replicationSlotCount = "select count(*) from pg_replication_slots where slot_name ~ '^r_[a-f0-9]{32}$'";
@@ -362,6 +362,8 @@ try {
     'a multi-member refusal leaves no pending rotation');
 
   const removedHost = nodes.find(node => node.name === two.name);
+  await until(() => command(one, two, cookies).then(() => true),
+    'the member being removed accepts commands after reconnecting', 90);
   const commandOnRemoved = one.send('POST', `${root}/nodes/${removedHost.id}/commands`, {
     command: 'echo $$ >/tmp/ferry-removal-probe-pid; exec sleep 90', timeout_seconds: 120,
   }, cookies).catch(error => error);

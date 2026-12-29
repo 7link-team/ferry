@@ -161,12 +161,16 @@ try {
 
   await mustCluster(one, ['protect']);
   let active = await protectedOn(three, one, 3);
-  const syncList = readDatabase(one, primaryDatabase, 'show synchronous_standby_names');
+  const [syncList, syncCommit] = await until(async () => {
+    const database = await databaseOn(one, false);
+    return database && readDatabase(one, database,
+      "select current_setting('synchronous_standby_names'), current_setting('synchronous_commit')").split('|');
+  }, 'protected primary accepts local SQL', 120);
   assert.match(syncList, /^ANY 1\s*\(/i);
   for (const { replica_id } of listed(active)) {
     if (replica_id !== active.primary.replica_id) assert(syncList.includes(replica_id));
   }
-  assert.equal(readDatabase(one, primaryDatabase, 'show synchronous_commit'), 'on');
+  assert.equal(syncCommit, 'on');
   passed('three physical copies enter protection and the primary waits for one standby');
 
   const counts = new Map();

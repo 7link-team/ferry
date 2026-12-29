@@ -523,6 +523,7 @@ impl<H: Host, R: Remote> Follower<H, R> {
                 || (super::upgrade::replicas_frozen(&self.store.dir)
                     && !self.follows_selected_copy())
             {
+                drop(serial);
                 tokio::time::sleep(EVERY).await;
                 continue;
             }

@@ -1,11 +1,11 @@
 /** Real Chromium acceptance for scheduled tasks and real execution. */
-import { builtBinary, launchBrowser } from '../lib/env.mjs';
+import { builtBinary, evidence, launchBrowser } from '../lib/env.mjs';
 import { rowAction } from '../lib/row-actions.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm, open, mkdir } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { createServer } from 'node:net';
 const work = await mkdtemp(join(tmpdir(), 'platform-ui-'));
 const listener = createServer();
@@ -65,6 +65,7 @@ try {
   await p.getByRole('textbox',{name:/^命令/}).fill('echo CRON_BROWSER');
   const cycle=p.getByLabel('执行周期类型',{exact:true});
   const cron=p.getByLabel('Cron 表达式',{exact:true});
+  const save=p.getByRole('button',{name:'创建',exact:true});
   assert.equal(await cycle.inputValue(),'hours');
   assert.equal(await cycle.locator('option[value="custom"]').isEnabled(),true);
   // Use the native control's actual pointer/keyboard event sequence rather than
@@ -74,12 +75,12 @@ try {
   assert.equal(await cron.inputValue(),'0 * * * *','entering custom must preserve the current expression');
   await cron.fill('61 9 * * *');
   await p.getByRole('alert').filter({hasText:'无效'}).waitFor();
-  assert.equal(await p.getByRole('button',{name:'创建',exact:true}).isDisabled(),true);
+  await save.and(p.locator(':disabled')).waitFor();
   await cron.fill('0 0 * * *');
   assert.equal(await cycle.inputValue(),'custom','a preset-shaped expression must not exit explicit custom mode');
   await cron.fill('15 8 * * MON-FRI');
-  assert.equal(await p.getByRole('button',{name:'创建',exact:true}).isEnabled(),true);
-  await p.getByRole('button',{name:'创建',exact:true}).click();
+  await save.and(p.locator(':enabled')).waitFor();
+  await save.click();
   await p.getByRole('row').filter({hasText:'UI command'}).waitFor();
   let saved=(await (await owner.request.get(`${origin}/api${root}/cron-jobs`)).json()).items.find(row=>row.name==='UI command');
   assert.equal(saved.schedule,'15 8 * * MON-FRI','custom expression persists through the real API');
@@ -147,7 +148,7 @@ try {
   await p.getByRole('option',{name:'定时工作流验收',exact:true}).click();
   const input=p.getByRole('textbox',{name:/message/});
   await input.waitFor();
-  assert.equal(await p.getByRole('button',{name:'创建',exact:true}).isDisabled(),true,'required workflow inputs block save');
+  await save.and(p.locator(':disabled')).waitFor();
   await input.fill('浏览器真实定时输入');
   await p.getByRole('combobox',{name:'动作',exact:true}).click();
   await p.getByRole('option',{name:'触发流水线',exact:true}).click();
@@ -160,12 +161,12 @@ try {
   await p.getByRole('option',{name:'定时工作流验收',exact:true}).click();
   await input.waitFor();assert.equal(await input.inputValue(),'');
   await input.fill('浏览器真实定时输入');
-  await mkdir(resolve('data/maintenance/workflow-cron-browser'),{recursive:true});
+  const screenshots = await evidence('workflow-cron-browser');
   for(const width of [1280,900,390,320]) {
     await p.setViewportSize({width,height:850});
     await input.scrollIntoViewIfNeeded();
     assert(await p.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1),`no page overflow at ${width}`);
-    await p.screenshot({path:resolve(`data/maintenance/workflow-cron-browser/form-${width}.png`),fullPage:true});
+    await p.screenshot({path:join(screenshots,`form-${width}.png`),fullPage:true});
   }
   await p.setViewportSize({width:1280,height:850});
   await p.getByRole('button',{name:'创建',exact:true}).click();
@@ -189,7 +190,7 @@ try {
   assert(!new URL(p.url()).pathname.startsWith('/api/'));
   await p.getByRole('status').filter({hasText:/成功/}).first().waitFor();
   await p.getByText('定时入口',{exact:true}).first().waitFor();
-  await p.screenshot({path:resolve('data/maintenance/workflow-cron-browser/execution.png'),fullPage:true});
+  await p.screenshot({path:join(screenshots,'execution.png'),fullPage:true});
   assert.deepEqual(errors,[]);
   console.log('PASS: published workflow selection, required inputs, four responsive widths, real workflow execution and UI execution deep link');
   console.log('PASS: native custom cron selection/preserved expression/invalid save blocking/preset switching/API save and reopen; shared cron creation/edit/delete, real runner execution with live detail polling, history navigation, three scope defaults, no browser errors');

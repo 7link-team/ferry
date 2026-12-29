@@ -37,7 +37,8 @@ const recovery = join(work, 'recovery');
 const nodeFile = join(state, 'cluster', 'node.json');
 const person = { name: 'Backup administrator', email: 'backup@example.test', password: 'Backup-fixture-password' };
 
-const run = (cmd, args) => spawnSync(cmd, args, { encoding: 'utf8', env, timeout: 240_000, windowsHide: true });
+const run = (cmd, args, timeout = 240_000) =>
+  spawnSync(cmd, args, { encoding: 'utf8', env, timeout, windowsHide: true });
 function must(cmd, ...args) {
   const result = run(cmd, args);
   assert.equal(result.status, 0, `${cmd} ${args[0]}: ${result.error || result.stderr || result.stdout}`);
@@ -262,7 +263,20 @@ exec "$BACKUP_TEST_DOCKER" "$@"
     }
   }
 
-  ferry(...restoreArgs(saved, recovery));
+  console.log('PASS corrupt, incomplete, and wrong-key backups were refused without creating data');
+  // A valid restore stages objects, loads and syncs PostgreSQL, and starts the service.
+  const restore = run(executable, cli(...restoreArgs(saved, recovery)), 720_000);
+  if (restore.status !== 0) {
+    for (const [command, args] of [
+      ['journalctl', ['-u', service, '-n', '60', '--no-pager']],
+      ['docker', ['logs', '--tail', '40', 'ferry-cluster-restore-postgres']],
+      ['docker', ['logs', '--tail', '40', server]],
+    ]) {
+      const result = run(command, args, 10_000);
+      console.error(`${command} ${args.join(' ')}\n${(result.stdout || result.stderr || '').slice(-8000)}`);
+    }
+  }
+  assert.equal(restore.status, 0, [restore.error, restore.stderr, restore.stdout].filter(Boolean).join('\n'));
   const fresh = await node();
   assert.notEqual(fresh.cluster_id, before.cluster_id);
   const restored = new Session(fresh.certificates.ca);

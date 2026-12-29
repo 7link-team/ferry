@@ -153,6 +153,25 @@ async fn installed(follower: &Follower<Fake, RemoteStub>) -> Copy {
     panic!("no installed copy")
 }
 
+#[tokio::test]
+async fn a_frozen_follower_releases_the_lock_before_sleeping() {
+    use std::task::{Context, Waker};
+
+    let (dir, follower) = lab();
+    let sockets = dir.path().join("sockets");
+    std::fs::create_dir_all(&sockets).unwrap();
+    std::fs::write(sockets.join("maintenance"), b"frozen").unwrap();
+    assert!(super::super::upgrade::replicas_frozen(dir.path()));
+
+    let mut keep = std::pin::pin!(follower.keep());
+    assert!(
+        keep.as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    assert!(super::super::upgrade::mutation(dir.path()).is_ok());
+}
+
 #[test]
 fn a_replica_slot_remains_assigned_until_explicit_replacement() {
     let mut selected = members(&["1", "10", "11", "2", "7"]);

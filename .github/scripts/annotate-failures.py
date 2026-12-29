@@ -5,6 +5,8 @@ import sys
 import subprocess
 from pathlib import Path
 
+sys.stdout.reconfigure(encoding='utf-8')
+
 
 exit_code = 0
 if len(sys.argv) > 1 and sys.argv[1] == '--run':
@@ -37,7 +39,7 @@ def keep(line):
     return failing or 'unable to get git' not in line
 
 
-lines = [line for line in open(sys.argv[1], errors='replace').read().splitlines() if keep(line)]
+lines = [line for line in Path(sys.argv[1]).read_text(encoding='utf-8', errors='replace').splitlines() if keep(line)]
 seen, blocks = set(), []
 for index, line in enumerate(lines):
     if line.lstrip().startswith('FAIL') or line.startswith('Traceback') or 'AssertionError' in line or 'panicked at' in line:

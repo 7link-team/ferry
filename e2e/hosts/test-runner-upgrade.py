@@ -173,7 +173,8 @@ with tempfile.TemporaryDirectory(prefix='runner-upgrade-') as temp:
             run(*args, env=dict(os.environ, RUNNER_BINARY=str(baseline), RUNNER_UPGRADE_FIXTURES=str(root)))
         # The production server has no alternate trust/key/URL configuration.
         # Compile a throwaway source copy against the fixture's signed TLS catalog.
-        shutil.copytree(repo/'crates/server', source/'crates/server')
+        # The Runner build already copied the Server's shared translations here.
+        shutil.copytree(repo/'crates/server', source/'crates/server', dirs_exist_ok=True)
         shutil.copytree(repo/'src/shared/workflow-contracts', source/'src/shared/workflow-contracts')
         shutil.copytree(repo/'src/shared/mail', source/'src/shared/mail')
         shutil.copytree(repo/'src/shared/ai', source/'src/shared/ai')
