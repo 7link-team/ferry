@@ -4,6 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
+import deployment from '../../crates/server/src/i18n/deployment-en-US.json' with { type: 'json' };
 import {
   docker, joinTokenFile, machineLab, primaryDatabase, readDatabase, replicaName,
   sleep, until, waitForReplicas,
@@ -270,7 +271,17 @@ try {
       && !status.voters.some(voter => String(voter) === replacementId);
   }, 'the new primary confirms the replacement copy in Raft', 180);
   const retired = memberId(current);
-  await mustCluster(replacementPrimary, ['remove', String(retired)]);
+  // Each remove gives file replication eight seconds before checking the remaining copies.
+  // The CLI exposes this conflict as a localized error string in the default English response.
+  const pending = JSON.stringify({ error: deployment['deployment.clusterRemovalFilesPending'] });
+  const remove = () => replacementPrimary.cluster(['remove', String(retired)]);
+  const deadline = Date.now() + 120_000;
+  let removal = await remove();
+  while (removal.status === 1 && removal.stderr.includes(`409：${pending}`) && Date.now() < deadline) {
+    await sleep(1000);
+    removal = await remove();
+  }
+  assert.equal(removal.status, 0, `${replacementPrimary.name} remove ${retired}: ${removal.stderr}\n${removal.stdout}`);
   await until(() => {
     const { members, failover } = replacement.status().node;
     return !members.some(member => member.id === retired)
