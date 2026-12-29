@@ -208,7 +208,9 @@ try {
   await waitForWrites([one, two, three], 'writes through every entry after the planned switch');
   const plannedRows = [...acknowledgedRows];
   const plannedFiles = [...acknowledgedFiles];
-  await one.working();
+  await Promise.all([one, three].map(machine => machine.working()));
+  await until(async () => (await ready(three)).ready,
+    'the file-reading entry is ready after the planned switch', 120);
   await expectRows(two, plannedRows);
   await expectAssets(three, plannedFiles, cookies);
   passed('planned switch retains acknowledged rows and files and every entry resumes writes');

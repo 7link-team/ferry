@@ -570,7 +570,7 @@ try {
         && member.public[0] === map.members[member.id].new.place.public[0]));
   }, 'the same voters and all members reconnect using only the new endpoints', 90);
   assert.deepEqual(hosts.map(identity), storedIdentities);
-  await command(one, three, await login(three));
+  await command(one, three, await login(three), true);
   passed('all nodes return from an offline address map without changing identity or resetting Raft');
 } catch (error) {
   failed = true;

@@ -510,8 +510,9 @@ async function mixedRaft(registryPort, next, oldImage, targetImage, targetNode) 
       const status = raft();
       return status?.reachable && status.voters.length === 3 && status;
     }, 'original three-voter Raft group', 180);
-    const node = JSON.parse(await readFile(join(primary.state, 'cluster', 'node.json'), 'utf8'));
-    const setup = await readFile(join(primary.state, 'setup-link'), 'utf8');
+    const readState = (host, ...parts) => host.call('cat', join(host.state, ...parts));
+    const node = JSON.parse(readState(primary, 'cluster', 'node.json'));
+    const setup = readState(primary, 'setup-link');
     await new Session(443, node.certificates.ca, primary.ip).ok('POST', '/api/setup', {
       name: 'Upgrade administrator', email: 'raft-upgrade@example.test',
       password: 'Upgrade-test-password', token: setup.match(/#setup=(\w{64})/)[1],
@@ -520,35 +521,35 @@ async function mixedRaft(registryPort, next, oldImage, targetImage, targetNode) 
       await until(() => host.status().node?.activation?.state === 'ready', host.name + ' serves Ferry', 180);
       for (const image of [targetImage, targetNode]) host.call('docker', 'pull', inner(image));
     }
-    const progress = async () => JSON.parse(await readFile(join(primary.state, 'cluster', 'upgrade.json'), 'utf8')).progress;
-    await writeFile(primary.arm, 'migrate');
+    const progress = () => JSON.parse(readState(primary, 'cluster', 'upgrade.json')).progress;
+    primary.call('sh', '-ec', 'printf migrate > "$1"', 'sh', primary.arm);
     const upgrade = primary.start('upgrade', version, '--offline', offline, '--confirm-local-backup');
-    await until(() => readFile(primary.arm + '.reached', 'utf8'), 'three-host migration committed', 300);
-    const interrupted = (await progress()).step;
+    await until(() => primary.call('cat', primary.arm + '.reached') === 'migrate', 'three-host migration committed', 300);
+    const interrupted = progress().step;
     for (const host of followers) docker('pause', host.name);
     await until(() => !raft().reachable, 'Raft loses the majority', 25);
-    await rm(primary.arm);
+    primary.call('rm', primary.arm);
     assert.notEqual((await upgrade.done).code, 0, 'upgrade stops without the majority');
-    const stopped = await progress();
+    const stopped = progress();
     assert(stopped.step <= interrupted + 1 && !stopped.writes_allowed);
     assert.deepEqual(raft().voters, original.voters);
     for (const host of followers) docker('unpause', host.name);
     await until(() => raft().reachable, 'original Raft majority returns');
     const resumed = primary.start('upgrade', '--continue');
-    const versions = () => Promise.all(machines.map(async host => {
-      const journal = JSON.parse(await readFile(join(host.state, 'cluster-versions.json'), 'utf8'));
+    const versions = () => machines.map(host => {
+      const journal = JSON.parse(readState(host, 'cluster-versions.json'));
       return journal.current?.version ?? journal.initial;
-    }));
-    await until(async () => {
-      const [databaseVersion, ...others] = await versions();
+    });
+    await until(() => {
+      const [databaseVersion, ...others] = versions();
       return databaseVersion === oldVersion && others.includes(version) && raft().reachable;
     }, 'Raft serves a majority with both node versions', 360);
     const result = await resumed.done;
     assert.equal(result.code, 0, result.output);
-    assert.deepEqual(await versions(), [version, version, version]);
+    assert.deepEqual(versions(), [version, version, version]);
     assert.deepEqual(raft().voters, original.voters);
     assert.deepEqual(raft().record.primary, original.record.primary);
-    assert.equal((await progress()).outcome, 'continued');
+    assert.equal(progress().outcome, 'continued');
     console.log('PASS three hosts stop on majority loss and continue through mixed node versions');
   } finally {
     for (const host of machines) {

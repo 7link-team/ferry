@@ -827,9 +827,12 @@ exec '${must('sh', '-c', 'command -v docker')}' "$@"
   docker('volume', 'rm', DATABASE);
   must('systemctl', 'start', service);
   await until(() => {
-    const { stdout } = run(builtBinary('ferry-runner'), ['cluster', 'status', '--json', '--name', service]);
-    const { node } = JSON.parse(stdout);
-    return node.database.state === 'refused' && node.database.reason.includes(DATABASE);
+    const { status, stdout, stderr } = run(builtBinary('ferry-runner'), ['cluster', 'status', '--json', '--name', service]);
+    assert(stdout.trim(), `status exited ${status}: ${stderr.trim()}`);
+    const snapshot = JSON.parse(stdout);
+    assert(snapshot.node, `status exited ${status} without live node details: ${stderr.trim() || snapshot.error || snapshot.phase}`);
+    assert.equal(snapshot.node.database.state, 'refused', JSON.stringify(snapshot.node.database));
+    return snapshot.node.database.reason.includes(DATABASE);
   }, 'the missing volume is reported', 60);
   result = start();
   assert.notEqual(result.status, 0);
