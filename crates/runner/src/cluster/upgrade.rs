@@ -1707,8 +1707,14 @@ pub(super) async fn run(
         );
         require_quorum(&peers, &node).await?;
         let root = dir.parent().context(message("upgradeNotReady"))?;
-        let (current, _) = launcher::upgrade_snapshot(root)?;
-        let offline = offline.map(Path::canonicalize).transpose()?;
+        let (current, _) = launcher::upgrade_snapshot(root)
+            .with_context(|| format!("Cluster launcher state in {}", root.display()))?;
+        let offline = offline
+            .map(|path| {
+                path.canonicalize()
+                    .with_context(|| format!("Offline upgrade directory {}", path.display()))
+            })
+            .transpose()?;
         let release = ClusterRelease::read(version, offline.as_deref(), &current).await?;
         let (manifest, signature) = release.signed();
         let mut hosts = node.members.active.clone();

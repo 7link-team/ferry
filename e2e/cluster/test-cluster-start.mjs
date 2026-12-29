@@ -128,6 +128,13 @@ class Browser {
     return answer.json ?? answer.text;
   }
 }
+const waitForDirectPlan = (port, ca) => until(async () => {
+  const current = container('ferry');
+  if (!current.Config.Env.includes('FERRY_CLUSTER_LINK=/run/ferry-database')) return false;
+  const response = await new Browser(port, ca).send('GET', '/api/ready');
+  return response.status === 200;
+}, 'registered member deploys the Direct plan', 180);
+
 const person = { name: 'Admin', email: `admin-${suffix}@example.com`, password: `pw-${suffix}-Long` };
 const login = async (port, ca, password = person.password) => {
   const browser = new Browser(port, ca);
@@ -417,12 +424,7 @@ exec '${must('sh', '-c', 'command -v docker')}' "$@"
   for (const secret of [link.split('#setup=')[1], enrollment.master_key, enrollment.database_password]) assert(!journal.includes(secret), 'no secret in the log');
   console.log('PASS one command starts Ferry and says how to reach it');
 
-  await until(async()=>{
-    const current=container('ferry');
-    if(!current.Config.Env.includes('FERRY_CLUSTER_LINK=/run/ferry-database'))return false;
-    const response=await new Browser(port,caCertificate).send('GET','/api/ready');
-    return response.status===200;
-  },'registered member deploys the Direct plan',180);
+  await waitForDirectPlan(port, caCertificate);
   keyMount('FERRY_MASTER_KEY', '/etc/ferry/master.key');
   console.log('PASS the server reads a private mounted Vault key without a key environment variable');
   const { browser: signedIn, workspace, node: own, machine } = await setUp(port, caCertificate, link);
@@ -867,6 +869,7 @@ exec '${must('sh', '-c', 'command -v docker')}' "$@"
   assert(!run('docker', ['logs', program]).stdout.includes('#setup='), 'the link is not in the container log');
   assert(!existsSync(join(state, 'recovery.json')));
   const ca = JSON.parse(await readFile(join(state, 'cluster/node.json'), 'utf8')).certificates.ca;
+  await waitForDirectPlan(port, ca);
   const second = await setUp(port, ca, secret, docker('exec', program, 'hostname'));
   assert(container('ferry').Config.Env.includes(`FERRY_ACME_DIRECTORY=${acmeDirectory}`));
   await until(async () => {

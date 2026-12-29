@@ -317,7 +317,10 @@ async fn isolated_postgres(control: &Path, node: &Node) -> anyhow::Result<PathBu
             "-c",
             sql,
         ];
-        if docker(&args, QUICK).await.is_ok_and(|answer| answer == "t") {
+        if docker(&args, QUICK)
+            .await
+            .is_ok_and(|answer| answer.trim() == "t")
+        {
             return Ok(sockets);
         }
         ensure!(
