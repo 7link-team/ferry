@@ -125,7 +125,7 @@ function stopCluster() {
 }
 
 try {
-  for (const name of [server, pg]) assert.notEqual(run('docker', ['inspect', name]).status, 0);
+  for (const name of [server, pg]) assert.notEqual(run('docker', ['container', 'inspect', name]).status, 0);
   for (const volume of volumes) assert.notEqual(run('docker', ['volume', 'inspect', volume]).status, 0);
   ownsCluster = true;
   docker('run', '-d', '--name', registry, '-p', `127.0.0.1:${registryPort}:5000`, `${mirror}/registry:2`);
@@ -245,7 +245,7 @@ exec "$BACKUP_TEST_DOCKER" "$@"
   stopCluster();
   await rm(state, { recursive: true, force: true });
   const restoreArgs = (backup, key) => [...startArgs, '--restore', backup, '--recovery', key, '--passphrase-file', pass];
-  assert.notEqual(run('docker', ['inspect', pg]).status, 0, 'fixture PostgreSQL was removed before restore');
+  assert.notEqual(run('docker', ['container', 'inspect', pg]).status, 0, 'fixture PostgreSQL was removed before restore');
   for (const [name, backup, key] of [
     ['damaged dump', damagedBackup, recovery],
     ['incomplete backup', join(incomplete, abandoned.name), recovery],
@@ -256,7 +256,7 @@ exec "$BACKUP_TEST_DOCKER" "$@"
     assert.notEqual(rejected.status, 0, `${name}: bad restore refused`);
     const detail = rejected.stderr.trim().slice(-1500);
     assert(!existsSync(nodeFile), `${name}: bad restore does not publish node state. ${detail}`);
-    assert.notEqual(run('docker', ['inspect', pg]).status, 0, `${name}: bad restore does not start PostgreSQL. ${detail}`);
+    assert.notEqual(run('docker', ['container', 'inspect', pg]).status, 0, `${name}: bad restore does not start PostgreSQL. ${detail}`);
     for (const volume of volumes) {
       assert.notEqual(run('docker', ['volume', 'inspect', volume]).status, 0, `${name}: bad restore does not create ${volume}. ${detail}`);
     }

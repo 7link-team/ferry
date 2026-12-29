@@ -70,7 +70,7 @@ export const waitForReplicas = (primary, standbys, seconds) => until(() => {
     const member = members.find(member => member.name === machine.name);
     const copy = replicas.find(replica => replica.member === member?.id);
     assert.equal(copy?.host, machine.name);
-    assert.equal(copy.state, 'streaming');
+    assert.equal(copy.state, 'streaming', `${machine.name}: ${copy.state} (${copy.reason ?? 'no reason reported'})`);
     for (const lag of [copy.lag_bytes, copy.lag_seconds]) {
       assert(lag === null || (Number.isFinite(lag) && lag >= 0), 'replication lag is reported when known');
     }

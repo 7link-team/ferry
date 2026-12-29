@@ -639,15 +639,24 @@ jobs:
           path: harness-logs/*
           if-no-files-found: warn
 
-  # Real server, Runner and Git repository. Its Runner is built with worktrees,
-  # which releases leave out.
+  # Protected turns record ownership under the OS account. Run this test on
+  # a separate VM so cleaning up its temporary Runner cannot affect other reviews.
+  e2e-review-diff:
+    uses: ./.github/workflows/e2e-script.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      names: result-review-diff
+      artifact_suffix: -review-diff
+
   e2e-reviews:
     uses: ./.github/workflows/e2e-script.yml
     permissions:
       actions: read
       contents: read
     with:
-      names: result-review-diff result-review-file result-review-document conversation-proposal-ui
+      names: result-review-file result-review-document conversation-proposal-ui
       jobs: "3"
 
   desktop:
@@ -900,7 +909,7 @@ jobs:
       ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.cluster-images.result == 'success') ||
        (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' &&
         (!inputs.worktree_acceptance || needs.cluster-images.result == 'success')))
-    needs: [checks, preview-domains, storage, backends, e2e, e2e-reviews, desktop, runner-linux-arm64, runner-services, cluster, mobile, flutter-mobile, cluster-images]
+    needs: [checks, preview-domains, storage, backends, e2e, e2e-review-diff, e2e-reviews, desktop, runner-linux-arm64, runner-services, cluster, mobile, flutter-mobile, cluster-images]
     runs-on: ubuntu-24.04
     permissions:
       contents: read

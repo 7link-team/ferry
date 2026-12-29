@@ -367,8 +367,9 @@ async fn execute_job(
                 ..Outcome::default()
             });
         }
+        // Keep the host execution future out of the reservation's task-local scope.
         guards
-            .run(execute_job_on_host(
+            .run(Box::pin(execute_job_on_host(
                 s,
                 run,
                 snapshot,
@@ -381,7 +382,7 @@ async fn execute_job(
                 seq,
                 leg,
                 &lease,
-            ))
+            )))
             .await
     });
     let result = keep_renewed(task, stop, &abort, Duration::from_secs(10), || {

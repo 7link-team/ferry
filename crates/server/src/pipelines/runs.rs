@@ -2057,7 +2057,8 @@ async fn execute(
     stop: &mut tokio::sync::watch::Receiver<bool>,
 ) -> Result<()> {
     if let Some(snapshot) = crate::pipelines::actions::snapshot(&r.definition) {
-        return crate::pipelines::actions_run::execute(s, r, snapshot, stop).await;
+        // Keep the Actions state out of the dispatcher's task-local scopes.
+        return Box::pin(crate::pipelines::actions_run::execute(s, r, snapshot, stop)).await;
     }
     Err(ApiError::localized(
         StatusCode::BAD_REQUEST,

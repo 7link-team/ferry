@@ -252,7 +252,8 @@ pub(super) async fn execute_with_credential(
         None
     };
     let target = target(node).ok_or_else(invalid)?;
-    on_host(s, run, node, target, |row, lease| async move {
+    // Keep the command exchange out of the host lease's async state.
+    on_host(s, run, node, target, |row, lease| Box::pin(async move {
             let (ch, private) = private_channel(s, run.workspace_id, &row).await?;
             let result = async {
                 let path = format!("{private}/operation.sh");
@@ -303,7 +304,7 @@ pub(super) async fn execute_with_credential(
             let cleaned = ch.exec(&format!("rm -rf -- {}", quote(&private)), Duration::from_secs(30)).await?;
             if cleaned.code != 0 { return Err(invalid()); }
             result
-    }).await
+    })).await
 }
 
 /// The node's explicit host or host group target.

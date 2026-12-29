@@ -31,3 +31,13 @@ it("shows unavailable storage as an alert with the server's reason and its impac
   expect(alert.textContent).toContain("不可用");
   expect(alert.textContent).not.toContain("{{");
 });
+
+it("keeps the cluster copy policy and availability warning next to the system link", async () => {
+  await i18n.changeLanguage("en-US");
+  await act(async () => root.render(<StorageStatus clustered status={{
+    ok: true, cluster: { confirmation: "database_host", highly_available: false },
+  }} />));
+  expect(host.querySelector('a[href$="/platform/ferry-system"]')).not.toBeNull();
+  expect(host.textContent).toContain("One durable copy on the database host");
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("Not highly available");
+});

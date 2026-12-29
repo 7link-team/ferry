@@ -279,10 +279,24 @@ export function Platform({ identity, reload, headerActions }: { identity: Identi
   </div>;
 }
 
-type StorageState = { ok: boolean; reason?: string };
+type StorageState = {
+  ok: boolean;
+  reason?: string;
+  cluster?: { confirmation: "database_host" | "two_hosts"; highly_available: boolean };
+};
 export function StorageStatus({ status, clustered = false }: { status: StorageState | undefined; clustered?: boolean }) {
   const label = commonText("resource-domain:platform.storageStatus");
-  if (clustered) return <AutoField label={label}><SystemLink route={overviewRoute}>{commonText("ferry-system:title")}</SystemLink></AutoField>;
+  if (clustered) {
+    const cluster = status?.cluster;
+    return <AutoField label={label}><div className="min-w-0 space-y-2 break-words">
+      {cluster && <>
+        <p>{commonText(cluster.confirmation === "two_hosts"
+          ? "resource-domain:platform.clusterTwoHosts" : "resource-domain:platform.clusterDatabaseHost")}</p>
+        {!cluster.highly_available && <InlineAlert>{commonText("resource-domain:platform.clusterNotHighlyAvailable")}</InlineAlert>}
+      </>}
+      <SystemLink route={overviewRoute}>{commonText("ferry-system:title")}</SystemLink>
+    </div></AutoField>;
+  }
   return <AutoField label={label}><div className="min-w-0 space-y-2 break-words">
     {!status ? <p role="status" className="text-sm text-muted-foreground">—</p>
       : status.ok ? <p role="status" className="text-sm text-muted-foreground">{commonText("resource-domain:platform.storageStatusOk")}</p>

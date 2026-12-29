@@ -81,8 +81,9 @@ async function buildTarget() {
     `const OLDEST_COMPATIBLE: &str = "${version}";`);
   await change('crates/server/src/schema.rs', /^const REVIEWED_MIGRATION: &str = "[^"]+";$/m,
     `const REVIEWED_MIGRATION: &str = "${schema}";`);
-  await change('crates/server/src/migration.rs', /(Box::new\(cluster_files::Migration\),)/,
-    '$1\n            Box::new(upgrade_fixture::Migration),');
+  await change('crates/server/src/migration.rs',
+    /(impl MigratorTrait for Migrator \{\s+fn migrations\(\)[^\n]*\n\s*vec!\[[\s\S]*?)(\n        \]\n    \}\n\})/,
+    '$1\n            Box::new(upgrade_fixture::Migration),$2');
   await change('crates/server/src/migration.rs', /\bmod cluster_files;/, '$&\nmod upgrade_fixture;');
   await writeFile(join(source, 'crates/server/src/migration/upgrade_fixture.rs'), `use super::*;
 pub struct Migration;

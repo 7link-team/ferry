@@ -289,7 +289,8 @@ try {
   await three.ok('POST', '/api/workspaces', { name: 'While the copy was stopped', slug: `stopped-${id}` }, cookies);
   two.must('docker', 'start', secondReplica.name);
   two.start(two.args);
-  const [restartedReplica] = await waitForReplicas(one, [two, three], 35);
+  // Allow two attempts at the follower's maximum 30-second reconnect delay.
+  const [restartedReplica] = await waitForReplicas(one, [two, three], 65);
   assert.equal(restartedReplica.name, secondReplica.name, 'restart uses the same replica volume');
   const newRow = `select name from workspaces where slug = 'stopped-${id}'`;
   const expectedNewRow = readDatabase(one, primaryDatabase, newRow);

@@ -45,6 +45,7 @@ on:
       log: { type: string, default: "info,sqlx=warn,sea_orm=warn" }
       previous_release: { type: string, default: "" }
       signed_release_artifact: { type: string, default: "" }
+      artifact_suffix: { type: string, default: "" }
 
 permissions:
   actions: read
@@ -187,7 +188,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ${{ inputs.signed_release_artifact != '' && 'e2e-release-worktree' || 'e2e' }}-${{ inputs.system }}-${{ github.run_attempt }}
+          name: ${{ inputs.signed_release_artifact != '' && 'e2e-release-worktree' || 'e2e' }}-${{ inputs.system }}-${{ github.run_attempt }}${{ inputs.artifact_suffix }}
           path: ${{ runner.temp }}/e2e
           if-no-files-found: ignore
       - name: Record the accepted signed asset checksums
