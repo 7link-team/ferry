@@ -187,6 +187,16 @@ jobs:
       # build.rs's empty placeholder is enough and the npm build is skipped.
       - run: cargo build --locked -p ferry-server
       - run: ./e2e/cluster/test-backends.sh
+      - name: Pipeline run locking on PostgreSQL and MySQL
+        env:
+          MYSQL_PWD: integration-only-password
+          PGPASSWORD: integration-only-password
+          FERRY_TEST_MYSQL: mysql://root:integration-only-password@127.0.0.1:3306/ferry_pipeline_lock
+          FERRY_TEST_POSTGRES: postgres://postgres:integration-only-password@127.0.0.1:5432/ferry_pipeline_lock
+        run: |
+          mysql -h 127.0.0.1 -u root -e 'CREATE DATABASE ferry_pipeline_lock;'
+          createdb -h 127.0.0.1 -U postgres ferry_pipeline_lock
+          python3 .github/scripts/annotate-failures.py --run cargo test --locked -p ferry-server server_databases_zero_subscribers
       - name: One process upgrades the database, on every backend
         env:
           MYSQL_PWD: integration-only-password

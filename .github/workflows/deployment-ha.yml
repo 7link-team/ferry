@@ -59,7 +59,7 @@ jobs:
   deployment-acceptance:
     name: ${{ matrix.label }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: ${{ matrix.mode == 'native' && 75 || 45 }}
     strategy:
       fail-fast: false
       matrix:
@@ -153,6 +153,9 @@ jobs:
           cargo test --locked -p ferry-server templates::tests:: -- --nocapture
       - name: Full server regression on Linux
         if: matrix.mode == 'native'
+        env:
+          # The backends job runs the SQL service regression on dedicated databases.
+          FERRY_REQUIRE_ALL: "0"
         run: |
           mkdir -p harness-logs
           python3 .github/scripts/annotate-failures.py --run cargo test --locked -p ferry-server -- --nocapture 2>&1 | tee harness-logs/server-tests.log
