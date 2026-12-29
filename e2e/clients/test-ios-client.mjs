@@ -77,6 +77,7 @@ let installed = false;
 let container;
 let prefs;
 let ownsUIHelpers = false;
+let simulatorRestarted = false;
 const helperIDs = [`${bundle}.acceptancehost`, `${bundle}.acceptanceuitests.xctrunner`];
 let mode = 'stable';
 let command = '';
@@ -167,13 +168,28 @@ function firstLaunch() {
   if (result.error?.code !== 'ETIMEDOUT' || started) {
     assert.fail(`First launch failed (application process ${started ? 'present' : 'absent'}):\n${result.stderr || result.stdout || result.error}`);
   }
+  restartSimulator('first launch');
+  verifyOwnedContainer();
+  launch();
+}
+function restartSimulator(operation) {
+  assert.ok(!simulatorRestarted, `Simulator timed out during ${operation} after its one recovery restart`);
+  simulatorRestarted = true;
   captureNativeFailure();
-  run('xcrun', ['simctl', 'shutdown', args.udid], true);
+  sim('shutdown', args.udid);
   run('xcrun', ['simctl', 'boot', args.udid], false, 120000);
   run('xcrun', ['simctl', 'bootstatus', args.udid, '-b'], false, 300000);
-  verifyOwnedContainer();
-  report.limitations.push('The simulator ignored the first launch request and was restarted once.');
-  launch();
+  report.limitations.push(`The simulator was restarted once after a timeout during ${operation}.`);
+}
+function installedContainer() {
+  const argv = ['simctl', 'get_app_container', args.udid, bundle, 'data'];
+  const result = run('xcrun', argv, true);
+  if (result.error?.code === 'ETIMEDOUT') {
+    restartSimulator('post-install container lookup');
+    return realpathSync(run('xcrun', argv).stdout.trim());
+  }
+  assert.equal(result.status, 0, `Cannot locate the installed application container: ${result.stderr || result.error}`);
+  return realpathSync(result.stdout.trim());
 }
 async function restartFixture(nextMode = 'stable') {
   stop(); mode = nextMode; command = ''; reloaded = false;
@@ -262,6 +278,7 @@ try {
   const applications = applicationInventory();
   assert.ok(!Object.hasOwn(applications, bundle), 'Refusing an existing application from the installed-app inventory');
   const existing = run('xcrun', ['simctl', 'get_app_container', args.udid, bundle, 'data'], true);
+  assert.ifError(existing.error);
   assert.notEqual(existing.status, 0, 'Refusing to overwrite an existing app; use a fresh disposable simulator');
   // Cold macOS framework compilation uses the existing native build budget.
   run('xcrun', ['swiftc', join(root, 'e2e/clients/ios-client-ocr.swift'), '-o', join(scratch, 'ocr')], false, nativeBuildTimeout);
@@ -313,7 +330,7 @@ try {
   const secondHttp = createServer(handleRequest);
   const secondURL = `http://127.0.0.1:${await listen(secondHttp)}`;
   sim('install', args.udid, app); installed = true;
-  container = realpathSync(sim('get_app_container', args.udid, bundle, 'data').stdout.trim());
+  container = installedContainer();
   prefs = join(container, preferencesRelative);
   verifyOwnedContainer();
   assert.ok(!existsSync(prefs), 'Fresh install unexpectedly contains saved configuration');
