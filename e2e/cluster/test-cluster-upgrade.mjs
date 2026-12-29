@@ -467,8 +467,27 @@ async function mixedRaft(registryPort, next, oldImage, targetImage, targetNode) 
         await writeFile(file, machines[0].ferry('token') + '\n', { mode: 0o600 });
         joinArgs.push('--join', machines[0].ip, '--token', file);
       }
-      start('start', '--foreground', '--private-ip', ip, ...joinArgs);
-      await until(() => status().node?.membership?.state === 'ready', name + ' registered', 400);
+      const boot = start('start', '--foreground', '--private-ip', ip, ...joinArgs);
+      let observed;
+      try {
+        await until(() => {
+          const { code, signal, spawnError } = boot.diagnostics();
+          if (code !== null || signal !== null || spawnError) return true;
+          observed = status().node;
+          return observed?.membership?.state === 'ready';
+        }, name + ' registered', 400);
+        assert.equal(observed?.membership?.state, 'ready', name + ' exited before registration');
+      } catch (error) {
+        const details = {
+          launcher: boot.diagnostics(),
+          membership: observed?.membership,
+          database: observed?.database,
+          channel: observed?.channel,
+          activation: observed?.activation,
+        };
+        console.error(`Join evidence for ${name}: ${JSON.stringify(details).replace(/setup=\w+/g, 'setup=[redacted]')}`);
+        throw error;
+      }
     }
     const [primary, ...followers] = machines;
     const raft = () => primary.status().node.failover;
