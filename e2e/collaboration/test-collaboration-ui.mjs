@@ -120,10 +120,9 @@ try {
     await page.keyboard.press("Escape");
     if (width < 768) await page.keyboard.press("Escape");
     if (width === 1366) {
-      await page.getByRole("button", {name:"成员",exact:true}).click();
-      await page.getByRole("dialog").getByRole("button",{name:"接入外部智能体",exact:true}).waitFor({state:"hidden"});
-      await page.keyboard.press("Escape");
-      await page.getByRole("button",{name:"接入外部智能体",exact:true}).click();
+      await page.getByRole("button", {name:"会话信息",exact:true}).click();
+      const conversationInfo = page.getByRole("dialog", {name:"会话信息"});
+      await conversationInfo.getByRole("button",{name:"外部智能体 Webhook",exact:true}).click();
       const memberDialog = page.getByRole("dialog", {name:"接入外部智能体"});
       await memberDialog.getByRole("textbox",{name:"外部智能体名称"}).fill("External fixture");
       await memberDialog.getByRole("button",{name:"创建身份",exact:true}).click();
@@ -133,6 +132,10 @@ try {
       assert(externalAllowed);
       await page.screenshot({path:resolve(output,`external-agent-${width}.png`),mask:[memberDialog.getByRole("textbox",{name:"Bearer 凭据"})]});
       await page.keyboard.press("Escape");
+      await memberDialog.waitFor({state:"hidden"});
+      await conversationInfo.waitFor({state:"visible"});
+      await page.keyboard.press("Escape");
+      await conversationInfo.waitFor({state:"hidden"});
     }
     if (width < 768) await page.getByRole("button", {name:"会话列表",exact:true}).click();
     const navigation = page.getByRole("navigation", {name:"会话列表"});
