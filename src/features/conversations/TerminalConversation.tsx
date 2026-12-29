@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { AlertDialog } from "radix-ui";
 import { Ellipsis } from "lucide-react";
 import { api, ApiError, errorText } from "../../shared/api/api";
@@ -10,10 +10,11 @@ import { InlineAlert } from "../../shared/ui/inline-alert";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "../../shared/ui/dropdown-menu";
 import { conversationText as t } from "./resource-config";
 import { TerminalHistory } from "./TerminalHistory";
-import { TerminalView, type TerminalActions, type TerminalPhase } from "./TerminalView";
+import type { TerminalActions, TerminalPhase } from "./TerminalView";
 import { terminalRequestId, type ChatUpdate } from "./terminal-chat";
 export { terminalRequestId } from "./terminal-chat";
 
+const TerminalView = lazy(() => import("./TerminalView").then(module => ({ default: module.TerminalView })));
 const VIEW_KEY = "terminal-conversation-view";
 type View = "chat" | "terminal";
 type Detail = { title: string; cwd: string; generation: number; phase: TerminalPhase; agent_id?: string; agent_name?: string;
@@ -170,19 +171,21 @@ export function TerminalConversation({ workspace, id, writable, navigationAction
           choose("terminal");
           requestAnimationFrame(() => { actions.current?.take(); actions.current?.focus(); });
         }} />
-      <TerminalView key={detail.generation} endpoint={endpoint} generation={detail.generation}
-        phase={detail.phase} active={view === "terminal"} writable={writable}
-        menu={menu} actionsRef={actions} onWriter={writerChanged} onOffline={offline => {
-          setRunnerOffline(offline);
-          if (offline) setChat(undefined);
-        }}
-        onChat={setChat}
-        onState={phase => {
-          stateVersion.current++;
-          setDetail(previous => previous ? { ...previous, phase } : previous);
-        }}
-        onHistory={() => { setHistory(value => value + 1); setRefresh(value => value + 1); }}
-        onRevoked={() => setRevoked(true)} />
+      <Suspense fallback={view === "terminal" ? <p role="status">{t("terminalLoading")}</p> : null}>
+        <TerminalView key={detail.generation} endpoint={endpoint} generation={detail.generation}
+          phase={detail.phase} active={view === "terminal"} writable={writable}
+          menu={menu} actionsRef={actions} onWriter={writerChanged} onOffline={offline => {
+            setRunnerOffline(offline);
+            if (offline) setChat(undefined);
+          }}
+          onChat={setChat}
+          onState={phase => {
+            stateVersion.current++;
+            setDetail(previous => previous ? { ...previous, phase } : previous);
+          }}
+          onHistory={() => { setHistory(value => value + 1); setRefresh(value => value + 1); }}
+          onRevoked={() => setRevoked(true)} />
+      </Suspense>
     </>}
     <AlertDialog.Root open={confirm && !revoked} onOpenChange={setConfirm}>
       <AlertDialog.Portal>

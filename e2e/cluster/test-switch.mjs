@@ -297,7 +297,8 @@ try {
     if (snapshot.status !== 0) continue;
     try {
       const { node } = JSON.parse(snapshot.stdout);
-      console.error(`--- ${host.name} failover\n${JSON.stringify(node.failover ?? null, null, 2)}`);
+      const evidence = { failover: node.failover, replicas: node.replicas, replica_epoch: node.replica_epoch };
+      console.error(`--- ${host.name} failover\n${JSON.stringify(evidence, null, 2)}`);
     } catch {
       console.error(`--- ${host.name} failover status unavailable`);
     }
