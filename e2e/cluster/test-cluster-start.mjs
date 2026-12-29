@@ -567,6 +567,13 @@ exec '${must('sh', '-c', 'command -v docker')}' "$@"
     return `${root}/deployment-revisions/${revision.id}`;
   }, 'needs-review', async (_, row) => row.output.includes('Execution permission was revoked'));
 
+  // Use an explicit user turn for the revocation probe.
+  const conversationSettings = await signedIn.ok('GET', '/api/platform/settings/1');
+  await signedIn.ok('PATCH', '/api/platform/settings/1', {
+    version: conversationSettings.version,
+    registration_enabled: conversationSettings.registration_enabled,
+    conversation_introduction_enabled: false,
+  });
   const { user } = await signedIn.ok('GET', '/api/me');
   const agentProbe = async script => {
     await writeFile(join(work, 'agent-probe'), script);

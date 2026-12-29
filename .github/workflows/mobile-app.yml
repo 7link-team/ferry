@@ -142,7 +142,7 @@ jobs:
           if-no-files-found: error
 
   ios:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 45
     env:
       # connectivity_plus uses Network APIs from the iOS 26 SDK.

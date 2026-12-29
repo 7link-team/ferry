@@ -42,6 +42,8 @@ with tempfile.TemporaryDirectory(prefix='runner-upgrade-') as temp:
         run(npm, 'exec', 'tauri', 'signer', *args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     sign('generate', '--', '--ci', '--password', '', '--write-keys', root/'key')
     env = dict(os.environ, RUNNER_UPDATE_PUBLIC_KEY=(root/'key.pub').read_text(encoding='utf-8').strip())
+    # Keep debug assertions while keeping fixture payloads within the updater limit.
+    env['CARGO_PROFILE_DEV_DEBUG'] = '0'
     # OpenSSL 1.1 appends -addext to configured v3_ca extensions, producing
     # duplicate basicConstraints. Use a fixture-owned config on every OS.
     (root/'ca.cnf').write_text('[req]\ndistinguished_name=dn\nx509_extensions=ca\n[dn]\n[ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n', encoding='utf-8')
@@ -146,6 +148,7 @@ with tempfile.TemporaryDirectory(prefix='runner-upgrade-') as temp:
     protocol = int(re.search(r'pub const VERSION: u32 = (\d+);', (repo/'crates/protocol/src/lib.rs').read_text(encoding='utf-8'))[1])
     for version, filename in [('9.9.9','candidate'), ('9.9.10','broken'), ('9.9.11','wrong-version'), ('9.9.12','stalled'), ('9.9.13','candidate')]:
         payload = (root/filename).read_bytes()
+        assert 0 < len(payload) <= 256 * 1024 * 1024, f'{filename}: invalid updater payload size {len(payload)}'
         catalog = {'schema':1, 'protocol':protocol, 'version':version, 'targets':{target:{'url':f'https://localhost:{http.server_port}/{"slow" if version=="9.9.13" else filename}', 'size':len(payload), 'sha256':hashlib.sha256(payload).hexdigest()}}}
         path = root/(version+'.json')
         path.write_text(json.dumps(catalog))
