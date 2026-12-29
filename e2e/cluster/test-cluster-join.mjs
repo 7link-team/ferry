@@ -230,8 +230,10 @@ try {
     const answer = waitForRunner
       ? await until(async () => {
         const response = await via.send('POST', path, body, session);
-        if (response.status === 503
-          && response.json?.error === `The agent on host "${machine.name}" is disconnected. Check that ferry-runner is running.`) return false;
+        const reason = response.json?.error;
+        const disconnected = reason === `The agent on host "${machine.name}" is disconnected. Check that ferry-runner is running.`;
+        const ownerUnavailable = reason === 'The service owning this node connection is unavailable. Reopen the session after the agent reconnects.';
+        if (response.status === 503 && (disconnected || ownerUnavailable)) return false;
         return response;
       }, `${machine.name} accepts commands through ${via.name}`, 90)
       : await via.ok('POST', path, body, session);
