@@ -207,7 +207,8 @@ impl Primary {
                 copies: self.status(epoch),
             });
         }
-        let _upgrade = crate::cluster::upgrade::mutation(&self.store.dir)?;
+        // A concurrent replica probe or periodic reconciliation can briefly hold this lock.
+        let _upgrade = crate::cluster::upgrade::maintenance_action(&self.store.dir).await?;
         let follows_selected = match &request {
             Request::Prepare { id } | Request::Inspect { id: Some(id) } => member
                 .parse()

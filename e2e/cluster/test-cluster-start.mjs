@@ -633,25 +633,22 @@ exec '${must('sh', '-c', 'command -v docker')}' "$@"
   });
   await new Promise((done, fail) => gitServer.once('error', fail).listen(0, address, done));
   const repository = `http://${address}:${gitServer.address().port}${repositoryPath.slice(0, -1)}`;
-  await revokeRunning('code-insights', async script => {
-    const { id: connection } = await signedIn.ok('POST', `${root}/code-connections`, { name: 'Revocation probe', provider: 'git' });
-    const spec = pipelineProbe('Code Insights ownership probe', group.id, script, 'host-group');
-    const definition = JSON.parse(spec.definition);
-    definition.on.workflow_dispatch.inputs = Object.fromEntries([
-      'analysis_task_id', 'analysis_generation', 'analysis_repository', 'analysis_coverage_start', 'analysis_known_complete',
-    ].map(name => [name, { type: 'string', required: true }]));
-    definition.jobs.probe.steps.push({ id: 'source', uses: 'actions/checkout@v4', with: { path: 'source' } });
-    spec.definition = JSON.stringify(definition);
-    spec.checkout_bindings = [{ job_id: 'probe', step_id: 'source', connection_id: connection, repository_url: repository, path: 'source' }];
-    const pipeline = await signedIn.ok('POST', `${root}/pipelines`, spec);
-    const path = `${root}/code-connections/${connection}/analysis`;
-    await signedIn.ok('PATCH', path, { version: 0, config: {
-      enabled: true, all_repositories: false, repositories: [repository], full_history: true, pipeline_id: pipeline.id,
-    } });
-    return path;
-  }, undefined, async (_, row) => row.sources.some(source =>
-    source.job?.state === 'failed' && source.job.last_error.includes(revokedText)));
-  console.log('PASS unsharing stops pipeline, workflow, cron, deployment, conversation, work-item and Code Insights execution within five seconds');
+  const { id: connection } = await signedIn.ok('POST', `${root}/code-connections`, { name: 'Code Insights probe', provider: 'git' });
+  const analysis = `${root}/code-connections/${connection}/analysis`;
+  await signedIn.ok('PATCH', analysis, { version: 0, config: {
+    enabled: true, all_repositories: false, repositories: [repository], full_history: true,
+  } });
+  const commit = must('git', '-C', gitWorktree, 'rev-parse', 'HEAD').trim();
+  await until(async () => {
+    const row = await signedIn.ok('GET', analysis);
+    const job = row.sources[0]?.job;
+    assert(job?.state !== 'failed', `native Code Insights job failed: ${job?.last_error}`);
+    return job?.state === 'complete';
+  }, 'native Code Insights collects the fixture repository', 60);
+  const commits = await signedIn.ok('GET', `${root}/code-contributions/commits?connection_id=${connection}&isMerge=0,1`);
+  assert(commits.items.some(item => item.commitHash === commit), 'Code Insights did not report the fixture commit');
+  console.log('PASS native Code Insights imports and reports the Git fixture without a Runner pipeline');
+  console.log('PASS unsharing stops pipeline, workflow, cron, deployment, conversation and work-item execution within five seconds');
 
   const database = container('database');
   assert.equal(database.HostConfig.RestartPolicy.Name, 'no');

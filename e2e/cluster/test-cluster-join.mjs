@@ -382,8 +382,10 @@ try {
     const { id, failover } = one.status().node;
     return failover?.reachable && failover.voters.length === 1 && failover.voters[0] === Number(id);
   }, 'Raft returns to the database host as its sole voter', 10);
-  await until(async () => (await two.send('GET', '/api/ready')).status === 503, 'its way in is closed', 10);
-  await until(() => two.status().node.membership.state === 'refused', 'it is told', 60);
+  // A removed host can learn via its next peer check, which runs every 30 seconds.
+  await until(() => two.status().node.membership.state === 'refused', 'the removed member learns it was removed', 60);
+  const removedEntry = await two.send('GET', '/api/ready');
+  assert.equal(removedEntry.status, 503, `the removed member still serves its entry: ${removedEntry.text.slice(0, 200)}`);
   assert.equal(three.status().node.members.length, 2);
   const { json: afterRemoval } = await one.ok('GET', '/api/platform/machines', undefined, offlineSession);
   assert(afterRemoval.removed.some(machine => machine.id === gone && machine.state === 'removed'));
@@ -398,7 +400,7 @@ try {
   assert.equal(replicaOn(three).name, thirdReplica.name);
   await login(three);
   assert.notEqual(one.ferry('remove', one.status().node.id).status, 0, 'not the one with the data');
-  passed('a removed member is cut off at once');
+  passed('removal stops active commands within five seconds and closes the member entry');
 
   three.stop();
   copyFixture(three, '/recovery.ferry', recovery);

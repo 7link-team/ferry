@@ -405,6 +405,16 @@ fn normalize_check(check: &str, backend: DbBackend) -> Result<Vec<String>, DbErr
             {
                 let name = tokens[i + 1].clone();
                 tokens.splice(i..i + 6, [name]);
+            } else if tokens[i] == "("
+                && tail.get(1).is_some_and(|token| token.starts_with('\''))
+                && prefix(
+                    &tail[2..],
+                    &[":", ":", "character", "varying", ")", ":", ":", "text"],
+                )
+            {
+                // A restored text array can cast each varchar literal separately.
+                let literal = tail[1].clone();
+                tokens.splice(i..i + 10, [literal]);
             } else if tokens[i].starts_with('\'') {
                 if prefix(&tail[1..], &[":", ":", "character", "varying"]) {
                     tokens.drain(i + 1..i + 5);
@@ -611,6 +621,25 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn worktrees_wg1_postgres_dump_restore_check_casts() {
+        let expected = TABLES[0].checks[4];
+        let restored = "((((state)::text = ANY (ARRAY[('pending'::character varying)::text, ('failed'::character varying)::text, ('orphaned'::character varying)::text, ('removed'::character varying)::text])) OR (binding_json IS NOT NULL)))";
+        let canonical = normalize_check(expected, DbBackend::Postgres).unwrap();
+        assert_eq!(
+            normalize_check(restored, DbBackend::Postgres).unwrap(),
+            canonical
+        );
+        assert_ne!(
+            normalize_check(
+                &restored.replace("'pending'", "'Pending'"),
+                DbBackend::Postgres
+            )
+            .unwrap(),
+            canonical
+        );
     }
 
     async fn forged_table(

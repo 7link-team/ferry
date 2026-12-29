@@ -119,7 +119,7 @@ pub(super) fn mutation(dir: &Path) -> anyhow::Result<File> {
     Ok(lock)
 }
 
-async fn maintenance_action(dir: &Path) -> anyhow::Result<File> {
+pub(super) async fn maintenance_action(dir: &Path) -> anyhow::Result<File> {
     wait_for_lock(dir, ACTIONS_LOCK, Duration::from_secs(2)).await
 }
 
@@ -256,6 +256,10 @@ pub(super) enum ConsensusAction {
         fence: MaintenanceFence,
         volumes: Volumes,
     },
+    RestoreStandalone {
+        fence: Fence,
+        volumes: Volumes,
+    },
 }
 
 pub(super) async fn consensus_action(store: &Arc<Store>, action: ConsensusAction) -> Reply {
@@ -276,6 +280,10 @@ pub(super) async fn consensus_action(store: &Arc<Store>, action: ConsensusAction
             }
             ConsensusAction::Restore { fence, volumes } => {
                 failover::postgres::restore(store, fence, volumes).await?;
+                Ok(Value::Null)
+            }
+            ConsensusAction::RestoreStandalone { fence, volumes } => {
+                restore_database(&peers, &fence, volumes).await?;
                 Ok(Value::Null)
             }
         }
@@ -2050,7 +2058,18 @@ async fn execute(
                 )
                 .await?;
             } else {
-                restore_database(dir, node, backup, peers, fence).await?;
+                let volumes = {
+                    let _controller = current_controller(dir, fence)?;
+                    backup::restore_upgrade(dir, backup).await?
+                };
+                consensus(
+                    dir,
+                    ConsensusAction::RestoreStandalone {
+                        fence: fence.clone(),
+                        volumes,
+                    },
+                )
+                .await?;
             }
             None
         }
@@ -2133,23 +2152,41 @@ async fn execute(
     Ok(None)
 }
 
-async fn restore_database(
-    dir: &Path,
-    node: &Node,
-    backup: &backup::UpgradeBackup,
-    peers: &Peers,
-    fence: &Fence,
-) -> anyhow::Result<()> {
+async fn restore_database(peers: &Peers, fence: &Fence, restored: Volumes) -> anyhow::Result<()> {
+    let store = peers.store();
+    let dir = &store.dir;
     let _guard = wait_for_database_mutation(dir).await?;
     let _controller = current_controller(dir, fence)?;
-    let old = volumes(dir)?;
-    let name = container::name(database::ROLE);
-    let restored = backup::restore_upgrade(dir, backup).await?;
-    if restored.database == old.database && !database_held(dir) {
+    let progress = read::<Record>(&dir.join(RECORD))?
+        .context(message("upgradeStale"))?
+        .progress;
+    let node = store.get();
+    ensure!(
+        node.cluster_id == fence.cluster
+            && node.id == progress.primary
+            && !progress.protected
+            && progress.returning
+            && progress.intent == Some(Step::Restore)
+            && !progress.writes_allowed
+            && sql_closed(dir),
+        "{}",
+        message("upgradeStale")
+    );
+    if node.database_volume() == restored.database && node.data_volume() == restored.files {
+        hold_database(dir, false)?;
         return Ok(());
     }
-    require_quorum(peers, node).await?;
+    let host = Docker::new(dir, &dir.join("sockets"))?;
+    for volume in [&restored.database, &restored.files] {
+        ensure!(
+            host.volume(volume).await?.flatten().as_deref() == Some(&node.cluster_id),
+            "{}",
+            message("upgradeIdentity")
+        );
+    }
+    require_quorum(peers, &node).await?;
     hold_database(dir, true)?;
+    let name = container::name(database::ROLE);
     if let Some(found) = inspect("container", &name).await? {
         let expected = inspect("image", database::IMAGE)
             .await?
@@ -2160,22 +2197,22 @@ async fn restore_database(
                 && found["Mounts"]
                     .as_array()
                     .is_some_and(|mounts| mounts.iter().any(|mount| {
-                        mount["Name"].as_str() == Some(&old.database)
+                        mount["Name"].as_str() == Some(node.database_volume())
                             && mount["Destination"] == "/var/lib/postgresql/data"
                     })),
             "{}",
             message("upgradeIdentity")
         );
         let id = found["Id"].as_str().context(message("upgradeIdentity"))?;
-        let host = Docker::new(dir, &dir.join("sockets"))?;
         if found["State"]["Running"] == true {
             host.stop(id).await?;
         }
         host.remove(id).await?;
     }
-    peers.store().update(|node| {
-        node.database_volume = Some(restored.database.clone());
-        node.data_volume = Some(restored.files.clone());
+    // The database launcher resolves its volume from this live store.
+    store.update(|node| {
+        node.database_volume = Some(restored.database);
+        node.data_volume = Some(restored.files);
     })?;
     hold_database(dir, false)?;
     Ok(())
