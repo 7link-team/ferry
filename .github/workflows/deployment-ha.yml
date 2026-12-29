@@ -156,6 +156,7 @@ jobs:
         env:
           # The backends job runs the SQL service regression on dedicated databases.
           FERRY_REQUIRE_ALL: "0"
+        shell: bash
         run: |
           mkdir -p harness-logs
           python3 .github/scripts/annotate-failures.py --run cargo test --locked -p ferry-server -- --nocapture 2>&1 | tee harness-logs/server-tests.log
