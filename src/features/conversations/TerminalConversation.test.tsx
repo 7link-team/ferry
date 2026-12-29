@@ -89,7 +89,10 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-const mount = () => act(async () => root.render(<TerminalConversation workspace="1" id="2" writable />));
+const mount = async () => {
+  await act(async () => root.render(<TerminalConversation workspace="1" id="2" writable />));
+  await act(async () => { await vi.dynamicImportSettled(); });
+};
 const button = (key: string) => [...host.querySelectorAll("button")].find(button => button.textContent === t(key))!;
 const status = () => [...host.querySelectorAll('[role="status"]')].map(element => element.textContent);
 

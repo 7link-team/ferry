@@ -137,16 +137,7 @@ pub(in crate::cluster) async fn restore(
 ) -> anyhow::Result<()> {
     let peers = Peers::new(store.clone());
     let dir = &store.dir;
-    let _mutation = tokio::time::timeout(QUERY, async {
-        loop {
-            if let Ok(guard) = upgrade::database_mutation(dir) {
-                break guard;
-            }
-            tokio::time::sleep(TICK).await;
-        }
-    })
-    .await
-    .context(upgrade::message("upgradeBusy"))?;
+    let _mutation = upgrade::wait_for_database_mutation(dir).await?;
     let node = store.get();
     let status = confirmed(&peers).await?;
     let record = &status.record;

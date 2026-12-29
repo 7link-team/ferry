@@ -120,15 +120,23 @@ pub(super) fn mutation(dir: &Path) -> anyhow::Result<File> {
 }
 
 async fn maintenance_action(dir: &Path) -> anyhow::Result<File> {
-    let lock = local::lock(dir, ACTIONS_LOCK)?;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    wait_for_lock(dir, ACTIONS_LOCK, Duration::from_secs(2)).await
+}
+
+async fn wait_for_lock(dir: &Path, name: &str, timeout: Duration) -> anyhow::Result<File> {
+    let lock = local::lock(dir, name)?;
+    let deadline = tokio::time::Instant::now() + timeout;
     loop {
         match lock.try_lock() {
             Ok(()) => return Ok(lock),
             Err(TryLockError::WouldBlock) if tokio::time::Instant::now() < deadline => {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            Err(error) => return Err(error).context(message("upgradeBusy")),
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("Could not acquire {name}"))
+                    .context(message("upgradeBusy"));
+            }
         }
     }
 }
@@ -167,10 +175,16 @@ pub(super) fn hold_database(dir: &Path, held: bool) -> anyhow::Result<()> {
     }
 }
 
+const DATABASE_LOCK: &str = "upgrade-database.lock";
+
 pub(super) fn database_mutation(dir: &Path) -> anyhow::Result<File> {
-    let lock = local::lock(dir, "upgrade-database.lock")?;
+    let lock = local::lock(dir, DATABASE_LOCK)?;
     lock.try_lock()?;
     Ok(lock)
+}
+
+pub(super) async fn wait_for_database_mutation(dir: &Path) -> anyhow::Result<File> {
+    wait_for_lock(dir, DATABASE_LOCK, Duration::from_secs(5)).await
 }
 
 pub(super) fn replicas_frozen(dir: &Path) -> bool {
@@ -2126,7 +2140,7 @@ async fn restore_database(
     peers: &Peers,
     fence: &Fence,
 ) -> anyhow::Result<()> {
-    let _guard = database_mutation(dir).context(message("upgradeBusy"))?;
+    let _guard = wait_for_database_mutation(dir).await?;
     let _controller = current_controller(dir, fence)?;
     let old = volumes(dir)?;
     let name = container::name(database::ROLE);
@@ -2213,6 +2227,21 @@ mod tests {
         assert!(!migration_committed(&report(&["old"], "2.0.0", false), &baseline).unwrap());
         assert!(migration_committed(&report(&["old"], "2.0.0", true), &baseline).unwrap());
         assert!(migration_committed(&report(&["old", "new"], "1.0.0", true), &baseline).unwrap());
+    }
+
+    #[tokio::test]
+    async fn database_restore_waits_for_a_running_launcher_to_release_its_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let launcher = database_mutation(dir.path()).unwrap();
+        let mut restore = std::pin::pin!(wait_for_database_mutation(dir.path()));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), restore.as_mut())
+                .await
+                .is_err()
+        );
+        drop(launcher);
+        let _restore = restore.await.unwrap();
+        assert!(database_mutation(dir.path()).is_err());
     }
 
     #[test]

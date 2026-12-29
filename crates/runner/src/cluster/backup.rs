@@ -2,7 +2,7 @@
 
 use super::{
     container, database,
-    host::{Docker, Host, docker, docker_input},
+    host::{Docker, Host, docker, docker_input, inspect},
     journal::{self, Journal, Stage, Volume},
     node::{self, Arguments, Node, Store},
     recovery,
@@ -1357,7 +1357,8 @@ async fn postgres(
         "-e", "POSTGRES_PASSWORD_FILE=/run/ferry-pg-password",
         "-e", "POSTGRES_INITDB_ARGS=--data-checksums --encoding=UTF8 --locale-provider=builtin --locale=C --builtin-locale=C.UTF-8",
         "--entrypoint", "/bin/sh", database::IMAGE, "-ec",
-        "export DATABASE_PASSWORD=\"$(cat /run/ferry-app-password)\"; exec docker-entrypoint.sh postgres -c listen_addresses= -c unix_socket_directories=/run/ferry-db",
+        // The image entrypoint uses the default socket to initialize a new database.
+        "export DATABASE_PASSWORD=\"$(cat /run/ferry-app-password)\"; exec docker-entrypoint.sh postgres -c listen_addresses= -c unix_socket_directories=/var/run/postgresql,/run/ferry-db",
     ]));
     docker(&args, QUICK).await?;
     wait_postgres(name).await?;
@@ -1374,10 +1375,22 @@ pub(super) async fn wait_postgres(name: &str) -> anyhow::Result<()> {
             "-ec",
             "test \"$(cat /proc/1/comm)\" = postgres; pg_isready -h /run/ferry-db -U ferry -d ferry",
         ];
-        if docker(&probe, QUICK).await.is_ok() {
-            return Ok(());
+        let error = match docker(&probe, QUICK).await {
+            Ok(_) => return Ok(()),
+            Err(error) => error,
+        };
+        if let Ok(Some(container)) = inspect("container", name).await {
+            let state = &container["State"];
+            if matches!(state["Status"].as_str(), Some("exited" | "dead")) {
+                return Err(error).context(format!(
+                    "试恢复数据库未就绪 (exit code {})",
+                    state["ExitCode"]
+                ));
+            }
         }
-        ensure!(tokio::time::Instant::now() < deadline, "试恢复数据库未就绪");
+        if tokio::time::Instant::now() >= deadline {
+            return Err(error).context("试恢复数据库未就绪");
+        }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }

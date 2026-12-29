@@ -344,6 +344,9 @@ try {
   if (args['skip-ui']) {
     report.limitations.push('XCTest explicitly skipped: address typing/change and keyboard acceptance NOT_RUN.');
   } else {
+    // XCTest launches the installed app itself after the simctl smoke test.
+    stop();
+    verifyOwnedContainer();
     try { await testNativeUI(secondURL); }
     catch (error) { report.uiAcceptance = 'FAIL'; throw error; }
   }
