@@ -25,7 +25,7 @@ const registry = `registry-${suffix}`;
 const mirror = process.env.FERRY_TEST_REGISTRY || 'mirror.gcr.io/library';
 const image = `127.0.0.1:${registryPort}/ferry:backup-test`;
 const executable = builtBinary('ferry-runner');
-const env = { ...process.env, FERRY_SERVER_IMAGE: image };
+const env = { ...process.env, FERRY_SERVER_IMAGE: image, LC_ALL: 'C' };
 const cli = (...args) => ['cluster', ...args, '--name', service];
 const startArgs = ['start', '--private-ip', address, '--port', String(port), '--cluster-port', String(clusterPort)];
 const pg = 'ferry-cluster-database';
@@ -295,9 +295,15 @@ exec "$BACKUP_TEST_DOCKER" "$@"
   }
   await until(() => restored.ok('GET', '/api/ready'), 'isolated server ready');
   await assertIsolated();
-  assert.notEqual(run(executable, cli(...restoreArgs(saved, recovery))).status, 0,
-    'restore over an existing cluster is refused');
-  assert.equal((await node()).cluster_id, fresh.cluster_id);
+  for (const backup of [saved, damagedBackup]) {
+    const rejected = run(executable, cli(...restoreArgs(backup, recovery)));
+    assert.ifError(rejected.error);
+    assert.equal(rejected.signal, null);
+    assert.notEqual(rejected.status, 0, 'restore over an existing cluster is refused');
+    assert.match(rejected.stderr, /Restore requires an empty host/);
+    assert.equal((await node()).cluster_id, fresh.cluster_id);
+    await assertIsolated();
+  }
   docker('restart', server);
   await until(() => restored.ok('GET', '/api/ready'), 'isolated server restarted');
   await sleep(6500);

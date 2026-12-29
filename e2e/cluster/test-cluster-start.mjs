@@ -701,8 +701,12 @@ exec '${must('sh', '-c', 'command -v docker')}' "$@"
   must('systemctl', 'restart', service);
   const browser = await until(() => login(port, caCertificate), 'everything returns', 240);
   assert.equal((await browser.ok('GET', '/api/me')).workspaces[0].id, workspace);
-  await until(async () => (await browser.ok('GET', `/api/workspaces/${workspace}/nodes`)).items[0].state === 'online', 'the host is back', 90);
-  await command(browser, workspace, replacementHost);
+  await until(async () => {
+    const { items } = await browser.ok('GET', `/api/workspaces/${workspace}/nodes`);
+    if (!items.some(host => host.id === replacementHost && host.state === 'online')) return false;
+    await command(browser, workspace, replacementHost);
+    return true;
+  }, 'the Runner accepts commands again after Docker and the service restart', 90);
   assert.deepEqual(['ferry', 'database'].map(name => container(name).Id), before, 'the same containers with the same data');
   console.log('PASS Docker and the service restart, and everything returns');
 

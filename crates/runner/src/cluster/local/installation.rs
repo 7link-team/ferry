@@ -273,6 +273,11 @@ pub(super) fn start(
     state.claim(owner, takeover)?;
     let gate = lock(&root, "launcher.lock")?;
     let store = Store::load(&dir)?;
+    ensure!(
+        restore.is_none() || store.is_none(),
+        "{}",
+        super::super::recovery::message("runner.backupRestoreExisting")
+    );
     let previous = store.as_ref().map(Store::get);
     if let Some(old) = &replacement {
         ensure!(
@@ -370,9 +375,6 @@ pub(super) fn start(
             "{}",
             text("clusterAddressStartMismatch")
         );
-        if restore.is_some() {
-            eprintln!("本机已有集群，未再次恢复。");
-        }
         if image.is_some_and(|image| store.image().is_ok_and(|saved| saved.asked != image)) {
             eprintln!("保留已安装的服务端镜像。要更改版本，请用 cluster upgrade。");
         }
