@@ -309,6 +309,7 @@ try {
   }
   passed('two read-only database copies stream, reject ordinary replication-role SQL and catch up after a stop without restarting the primary');
 
+  await command(one, two, cookies, true);
   three.must('docker', 'stop', 'ferry-cluster-ferry');
   const fallback = (await three.ok('GET', '/api/status')).json.instance_id;
   assert(instances.slice(0, 2).includes(fallback));

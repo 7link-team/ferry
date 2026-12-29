@@ -78,10 +78,11 @@ impl<H: Host> Executor<H> {
                 None,
             );
         }
+        let mut starting = true;
         loop {
             if unusable.is_none() {
                 self.publish();
-                while let Err(error) = self.settle_ordinary().await {
+                while let Err(error) = self.settle_ordinary(&mut starting).await {
                     tracing::error!(error = %format!("{error:#}"), "集群日志无法写入，稍后重试");
                     tokio::time::sleep(5 * self.second).await;
                 }
@@ -164,12 +165,63 @@ impl<H: Host> Executor<H> {
         Ok(())
     }
 
-    async fn settle_ordinary(&mut self) -> anyhow::Result<()> {
+    async fn settle_ordinary(&mut self, starting: &mut bool) -> anyhow::Result<()> {
         let Ok(_guard) = self.ordinary() else {
             return Ok(());
         };
         self.refresh()?;
+        if std::mem::take(starting)
+            && let Err(error) = self.restart_committed_server().await
+        {
+            tracing::warn!(%error, "Could not restart the committed Server container");
+        }
         self.settle().await
+    }
+
+    async fn restart_committed_server(&self) -> anyhow::Result<()> {
+        let Some(journal) = self
+            .journal
+            .as_ref()
+            .filter(|journal| journal.phase == Phase::Committed)
+        else {
+            return Ok(());
+        };
+        #[cfg(target_os = "linux")]
+        if super::rotation::pending(&self.dir)
+            || super::backup::isolating(&self.dir)?
+            || super::node::Store::load(&self.dir)?.is_some_and(|store| store.get().removed)
+        {
+            return Ok(());
+        }
+        let stage = &journal.current;
+        let Some(role) = stage
+            .plan
+            .roles
+            .iter()
+            .find(|role| role.name == super::node::SERVER)
+        else {
+            return Ok(());
+        };
+        let Some(generation) = stage.generation(&role.name) else {
+            return Ok(());
+        };
+        let name = container::name(&role.name);
+        let Some(found) = self.ours(&name).await? else {
+            return Ok(());
+        };
+        if found.running || found.generation != Some(generation) {
+            return Ok(());
+        }
+        for mount in &role.volumes {
+            ensure!(
+                journal.volumes.get(&mount.volume) == Some(&Volume::Established)
+                    && self.host.volume(&mount.volume).await?.flatten().as_ref()
+                        == Some(&stage.plan.cluster_id),
+                "The committed Server volume {} is missing or does not belong to this cluster",
+                mount.volume,
+            );
+        }
+        self.host.start(&name).await
     }
 
     fn publish(&self) {

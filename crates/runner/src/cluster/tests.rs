@@ -2,6 +2,7 @@ use super::{
     Cluster,
     executor::Executor,
     fixture::{Fake, grown, plan},
+    host::Host,
     journal::{Journal, Volume},
 };
 use ferry_protocol::cluster::{Phase, Plan, Ready, Status};
@@ -274,6 +275,46 @@ async fn a_failed_first_deployment_is_left_in_place_and_can_be_resumed() {
     .await;
     lab.host
         .with(|world| assert_eq!(world.created_volumes.len(), 2));
+}
+
+#[tokio::test]
+async fn launcher_restart_resumes_the_committed_server_only_with_its_volume() {
+    let lab = Lab::deployed().await;
+    lab.host.stop(FERRY).await.unwrap();
+    lab.life(|cluster| async move {
+        let (status, result) = cluster.status().await;
+        result.unwrap();
+        assert_eq!(status.phase, Some(Phase::Committed));
+        assert!(
+            status
+                .roles
+                .iter()
+                .any(|role| role.name == "ferry" && role.ready)
+        );
+    })
+    .await;
+    lab.runs(1, 1, 1);
+
+    lab.host.stop(FERRY).await.unwrap();
+    lab.host.with(|world| {
+        world.volumes.remove("data-1").unwrap();
+    });
+    lab.life(|cluster| async move {
+        let (status, result) = cluster.status().await;
+        result.unwrap();
+        assert_eq!(status.phase, Some(Phase::Committed));
+        assert!(
+            status
+                .roles
+                .iter()
+                .any(|role| role.name == "ferry" && !role.ready)
+        );
+    })
+    .await;
+    lab.host.with(|world| {
+        assert!(!world.volumes.contains_key("data-1"));
+        assert!(world.generations().contains(&(FERRY, 1, false)));
+    });
 }
 
 #[tokio::test]

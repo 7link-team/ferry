@@ -315,6 +315,10 @@ async function scenario({ label, oldNode, oldImage, targetImage, offline, interr
     const before = await node();
     const browser = new Session(port, before.certificates.ca);
     const email = 'upgrade@example.test', password = 'Upgrade-test-password';
+    await until(async () => {
+      const reply = await browser.send('GET', '/api/ready');
+      return reply.status === 200 && reply.json?.ready === true && reply.json.cluster_id === before.cluster_id;
+    }, 'the registered Server is ready through the public entry', 45);
     await browser.ok('POST', '/api/setup', { name: 'Upgrade administrator', email, password, token: setup.match(/#setup=(\w{64})/)[1] });
     const workspace = (await browser.ok('POST', '/api/workspaces', { name: 'Keep this workspace', slug: 'keep-upgrade' })).id;
     const root = `/api/workspaces/${workspace}`;
