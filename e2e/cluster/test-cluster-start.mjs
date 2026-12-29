@@ -20,7 +20,7 @@ import { createHash, createHmac, randomBytes, X509Certificate } from 'node:crypt
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer as createHttpsServer, request as httpsRequest } from 'node:https';
-import { request as httpRequest } from 'node:http';
+import { createServer as createHttpServer, request as httpRequest } from 'node:http';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { connect } from 'node:tls';
@@ -229,7 +229,7 @@ const build = async (name, files, text) => {
   return tag;
 };
 
-let registryPort, installed = false, contained = false, compose, acmeServer, failed = false;
+let registryPort, installed = false, contained = false, compose, acmeServer, gitServer, failed = false;
 try {
   for (const name of ['ferry', 'database']) assert.notEqual(run('docker', ['container', 'inspect', `ferry-cluster-${name}`]).status, 0, 'this computer already is a cluster host');
   for (const name of [DATABASE, DATA]) assert(!volumeExists(name), `volume ${name} exists`);
@@ -333,6 +333,7 @@ try {
     [join(workerDirectory, worker), worker],
     testRoot,
   ], `FROM ${mirror}/ubuntu:24.04
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
 RUN groupadd --gid 10001 ferry && useradd --uid 10001 --gid ferry --no-create-home ferry && mkdir /data && chown ferry:ferry /data
 COPY ferry-server /usr/local/bin/ferry-server
 COPY --chmod=0755 ${worker} /usr/local/bin/actions-workers/${worker}
@@ -608,9 +609,32 @@ exec '${must('sh', '-c', 'command -v docker')}' "$@"
     return path;
   }, undefined, async (_, row) => row.blocked?.kind === 'stopped' &&
     cancelledTurn(await signedIn.ok('GET', `${root}/conversations/${row.conversation_id}`)));
+  const gitRepository = join(work, 'revocation-probe.git');
+  const gitWorktree = join(work, 'revocation-source');
+  must('git', 'init', '--initial-branch=main', gitWorktree);
+  must('git', '-C', gitWorktree, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    'commit', '--allow-empty', '-m', 'Seed revocation probe');
+  must('git', 'clone', '--bare', gitWorktree, gitRepository);
+  must('git', '--git-dir', gitRepository, 'update-server-info');
+  const repositoryPath = '/revocation-probe.git/';
+  gitServer = createHttpServer(async (request, response) => {
+    const pathname = new URL(request.url, 'http://localhost').pathname;
+    const file = pathname.slice(repositoryPath.length);
+    if (request.method !== 'GET' || !pathname.startsWith(repositoryPath) ||
+        !file.split('/').every(part => /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(part))) {
+      response.writeHead(404).end();
+      return;
+    }
+    try {
+      response.end(await readFile(join(gitRepository, file)));
+    } catch {
+      response.writeHead(404).end();
+    }
+  });
+  await new Promise((done, fail) => gitServer.once('error', fail).listen(0, address, done));
+  const repository = `http://${address}:${gitServer.address().port}${repositoryPath.slice(0, -1)}`;
   await revokeRunning('code-insights', async script => {
     const { id: connection } = await signedIn.ok('POST', `${root}/code-connections`, { name: 'Revocation probe', provider: 'git' });
-    const repository = 'https://example.invalid/revocation-probe.git';
     const spec = pipelineProbe('Code Insights ownership probe', group.id, script, 'host-group');
     const definition = JSON.parse(spec.definition);
     definition.on.workflow_dispatch.inputs = Object.fromEntries([
@@ -999,6 +1023,7 @@ exec '${must('sh', '-c', 'command -v docker')}' "$@"
   throw error;
 } finally {
   acmeServer?.close();
+  gitServer?.close();
   if (compose) run('docker', [...compose.args, 'down'], { env: compose.env });
   if (installed) run(builtBinary('ferry-runner'), ['service', 'uninstall', '--name', service]);
   await rm(serviceOverride, { recursive: true, force: true });

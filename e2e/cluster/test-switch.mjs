@@ -27,7 +27,9 @@ const mustCluster = async (machine, args, input) => {
 };
 
 async function start(machine, initial) {
-  machine.create(initial ? ['FERRY_SERVER_IMAGE=registry:5000/server:test'] : []);
+  const env = ['RUST_LOG=info,ferry_runner::cluster::failover=debug,ferry_runner::cluster::replica=debug'];
+  if (initial) env.push('FERRY_SERVER_IMAGE=registry:5000/server:test');
+  machine.create(env);
   await until(() => machine.exec('docker', 'version').status === 0, `Docker runs on ${machine.name}`, 60);
   machine.args = ['--private-ip', at('private', machine.n), '--public-ip', at('public', machine.n)];
 }
@@ -290,6 +292,22 @@ try {
   passed('two-machine recovery preserves the asynchronous copy and retires the old primary');
 } catch (error) {
   failed = true;
+  for (const host of hosts) {
+    const snapshot = host.ferry('status', '--json');
+    if (snapshot.status !== 0) continue;
+    try {
+      const { node } = JSON.parse(snapshot.stdout);
+      console.error(`--- ${host.name} failover\n${JSON.stringify(node.failover ?? null, null, 2)}`);
+    } catch {
+      console.error(`--- ${host.name} failover status unavailable`);
+    }
+    const postgres = host.exec('docker', 'ps', '-a', '--format', '{{.Names}}');
+    for (const name of postgres.stdout?.trim().split('\n') ?? []) {
+      if (name !== primaryDatabase && !replicaName.test(name)) continue;
+      const { stdout, stderr } = host.exec('docker', 'logs', '--tail', '40', name);
+      console.error(`--- ${host.name} ${name}\n${stdout}${stderr}`);
+    }
+  }
   lab.logs();
   throw error;
 } finally {
