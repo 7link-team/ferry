@@ -151,10 +151,11 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
 
     function renderWait() {
       const { settledIn } = rendering.current;
-      // Keep the longer pause offscreen and adapt both intervals if rendering gets expensive.
+      // Reserve at least two settling intervals for input and other browser work
+      // between visible text batches, with a longer pause for offscreen updates.
       const interval = latest.current.watching?.() === false
         ? Math.max(300, 9 * settledIn)
-        : Math.max(75, 2 * settledIn);
+        : Math.max(75, 3 * settledIn);
       return renderedAt + interval - performance.now();
     }
     function clearRender() {

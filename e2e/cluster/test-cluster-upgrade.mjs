@@ -463,7 +463,7 @@ async function mixedRaft(registryPort, next, oldImage, targetImage, targetNode) 
         '--env', 'FERRY_UPGRADE_TEST_ARM=' + arm,
         '--env', 'FERRY_SERVER_IMAGE=' + inner(oldImage), machineImage);
       const ip = inspect(name).NetworkSettings.Networks[network].IPAddress;
-      machines.push({ name, state, arm, ip, call, ferry, start, status });
+      machines.push({ name, state, arm, ip, call, must: call, ferry, start, status });
       await until(() => call('docker', 'version'), name + ' Docker', 90);
       const joinArgs = [];
       if (index) {
@@ -521,10 +521,27 @@ async function mixedRaft(registryPort, next, oldImage, targetImage, targetNode) 
       await until(() => host.status().node?.activation?.state === 'ready', host.name + ' serves Ferry', 180);
       for (const image of [targetImage, targetNode]) host.call('docker', 'pull', inner(image));
     }
+    // The offline disk check runs the PostgreSQL image with --pull never on every host.
+    await waitForReplicas(primary, followers, 180);
     const progress = () => JSON.parse(readState(primary, 'cluster', 'upgrade.json')).progress;
     primary.call('sh', '-ec', 'printf migrate > "$1"', 'sh', primary.arm);
     const upgrade = primary.start('upgrade', version, '--offline', offline, '--confirm-local-backup');
-    await until(() => primary.call('cat', primary.arm + '.reached') === 'migrate', 'three-host migration committed', 300);
+    try {
+      const reached = await until(() => {
+        const { code, signal, spawnError } = upgrade.diagnostics();
+        if (code !== null || signal !== null || spawnError) return 'exited';
+        return primary.call('cat', primary.arm + '.reached') === 'migrate';
+      }, 'three-host migration committed', 300);
+      assert.equal(reached, true, 'upgrade exited before holding the migration response');
+    } catch (error) {
+      let journal;
+      try { journal = primary.status().upgrade; }
+      catch (statusError) { journal = { error: statusError.message }; }
+      const logs = run(realDocker, ['exec', primary.name, 'docker', 'logs', '--tail', '60', migrator]);
+      const details = { cli: upgrade.diagnostics(), journal, migrator: logs.stdout + logs.stderr };
+      console.error(`Upgrade evidence for ${primary.name}: ${JSON.stringify(details).replace(/setup=\w+/g, 'setup=[redacted]')}`);
+      throw error;
+    }
     const interrupted = progress().step;
     for (const host of followers) docker('pause', host.name);
     await until(() => !raft().reachable, 'Raft loses the majority', 25);
