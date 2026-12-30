@@ -12,7 +12,7 @@ final class ClientAcceptanceTests: XCTestCase {
         let previousURL = try XCTUnwrap(env["CLIENT_ACCEPTANCE_URL_A"])
         let nextURL = try XCTUnwrap(env["CLIENT_ACCEPTANCE_URL_B"])
         defer { attach(app, "offline-reconnect-final") }
-        app.activate()
+        useLaunchedApp(app)
         let address = app.webViews.textFields["Server address"].firstMatch
         let open = app.webViews.buttons["Open workspace"].firstMatch
         XCTAssertTrue(address.waitForExistence(timeout: 45))
@@ -38,7 +38,7 @@ final class ClientAcceptanceTests: XCTestCase {
         let secondURL = try XCTUnwrap(env["CLIENT_ACCEPTANCE_URL_B"])
         // The simctl smoke check already launched the installed client into fresh settings.
         let app = XCUIApplication(bundleIdentifier: identifier)
-        app.activate()
+        useLaunchedApp(app)
         let address = app.webViews.textFields["Server address"].firstMatch
         let open = app.webViews.buttons["Open workspace"].firstMatch
         XCTAssertTrue(address.waitForExistence(timeout: 30))
@@ -76,7 +76,7 @@ final class ClientAcceptanceTests: XCTestCase {
         let env = ProcessInfo.processInfo.environment
         let app = XCUIApplication(bundleIdentifier: try XCTUnwrap(env["CLIENT_ACCEPTANCE_BUNDLE_ID"]))
         let secondURL = try XCTUnwrap(env["CLIENT_ACCEPTANCE_URL_B"])
-        app.activate()
+        useLaunchedApp(app)
         waitForFixture(app)
         settings(app)
         let address = app.webViews.textFields["Server address"].firstMatch
@@ -87,6 +87,15 @@ final class ClientAcceptanceTests: XCTestCase {
 
     private func normalize(_ url: String) -> String {
         url.hasSuffix("/") ? String(url.dropLast()) : url
+    }
+
+    @MainActor
+    private func useLaunchedApp(_ app: XCUIApplication) {
+        // The harness starts Ferry with simctl before each test. XCTest can time
+        // out trying to activate it again while it is already in the foreground.
+        if !app.wait(for: .runningForeground, timeout: 5) {
+            app.activate()
+        }
     }
 
     @MainActor
