@@ -18,6 +18,7 @@ const until = at => new Promise(resolve => setTimeout(resolve, Math.max(0, at - 
 const decisions = new Map();
 let threadId = `latency-${process.pid}-${started}`;
 const turnId = 'latency-turn';
+let approvalInstruction;
 
 async function liveOutputLoad(event, intervalMs) {
   const commands = [1, 2].map(index => ({ id: `load-command-${index}`, type: 'commandExecution',
@@ -93,13 +94,18 @@ async function reply(prompt) {
     await until(Date.now() + plan.tail_ms);
     event('item/completed', { item: { id: 'reply', type: 'agentMessage', text: plan.fragments.map(item => item.text).join('') } });
   }
-  for (const [index, { marker, gap_ms }] of (plan.approvals ?? []).entries()) {
+  for (const [index, { marker, gap_ms, recordInstruction }] of (plan.approvals ?? []).entries()) {
     const item = { id: `command-${index}`, type: 'commandExecution', command: `echo ${marker}`, cwd: process.cwd(), commandActions: [], status: 'inProgress', aggregatedOutput: null, exitCode: null, durationMs: null };
     const decided = new Promise(resolve => decisions.set(index + 1000, resolve));
     record.items.push([marker, Date.now()]);
+    if (recordInstruction) approvalInstruction = { marker, turnId };
     event('item/started', { item });
     send({ id: index + 1000, method: 'item/commandExecution/requestApproval', params: { threadId, turnId, itemId: item.id, command: item.command, cwd: item.cwd, availableDecisions: ['accept', 'decline'] } });
-    await decided;
+    const result = await decided;
+    if (recordInstruction) {
+      (record.approvals ??= []).push({ ...approvalInstruction, decision: result.decision });
+      approvalInstruction = undefined;
+    }
     // Nothing is executed: the command only names the card.
     event('item/completed', { item: { ...item, status: 'completed', aggregatedOutput: '', exitCode: 0, durationMs: 1 } });
     await until(Date.now() + gap_ms);
@@ -114,6 +120,14 @@ input.on('line', line => {
   if (method === 'initialize') send({ id, result: { userAgent: 'latency-probe' } });
   else if (method === 'model/list') send({ id, result: { data: [], nextCursor: null } });
   else if (method === 'thread/start' || method === 'thread/resume') send({ id, result: { thread: { id: threadId = params.threadId ?? threadId } } });
+  else if (method === 'turn/steer' && approvalInstruction) {
+    if (params.expectedTurnId !== turnId || params.threadId !== threadId) {
+      send({ id, error: { code: -32602, message: 'Steering used the wrong native turn or thread' } });
+      return;
+    }
+    approvalInstruction.instruction = params.input.map(item => item.text).join('\n');
+    send({ id, result: { turnId } });
+  }
   else if (method === 'turn/start') {
     send({ id, result: { turn: { id: turnId, status: 'inProgress', items: [] } } });
     reply(params.input.map(item => item.text ?? '').join('\n')).catch(error => { console.error(error); process.exit(1); });
