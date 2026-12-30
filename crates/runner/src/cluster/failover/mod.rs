@@ -1041,9 +1041,15 @@ async fn remove_protected(
                 "{}",
                 text("clusterRemoveOnPrimary")
             );
-            if !record.listed.contains_key(&member_id)
+            let retired = {
+                let route = store.route.borrow();
+                route.epoch == record.epoch && route.retired.as_deref() == Some(body.id.as_str())
+            };
+            // A closed route can already report the retirement during a Raft election.
+            if retired
+                && !record.listed.contains_key(&member_id)
                 && !status.voters.contains(&member_id)
-                && store.route.borrow().retired.as_deref() == Some(body.id.as_str())
+                && route::ready(store).is_ok()
             {
                 return anyhow::Ok(status);
             }
