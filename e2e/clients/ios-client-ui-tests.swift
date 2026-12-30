@@ -37,8 +37,7 @@ final class ClientAcceptanceTests: XCTestCase {
         let identifier = try XCTUnwrap(env["CLIENT_ACCEPTANCE_BUNDLE_ID"])
         let firstURL = try XCTUnwrap(env["CLIENT_ACCEPTANCE_URL_A"])
         let secondURL = try XCTUnwrap(env["CLIENT_ACCEPTANCE_URL_B"])
-        // The scheme's app is a disposable host, not this identifier. Apple documents
-        // that an existing installed app is launched when no matching build exists.
+        // The simctl smoke check already launched the installed client into fresh settings.
         let app = XCUIApplication(bundleIdentifier: identifier)
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         defer {
@@ -51,7 +50,7 @@ final class ClientAcceptanceTests: XCTestCase {
             tree.lifetime = .keepAlways
             add(tree)
         }
-        app.launch()
+        app.activate()
         let address = app.webViews.textFields["Server address"].firstMatch
         let open = app.webViews.buttons["Open workspace"].firstMatch
         XCTAssertTrue(address.waitForExistence(timeout: 30))

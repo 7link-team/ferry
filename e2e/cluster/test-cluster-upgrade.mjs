@@ -282,6 +282,17 @@ function launch(command, args, env = process.env) {
   return { child, done, diagnostics };
 }
 
+function reportUpgradeFailure(host, state, operation) {
+  const status = run(realDocker, ['exec', host, 'ferry', 'cluster', '--state-dir', state, 'status', '--json']);
+  let journal;
+  try { journal = JSON.parse(status.stdout).upgrade; }
+  catch (error) { journal = { error: error.message }; }
+  const logs = run(realDocker, ['exec', host, 'docker', 'logs', '--tail', '60', migrator]);
+  const details = { cli: operation.diagnostics(), journal, statusError: status.stderr,
+    migrator: logs.stdout + logs.stderr };
+  console.error(`Upgrade evidence for ${host}: ${JSON.stringify(details).replace(/setup=\w+/g, 'setup=[redacted]')}`);
+}
+
 const clusterContainers = [
   server, `${server}.previous`, database, migrator, 'ferry-cluster-backup-admin',
   'ferry-cluster-backup-dump', 'ferry-cluster-restore-postgres', 'ferry-cluster-drill-postgres',
@@ -542,13 +553,7 @@ async function mixedRaft(registryPort, next, oldImage, targetImage, targetNode) 
       }, 'three-host migration committed', 300);
       assert.equal(reached, true, 'upgrade exited before holding the migration response');
     } catch (error) {
-      const status = run(realDocker, ['exec', primary.name, 'ferry', 'cluster', '--state-dir', primary.state, 'status', '--json']);
-      let journal;
-      try { journal = JSON.parse(status.stdout).upgrade; }
-      catch (statusError) { journal = { error: statusError.message }; }
-      const logs = run(realDocker, ['exec', primary.name, 'docker', 'logs', '--tail', '60', migrator]);
-      const details = { cli: upgrade.diagnostics(), journal, statusError: status.stderr, migrator: logs.stdout + logs.stderr };
-      console.error(`Upgrade evidence for ${primary.name}: ${JSON.stringify(details).replace(/setup=\w+/g, 'setup=[redacted]')}`);
+      reportUpgradeFailure(primary.name, primary.state, upgrade);
       throw error;
     }
     const interrupted = progress().step;
@@ -679,13 +684,16 @@ async function protectedUpgrade(next, targetImage, unreadyImage, targetNode) {
     const wrongHost = await first.cluster(['upgrade', version, '--offline', '/tmp/protected-restore', '--confirm-local-backup']);
     assert(wrongHost.status > 0 && wrongHost.status !== 124, 'the original database host cannot drive the upgrade');
     operation = upgrade(primary, '/tmp/protected-restore');
-    await until(() => {
+    const migrated = await until(() => {
+      const { code, signal, spawnError } = operation.diagnostics();
+      if (code !== null || signal !== null || spawnError) return 'exited';
       const name = primaryContainer();
-      if (readDatabase(primary, name, migration) !== '1') return false;
+      if (!name || readDatabase(primary, name, migration) !== '1') return false;
       assert.equal(readDatabase(primary, name, 'show synchronous_commit'), 'on');
       assert.match(readDatabase(primary, name, 'show synchronous_standby_names'), /^ANY 1\s*\(/i);
       return true;
     }, 'the admin migration runs with synchronous protection');
+    assert.equal(migrated, true, 'upgrade exited before observing the protected migration');
     assert.equal((await third.send('POST', '/api/workspaces', { name: 'Fenced', slug: `fenced-${id}` }, beforeCookies)).status, 503);
     const blockedSwitch = await third.cluster(['failover', String(memberId(first))]);
     assert(blockedSwitch.status > 0 && blockedSwitch.status !== 124,
@@ -721,6 +729,7 @@ async function protectedUpgrade(next, targetImage, unreadyImage, targetNode) {
     lab.passed('a switched primary restores and upgrades with three protected machines');
   } catch (error) {
     failed = true;
+    if (operation) reportUpgradeFailure(primary.name, state, operation);
     lab.logs();
     throw error;
   } finally {
