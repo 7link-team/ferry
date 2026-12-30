@@ -696,6 +696,30 @@ async function protectedUpgrade(next, targetImage, unreadyImage, targetNode) {
     const slug = `before-fence-${id}`;
     const beforeCookies = await until(() => lab.login(third), 'login through the switched primary');
     await third.ok('POST', '/api/workspaces', { name: slug, slug }, beforeCookies);
+    await primary.working();
+    const fileVolumeMarker = primary.must('docker', 'exec', server, 'sh', '-ec', `
+      cd /data
+      for path in cluster-files/legacy-import-v1 assets artifacts value-files; do
+        if [ -e "$path" ] || [ -L "$path" ]; then
+          echo "Unexpected legacy storage entry: $path" >&2
+          exit 1
+        fi
+      done
+      cat cluster-files/volume
+    `);
+    const [fileCluster, fileMember, fileVolume, ...extra] = fileVolumeMarker.split('/');
+    assert.equal(fileCluster, primary.state().cluster_id, 'the promoted file volume belongs to this cluster');
+    assert.equal(fileMember, String(memberId(primary)), 'the promoted file volume belongs to this member');
+    assert.match(fileVolume, /^[a-f0-9]{32}$/, 'the promoted file volume has an identity');
+    assert.deepEqual(extra, [], 'the promoted file volume marker has exactly three components');
+    primary.must('docker', 'exec', server, 'mkdir', '/data/assets');
+    try {
+      const blocked = await primary.cluster(['backup']);
+      assert(blocked.status > 0 && blocked.status !== 124, 'a legacy directory requires a completed import');
+      assert.match(blocked.stderr, /legacy storage entry \/data\/assets requires a completed import/);
+    } finally {
+      primary.must('docker', 'exec', server, 'rmdir', '/data/assets');
+    }
     const originalVolume = mountedVolume(primaryContainer());
     assert(originalVolume, 'the switched primary uses an identifiable volume');
 

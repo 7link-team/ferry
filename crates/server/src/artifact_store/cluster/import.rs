@@ -8,7 +8,7 @@ use futures::TryStreamExt;
 use object_store::{GetRange, local::LocalFileSystem};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const PREFIXES: [&str; 3] = ["assets", "artifacts", "value-files"];
+pub(crate) const PREFIXES: [&str; 3] = ["assets", "artifacts", "value-files"];
 const TOMBSTONE: &str = "tombstone";
 pub(crate) const COMPLETE: &str = "legacy-import-v1";
 const MARKER_TEMP: &str = ".legacy-import-writing";

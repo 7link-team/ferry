@@ -1091,6 +1091,11 @@ async fn make_backup(
 ) -> anyhow::Result<Manifest> {
     let node = store.get();
     ensure!(store.is_primary(false), "请在数据库主机上运行备份");
+    let record = store.record();
+    let protected_primary = record.protected
+        && record
+            .active_copy()
+            .is_some_and(|copy| node.id.parse() == Ok(copy.member_id));
     ensure!(!isolating(dir)?, "恢复隔离期间不能备份");
     let sockets = dir.join("sockets");
     let host = Docker::new(dir, &sockets)?;
@@ -1142,6 +1147,12 @@ async fn make_backup(
         Some((files, true)),
         false,
     )?;
+    if protected_primary {
+        args.splice(
+            1..1,
+            ["--env".into(), format!("FERRY_CLUSTER_MEMBER={}", node.id)],
+        );
+    }
     args.extend(command(&["--control", "/control"]));
     if let Some(upgrade) = upgrade {
         args.extend(command(&["--id", &upgrade.id]));

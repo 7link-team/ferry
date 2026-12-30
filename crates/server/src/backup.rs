@@ -3,8 +3,11 @@
 mod storage;
 
 use crate::{
-    artifact_store::cluster::{LEGACY_IMPORT_MARKER, install_file, sync_dir, valid_id},
-    entities::{cluster_info, file_copies, file_objects, locks, variables},
+    artifact_store::cluster::{
+        LEGACY_IMPORT_MARKER, LEGACY_STORAGE_PREFIXES, install_file, sync_dir, valid_id,
+        verify_catalogue_volume,
+    },
+    entities::{cluster_info, cluster_nodes, file_copies, file_objects, locks, variables},
     vault::Vault,
 };
 use anyhow::{Context, Result, ensure};
@@ -18,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    io::ErrorKind,
     path::Path,
     time::Duration,
 };
@@ -455,6 +459,73 @@ pub(crate) async fn publish_upgrade_record(
     Ok(())
 }
 
+async fn verify_legacy_import(
+    snapshot: &DatabaseTransaction,
+    data: &Path,
+    root: &Path,
+    marker: &str,
+    member: i64,
+    volume: &str,
+) -> Result<()> {
+    let local_member = std::env::var_os("FERRY_CLUSTER_MEMBER");
+    if let Some(local_member) = &local_member {
+        ensure!(
+            local_member.to_str().and_then(|id| id.parse::<i64>().ok()) == Some(member),
+            "backup file volume belongs to a different member than the protected primary"
+        );
+    }
+    let imported = root.join(LEGACY_IMPORT_MARKER);
+    match fs::read_to_string(&imported).await {
+        Ok(identity) => {
+            ensure!(
+                identity == marker,
+                "file catalogue import marker belongs to another volume"
+            );
+            return Ok(());
+        }
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            return Err(error)
+                .with_context(|| format!("read legacy import marker {}", imported.display()));
+        }
+        Err(_) => {}
+    }
+
+    // Only the protected primary selected by the Runner may use an activated
+    // joined volume that never held a legacy store.
+    ensure!(
+        local_member.is_some(),
+        "missing legacy import marker {} for backup file volume",
+        imported.display()
+    );
+    let joined = cluster_nodes::Entity::find_by_id(member)
+        .filter(cluster_nodes::Column::State.eq("active"))
+        .filter(cluster_nodes::Column::Role.eq("server"))
+        .one(snapshot)
+        .await?
+        .is_some();
+    ensure!(
+        joined
+            && crate::members::file_activation(snapshot, member)
+                .await?
+                .working(),
+        "missing legacy import marker {} for member without an active joined file store",
+        imported.display()
+    );
+    for path in
+        std::iter::once(imported).chain(LEGACY_STORAGE_PREFIXES.map(|prefix| data.join(prefix)))
+    {
+        match fs::symlink_metadata(&path).await {
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error).with_context(|| format!("inspect {}", path.display())),
+            Ok(_) => anyhow::bail!(
+                "legacy storage entry {} requires a completed import",
+                path.display()
+            ),
+        }
+    }
+    verify_catalogue_volume(snapshot, member, volume).await
+}
+
 async fn prepare(
     db: &DatabaseConnection,
     data: &Path,
@@ -480,18 +551,20 @@ async fn prepare(
         "invalid cluster identity"
     );
     let root = data.join("cluster-files");
-    let marker = fs::read_to_string(root.join("volume")).await?;
+    let volume_marker = root.join("volume");
+    let marker = fs::read_to_string(&volume_marker)
+        .await
+        .with_context(|| format!("read backup file volume marker {}", volume_marker.display()))?;
     let prefix = format!("{}/", cluster.cluster_id);
     let (member, volume) = marker
         .strip_prefix(&prefix)
         .and_then(|id| id.split_once('/'))
         .filter(|(_, id)| valid_id(id))
         .context("backup file volume identity mismatch")?;
-    let member: i64 = member.parse()?;
-    ensure!(
-        fs::read_to_string(root.join(LEGACY_IMPORT_MARKER)).await? == marker,
-        "file catalogue import is incomplete"
-    );
+    let member: i64 = member
+        .parse()
+        .context("invalid backup file volume member")?;
+    verify_legacy_import(&snapshot, data, &root, &marker, member, volume).await?;
     let objects = catalogue(&snapshot).await?;
     let copies: BTreeMap<_, _> = file_copies::Entity::find()
         .filter(file_copies::Column::NodeId.eq(member))
@@ -540,7 +613,11 @@ async fn prepare(
             .context("snapshot has an object without a durable local copy")?;
         let file = root.join(&object.id).join(attempt);
         ensure!(
-            fs::metadata(&file).await?.len() == object.digest.bytes,
+            fs::metadata(&file)
+                .await
+                .with_context(|| format!("inspect local backup payload {}", file.display()))?
+                .len()
+                == object.digest.bytes,
             "local object size differs from the catalogue"
         );
         let key = manifest.object_key(object);

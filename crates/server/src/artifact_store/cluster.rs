@@ -34,7 +34,7 @@ use crate::{
 
 mod import;
 mod replication;
-pub(crate) use import::COMPLETE as LEGACY_IMPORT_MARKER;
+pub(crate) use import::{COMPLETE as LEGACY_IMPORT_MARKER, PREFIXES as LEGACY_STORAGE_PREFIXES};
 pub(crate) use replication::file_body;
 
 const WRITING: &str = "writing";
@@ -127,6 +127,23 @@ pub(crate) fn valid_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+pub(crate) async fn verify_catalogue_volume(
+    db: &impl ConnectionTrait,
+    member: i64,
+    volume: &str,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        copies::Entity::find()
+            .filter(copies::Column::NodeId.eq(member))
+            .filter(copies::Column::VolumeId.ne(volume))
+            .one(db)
+            .await?
+            .is_none(),
+        "cluster file volume does not match the catalogue"
+    );
+    Ok(())
 }
 
 pub(crate) async fn sync_dir(path: &FsPath) -> io::Result<()> {
@@ -233,15 +250,7 @@ impl ClusterStore {
             }
             Err(error) => return Err(error.into()),
         };
-        anyhow::ensure!(
-            copies::Entity::find()
-                .filter(copies::Column::NodeId.eq(member))
-                .filter(copies::Column::VolumeId.ne(&volume))
-                .one(&db)
-                .await?
-                .is_none(),
-            "cluster file volume does not match the catalogue"
-        );
+        verify_catalogue_volume(&db, member, &volume).await?;
         let legacy = import::Legacy::open(data, &db, member, node.database_route()).await?;
         Ok(Self {
             db,
