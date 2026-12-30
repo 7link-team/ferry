@@ -25,6 +25,8 @@ const TICK: Duration = Duration::from_millis(100);
 const RENEW: Duration = Duration::from_secs(2);
 pub(super) const LEASE: Duration = Duration::from_secs(10);
 const QUERY: Duration = Duration::from_secs(5);
+// An idle standby may report a replay-only advance on its periodic status update.
+const PROTECTION_BARRIER_WAIT: Duration = Duration::from_secs(15);
 const REPORT_WINDOW: Duration = Duration::from_secs(15);
 const PRIMARY_LSN: &str = "SELECT pg_current_wal_flush_lsn();";
 const DRAIN_CLIENTS: &str = "
@@ -1046,7 +1048,7 @@ impl Actuator {
         primary: &CopyId,
         standbys: &BTreeSet<CopyId>,
     ) -> anyhow::Result<[Barrier; 2]> {
-        tokio::time::timeout(QUERY, async {
+        tokio::time::timeout(PROTECTION_BARRIER_WAIT, async {
             // Check both copies against the same WAL position even while the
             // primary is still accepting writes before the first check passes.
             let lsn = parse_lsn(&self.host.primary_sql(PRIMARY_LSN).await?)?;
@@ -1062,6 +1064,13 @@ impl Actuator {
             }
         })
         .await
+        .inspect_err(|_| {
+            tracing::warn!(
+                epoch = record.epoch,
+                protection_intent = self.store().get().protection_intent,
+                "Standbys did not confirm the protection WAL position in time"
+            );
+        })
         .context(crate::cluster::i18n::text("runner.protectNeedsThree"))?
     }
 

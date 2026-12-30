@@ -76,7 +76,8 @@ final class ClientAcceptanceTests: XCTestCase {
         let env = ProcessInfo.processInfo.environment
         let app = XCUIApplication(bundleIdentifier: try XCTUnwrap(env["CLIENT_ACCEPTANCE_BUNDLE_ID"]))
         let secondURL = try XCTUnwrap(env["CLIENT_ACCEPTANCE_URL_B"])
-        useLaunchedApp(app)
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
         waitForFixture(app)
         settings(app)
         let address = app.webViews.textFields["Server address"].firstMatch
@@ -114,22 +115,29 @@ final class ClientAcceptanceTests: XCTestCase {
 
     @MainActor
     private func replaceAddress(_ app: XCUIApplication, address: XCUIElement, with value: String) {
-        let previous = address.value as? String ?? ""
         let keyboard = app.keyboards.firstMatch
-        let endOfAddress = address.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5))
+        let addressText = address.coordinate(withNormalizedOffset: CGVector(dx: 0.33, dy: 0.5))
         XCTAssertTrue(address.isHittable)
         address.tap()
         if !keyboard.waitForExistence(timeout: 5) {
             // The offline screen can report a focused field before the keyboard appears.
-            // Tap inside the input to request the keyboard again.
-            endOfAddress.tap()
+            addressText.tap()
         }
         XCTAssertTrue(keyboard.waitForExistence(timeout: 10), "Actual software keyboard must be shown")
         dismissKeyboardIntroduction(app)
-        // Fixture URLs are short and fully visible; ordinary Delete events clear them from the end.
-        endOfAddress.tap()
-        address.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count + 1))
-        // WKWebView can deliver the synthesized Delete events after typeText returns.
+        // Use the system editing menu to avoid guessing the caret position in WKWebView.
+        addressText.press(forDuration: 1)
+        let menuItem = app.menuItems["Select All"].firstMatch
+        if menuItem.waitForExistence(timeout: 3) {
+            XCTAssertTrue(menuItem.isHittable, "The native Select All menu item must be tappable")
+            menuItem.tap()
+        } else {
+            let button = app.buttons["Select All"].firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 5), "The address field must show the native Select All action")
+            XCTAssertTrue(button.isHittable, "The native Select All button must be tappable")
+            button.tap()
+        }
+        address.typeText(XCUIKeyboardKey.delete.rawValue)
         let cleared = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "value == %@ OR value == %@", "", "https://"),
             object: address
@@ -137,7 +145,7 @@ final class ClientAcceptanceTests: XCTestCase {
         XCTAssertEqual(
             XCTWaiter.wait(for: [cleared], timeout: 25),
             .completed,
-            "Input did not clear through actual keyboard events"
+            "Select All and Delete did not clear the server address"
         )
         address.typeText(value)
         assertTypedAddress(app, address: address, expected: value)

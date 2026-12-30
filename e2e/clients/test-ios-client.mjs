@@ -367,7 +367,8 @@ try {
     verifyOwnedContainer();
     try {
       await testNativeUI(secondURL, 'first');
-      launch();
+      // Let XCTest cold-launch Ferry after building and starting the test host.
+      stop();
       await testNativeUI(secondURL, 'restore');
     }
     catch (error) { report.uiAcceptance = 'FAIL'; throw error; }

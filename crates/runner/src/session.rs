@@ -2289,10 +2289,11 @@ setTimeout(()=>process.exit(0),2500);
 
     #[tokio::test]
     async fn forward_to_a_closed_port_fails_instead_of_hanging() {
-        let unused = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // Reserve the IPv4 port without listening so no other fixture can take it.
+        let unused = tokio::net::TcpSocket::new_v4().unwrap();
+        unused.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let port = unused.local_addr().unwrap().port();
-        drop(unused);
-        let (_client, served) = forward_session(port).await;
+        let (_client, served) = forward_session_to(port, "127.0.0.1").await;
         let outcome = tokio::time::timeout(Duration::from_secs(12), served)
             .await
             .unwrap()
