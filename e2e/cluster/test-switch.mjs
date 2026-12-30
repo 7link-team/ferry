@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import deployment from '../../crates/server/src/i18n/deployment-en-US.json' with { type: 'json' };
 import execution from '../../crates/server/src/i18n/execution-en-US.json' with { type: 'json' };
+import runner from '../../crates/server/src/i18n/runner-en-US.json' with { type: 'json' };
 import {
   docker, joinTokenFile, machineLab, primaryDatabase, readDatabase, replicaName,
   sleep, until, waitForReplicas,
@@ -153,14 +154,30 @@ async function protectedOn(machine, primary, count, epoch = 0) {
   }, `${machine.name} discovers ${primary.name} as the active primary`, 120);
 }
 
+async function runRecovery(machine, args, answer) {
+  for (let retry = 0; ; retry++) {
+    const result = await machine.cluster(args, answer);
+    // This lock is acquired before selecting a copy or changing installation state.
+    if (retry === 4 || result.status !== 1 ||
+        !result.stderr.includes('Could not acquire upgrade-actions.lock') ||
+        !result.stderr.includes('lock acquisition failed because the operation would block')) return result;
+    console.warn(`${machine.name}: recovery action lock busy, retrying (${retry + 1}/4)`);
+    await sleep(500);
+  }
+}
+
 async function recover(machine, copy, gone) {
   const previous = machine.state();
   for (const old of gone) docker('kill', old.name);
   const args = copy ? ['recover', copy] : ['recover'];
-  const refused = await machine.cluster(args, 'no\n');
-  assert.notEqual(refused.status, 0, 'recovery requires the exact typed confirmation');
+  const refused = await runRecovery(machine, args, 'no\n');
+  const refusal = `${machine.name} ${args.join(' ')}: ${refused.stderr}\n${refused.stdout}`;
+  assert.equal(refused.status, 1, refusal);
+  assert.ok(refused.stderr.includes(runner['runner.recoverConfirm']), refusal);
+  assert.ok(refused.stderr.includes(runner['runner.recoverDeclined']), refusal);
   assert.equal(machine.state().cluster_id, previous.cluster_id, 'declining recovery preserves identity');
-  const answer = await mustCluster(machine, args, 'OTHER MACHINES ARE OFF\n');
+  const answer = await runRecovery(machine, args, 'OTHER MACHINES ARE OFF\n');
+  assert.equal(answer.status, 0, `${machine.name} ${args.join(' ')}: ${answer.stderr}\n${answer.stdout}`);
   const fresh = await until(() => {
     const state = machine.state();
     return state.cluster_id !== previous.cluster_id && state;
