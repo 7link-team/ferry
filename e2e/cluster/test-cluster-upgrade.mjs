@@ -15,6 +15,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { builtBinary, freePort, repo } from '../lib/env.mjs';
 import { joinTokenFile, machineLab, primaryDatabase, readDatabase, replicaName, waitForReplicas } from '../lib/machines.mjs';
 import { verifySignature } from '../../.github/scripts/runner-manifest.mjs';
+import deploymentEn from '../../crates/server/src/i18n/deployment-en-US.json' with { type: 'json' };
+import deploymentZh from '../../crates/server/src/i18n/deployment-zh-CN.json' with { type: 'json' };
 
 assert.equal(process.platform, 'linux');
 assert.equal(process.getuid(), 0);
@@ -593,6 +595,59 @@ async function mixedRaft(registryPort, next, oldImage, targetImage, targetNode) 
   }
 }
 
+async function enableProtection(first, standbys) {
+  const firstId = first.status().node.id;
+  const standbyIds = standbys.map(machine => machine.status().node.id);
+  const initial = await until(() => {
+    const status = first.status().node.failover;
+    return status?.reachable && status.voters.length === 3 && status.record?.primary &&
+      status.record.listed[firstId]?.replica_id === status.record.primary.replica_id && status;
+  }, 'three voters on the original primary before enabling protection');
+  const { epoch, primary } = initial.record;
+  const clusterId = first.state().cluster_id;
+  const unprotectedBaseline = () => {
+    const current = first.status().node.failover;
+    const node = first.state();
+    return node.cluster_id === clusterId && node.protection_intent === false && current?.reachable &&
+      current.record?.phase === 'active' && current.record.epoch === epoch &&
+      !current.record.protected && !current.record.maintenance &&
+      current.record.primary?.replica_id === primary.replica_id &&
+      current.record.listed[firstId]?.replica_id === primary.replica_id &&
+      current.voters.length === initial.voters.length &&
+      current.voters.every((voter, index) => voter === initial.voters[index]);
+  };
+  const eligibilityErrors = [deploymentEn, deploymentZh]
+    .map(messages => `Error: ${messages['deployment.runner.protectNeedsThree']}`);
+
+  for (let retry = 0; ; retry++) {
+    const replicas = await waitForReplicas(first, standbys, 180);
+    const standbyLogins = replicas.map(({ copyId }) => `r_${copyId}`);
+    await until(() => {
+      const { grants } = first.state().replicas;
+      for (const [index, id] of standbyIds.entries()) {
+        const grant = grants[id];
+        assert(grant?.id === replicas[index].copyId && grant.ready && !grant.retiring,
+          `${standbys[index].name} has a ready grant for its streaming copy`);
+      }
+      const caughtUp = readDatabase(first, primaryDatabase, `
+        select application_name from pg_stat_replication
+        cross join (select pg_current_wal_flush_lsn() as primary_lsn) primary_position
+        where state = 'streaming' and flush_lsn >= primary_lsn and replay_lsn >= primary_lsn
+      `).split('\n');
+      assert.deepEqual(caughtUp.sort(), [...standbyLogins].sort());
+      return true;
+    }, 'both standby voters have ready grants and flush and replay the primary WAL', 90);
+    assert(unprotectedBaseline(), 'the original unprotected primary still owns the three-voter cluster');
+    const result = await first.cluster(['protect']);
+    if (result.status === 0) return initial.voters;
+    const error = `${first.name} protect: ${result.stderr}\n${result.stdout}`;
+    assert(retry < 3 && result.status === 1 && eligibilityErrors.includes(result.stderr.split(/\r?\n/, 1)[0]) &&
+      unprotectedBaseline(), error);
+    console.warn(`${first.name}: protect reported unavailable voters or standbys before recording intent, retrying (${retry + 1}/3)`);
+    await sleep(500);
+  }
+}
+
 async function protectedUpgrade(next, targetImage, unreadyImage, targetNode) {
   const lab = await machineLab('protected-upgrade');
   const { Machine, at, id, person, setCa } = lab;
@@ -674,22 +729,7 @@ async function protectedUpgrade(next, targetImage, unreadyImage, targetNode) {
       }
     }
     await Promise.all(machines.map(machine => machine.working()));
-    const replicas = await waitForReplicas(first, [primary, third], 180);
-    const voters = await until(() => {
-      const status = first.status().node.failover;
-      return status?.reachable && status.voters.length === 3 && status.voters;
-    }, 'three voters before enabling protection');
-    const standbyLogins = replicas.map(({ copyId }) => `r_${copyId}`);
-    await until(() => {
-      const caughtUp = readDatabase(first, primaryDatabase, `
-        select application_name from pg_stat_replication
-        cross join (select pg_current_wal_flush_lsn() as primary_lsn) primary_position
-        where state = 'streaming' and flush_lsn >= primary_lsn and replay_lsn >= primary_lsn
-      `).split('\n');
-      assert.deepEqual(caughtUp.sort(), [...standbyLogins].sort());
-      return true;
-    }, 'both standby voters flush and replay the primary WAL before protection', 90);
-    await cluster(first, 'protect');
+    const voters = await enableProtection(first, [primary, third]);
     const beforeSwitch = await protectedRecord(first);
     await cluster(third, 'failover', String(memberId(primary)));
     const before = await protectedRecord(primary, beforeSwitch.epoch);
