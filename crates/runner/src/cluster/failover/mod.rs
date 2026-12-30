@@ -1024,7 +1024,15 @@ async fn remove_protected(
 
     let status = tokio::time::timeout(Duration::from_secs(40), async {
         loop {
-            let status = confirmed(peers).await?;
+            // Retiring the current Raft leader can interrupt quorum reads during election.
+            let status = match confirmed(peers).await {
+                Ok(status) => status,
+                Err(error) => {
+                    tracing::debug!(%error, member_id, "Waiting for a Raft majority during retirement");
+                    tokio::time::sleep(EVERY).await;
+                    continue;
+                }
+            };
             let record = &status.record;
             ensure!(
                 record

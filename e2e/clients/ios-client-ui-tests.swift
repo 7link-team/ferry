@@ -115,12 +115,19 @@ final class ClientAcceptanceTests: XCTestCase {
     @MainActor
     private func replaceAddress(_ app: XCUIApplication, address: XCUIElement, with value: String) {
         let previous = address.value as? String ?? ""
+        let keyboard = app.keyboards.firstMatch
+        let endOfAddress = address.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5))
+        XCTAssertTrue(address.isHittable)
         address.tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        if !keyboard.waitForExistence(timeout: 5) {
+            // The offline screen can report a focused field before the keyboard appears.
+            // Tap inside the input to request the keyboard again.
+            endOfAddress.tap()
+        }
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 10), "Actual software keyboard must be shown")
         dismissKeyboardIntroduction(app)
-        // Fixture URLs are short and fully visible; right-edge tap places the caret
-        // after the existing value, then ordinary Delete key events clear the field.
-        address.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
+        // Fixture URLs are short and fully visible; ordinary Delete events clear them from the end.
+        endOfAddress.tap()
         address.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count + 1))
         // WKWebView can deliver the synthesized Delete events after typeText returns.
         let cleared = XCTNSPredicateExpectation(
