@@ -1010,11 +1010,7 @@ impl Actuator {
         };
         files_ready().await?;
         if !self.store().get().protection_intent {
-            ensure!(
-                self.barriers(record, primary, &standbys).await?.len() == 2,
-                "{}",
-                crate::cluster::i18n::text("runner.protectNeedsThree")
-            );
+            self.protection_barriers(record, primary, &standbys).await?;
             self.store().update(|node| node.protection_intent = true)?;
         }
         if !record.requires_lease() {
@@ -1032,15 +1028,7 @@ impl Actuator {
             .await?;
         files_ready().await?;
         self.set_wait(&standbys).await?;
-        let barriers = tokio::time::timeout(QUERY, async {
-            loop {
-                if let Ok(barriers) = self.barriers(record, primary, &standbys).await?.try_into() {
-                    return anyhow::Ok(barriers);
-                }
-                tokio::time::sleep(TICK).await;
-            }
-        })
-        .await??;
+        let barriers = self.protection_barriers(record, primary, &standbys).await?;
         submit(
             &self.peers,
             status,
@@ -1050,6 +1038,31 @@ impl Actuator {
             },
         )
         .await
+    }
+
+    async fn protection_barriers(
+        &self,
+        record: &Record,
+        primary: &CopyId,
+        standbys: &BTreeSet<CopyId>,
+    ) -> anyhow::Result<[Barrier; 2]> {
+        tokio::time::timeout(QUERY, async {
+            // Check both copies against the same WAL position even while the
+            // primary is still accepting writes before the first check passes.
+            let lsn = parse_lsn(&self.host.primary_sql(PRIMARY_LSN).await?)?;
+            loop {
+                if let Ok(barriers) = self
+                    .barriers_at(record, primary, standbys, lsn)
+                    .await?
+                    .try_into()
+                {
+                    return Ok(barriers);
+                }
+                tokio::time::sleep(TICK).await;
+            }
+        })
+        .await
+        .context(crate::cluster::i18n::text("runner.protectNeedsThree"))?
     }
 
     async fn set_wait(&self, standbys: &BTreeSet<CopyId>) -> anyhow::Result<()> {
