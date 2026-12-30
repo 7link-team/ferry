@@ -8,6 +8,13 @@ import { evidence, launchBrowser, repo, servePage } from "../lib/env.mjs";
 const dist = join(repo, "dist");
 const html = await readFile(join(dist, "index.html"), "utf8");
 const { version } = JSON.parse(await readFile(join(repo, "package.json"), "utf8"));
+const tauriConfig = JSON.parse(await readFile(join(repo, "desktop", "tauri.conf.json"), "utf8"));
+const releaseRepository = tauriConfig.plugins?.release?.repository;
+const expectedFeedbackLinks = typeof releaseRepository === "string"
+  && /^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/.exec(releaseRepository)?.[0] === releaseRepository
+  && ![".", ".."].includes(releaseRepository.split("/")[1])
+  ? [`https://github.com/${releaseRepository}/issues/new`]
+  : [];
 const build = html.match(/name="client-build" content="([a-f0-9]{64})"/)?.[1];
 assert(build && html.includes(`name="client-version" content="${version}"`));
 const hash = createHash("sha256");
@@ -32,7 +39,8 @@ const output = await evidence("client-updates");
 const site = await servePage();
 let browser;
 try {
-  browser = await launchBrowser();
+  // Headless Chromium keeps its clipboard in memory, separate from the desktop clipboard.
+  browser = await launchBrowser({ headless: true });
   const context = await browser.newContext();
   await context.addCookies([{ name: "probe", value: "private", url: site.origin }]);
   const page = await context.newPage();
@@ -93,10 +101,18 @@ try {
   await updateDialog.locator("summary").click();
   const feedback = updateDialog.getByRole("textbox");
   const feedbackLinks = () => updateDialog.locator("details a").evaluateAll(links => links.map(link => link.href));
-  const originalLinks = await feedbackLinks();
-  await feedback.fill("Update feedback stays in the dialog");
-  assert(await updateDialog.getByRole("button", { name: "Copy feedback" }).isEnabled());
-  assert.deepEqual(await feedbackLinks(), originalLinks, "the feedback draft was added to a link");
+  assert.deepEqual(await feedbackLinks(), expectedFeedbackLinks, "feedback destination differs from the release configuration");
+  const copyFeedback = updateDialog.getByRole("button", { name: "Copy feedback" });
+  assert.equal(await copyFeedback.isEnabled(), false, "empty feedback can be copied");
+  const draft = "  Synthetic update feedback: 50% & 更新。  ";
+  await feedback.fill(draft);
+  assert.deepEqual(await feedbackLinks(), expectedFeedbackLinks, "the feedback draft changed the issue form link");
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: site.origin });
+  await copyFeedback.click();
+  await updateDialog.getByRole("status").filter({ hasText: /^Copied\.$/ }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), draft);
+  await context.clearPermissions();
+  await updateDialog.screenshot({ path: join(output, "feedback-copy.png") });
   await feedback.fill("");
   inject = true;
   await reload.click();
