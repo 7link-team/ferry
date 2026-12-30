@@ -674,11 +674,21 @@ async function protectedUpgrade(next, targetImage, unreadyImage, targetNode) {
       }
     }
     await Promise.all(machines.map(machine => machine.working()));
-    await waitForReplicas(first, [primary, third], 180);
+    const replicas = await waitForReplicas(first, [primary, third], 180);
     const voters = await until(() => {
       const status = first.status().node.failover;
       return status?.reachable && status.voters.length === 3 && status.voters;
     }, 'three voters before enabling protection');
+    const standbyLogins = replicas.map(({ copyId }) => `r_${copyId}`);
+    await until(() => {
+      const caughtUp = readDatabase(first, primaryDatabase, `
+        select application_name from pg_stat_replication
+        cross join (select pg_current_wal_flush_lsn() as primary_lsn) primary_position
+        where state = 'streaming' and flush_lsn >= primary_lsn and replay_lsn >= primary_lsn
+      `).split('\n');
+      assert.deepEqual(caughtUp.sort(), [...standbyLogins].sort());
+      return true;
+    }, 'both standby voters flush and replay the primary WAL before protection', 90);
     await cluster(first, 'protect');
     const beforeSwitch = await protectedRecord(first);
     await cluster(third, 'failover', String(memberId(primary)));
