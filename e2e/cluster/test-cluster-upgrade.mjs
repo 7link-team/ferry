@@ -506,14 +506,15 @@ async function mixedRaft(registryPort, next, oldImage, targetImage, targetNode) 
     }
     const [primary, ...followers] = machines;
     const raft = () => primary.status().node.failover;
-    const original = await until(() => {
-      const status = raft();
-      return status?.reachable && status.voters.length === 3 && status;
-    }, 'original three-voter Raft group', 180);
     const readState = (host, ...parts) => host.call('cat', join(host.state, ...parts));
     const node = JSON.parse(readState(primary, 'cluster', 'node.json'));
     const setup = readState(primary, 'setup-link');
-    await new Session(443, node.certificates.ca, primary.ip).ok('POST', '/api/setup', {
+    const session = new Session(443, node.certificates.ca, primary.ip);
+    await until(async () => {
+      const reply = await session.send('GET', '/api/ready');
+      return reply.status === 200 && reply.json?.ready === true && reply.json.cluster_id === node.cluster_id;
+    }, 'the three-host cluster serves the setup form', 45);
+    await session.ok('POST', '/api/setup', {
       name: 'Upgrade administrator', email: 'raft-upgrade@example.test',
       password: 'Upgrade-test-password', token: setup.match(/#setup=(\w{64})/)[1],
     });
@@ -523,6 +524,10 @@ async function mixedRaft(registryPort, next, oldImage, targetImage, targetNode) 
     }
     // The offline disk check runs the PostgreSQL image with --pull never on every host.
     await waitForReplicas(primary, followers, 180);
+    const original = await until(() => {
+      const status = raft();
+      return status?.reachable && status.voters.length === 3 && status;
+    }, 'original three-voter Raft group', 180);
     const progress = () => JSON.parse(readState(primary, 'cluster', 'upgrade.json')).progress;
     primary.call('sh', '-ec', 'printf migrate > "$1"', 'sh', primary.arm);
     const upgrade = primary.start('upgrade', version, '--offline', offline, '--confirm-local-backup');
@@ -534,11 +539,12 @@ async function mixedRaft(registryPort, next, oldImage, targetImage, targetNode) 
       }, 'three-host migration committed', 300);
       assert.equal(reached, true, 'upgrade exited before holding the migration response');
     } catch (error) {
+      const status = run(realDocker, ['exec', primary.name, 'ferry', 'cluster', '--state-dir', primary.state, 'status', '--json']);
       let journal;
-      try { journal = primary.status().upgrade; }
+      try { journal = JSON.parse(status.stdout).upgrade; }
       catch (statusError) { journal = { error: statusError.message }; }
       const logs = run(realDocker, ['exec', primary.name, 'docker', 'logs', '--tail', '60', migrator]);
-      const details = { cli: upgrade.diagnostics(), journal, migrator: logs.stdout + logs.stderr };
+      const details = { cli: upgrade.diagnostics(), journal, statusError: status.stderr, migrator: logs.stdout + logs.stderr };
       console.error(`Upgrade evidence for ${primary.name}: ${JSON.stringify(details).replace(/setup=\w+/g, 'setup=[redacted]')}`);
       throw error;
     }
