@@ -81,6 +81,7 @@ export const BY_NAME = {
   'workflows/test-workflow-integrations.mjs': outdated,
   'workflows/test-workflow-media-ai.mjs': outdated,
   'agents/probe-chat-performance.mjs': account,
+  'agents/probe-claude-substream.mjs': 'requires a signed-in Claude CLI and trusted fixture parent',
   'agents/probe-conversation-latency.mjs': 'measures for several minutes; run alone, on a quiet computer',
   'agents/test-chat.mjs': account,
   'agents/test-claude-live.mjs': account,
