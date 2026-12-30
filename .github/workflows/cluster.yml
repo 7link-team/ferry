@@ -161,7 +161,8 @@ jobs:
   compose-import:
     name: Import a production Compose deployment
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # A cold, single-job Rust build can exceed an hour on this runner.
+    timeout-minutes: 180
     env:
       FERRY_COMPOSE_IMPORT_IMAGE: ferry-server:compose-import-ci
     steps:
