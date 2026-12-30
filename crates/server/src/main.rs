@@ -344,7 +344,7 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
     tokio::select! {
         biased;
         result = &mut server => result,
-        startup = tokio::time::timeout(Duration::from_secs(60), started) => {
+        startup = tokio::time::timeout(std::time::Duration::from_secs(60), started) => {
             if startup.is_err() {
                 anyhow::bail!("Managed cluster server did not finish startup within 60 seconds");
             }
