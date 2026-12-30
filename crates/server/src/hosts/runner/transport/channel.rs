@@ -229,24 +229,29 @@ pub async fn open(s: &AppState, host: &Host) -> Result<Box<dyn HostChannel>> {
 }
 
 impl RunnerChannel {
-    async fn check_host(&self, registration: &str, fence: Option<&str>) -> Result<()> {
-        let mut query =
-            hosts::Entity::find_by_id(self.host_id.parse::<i64>().map_err(|_| unsupported())?)
-                .filter(hosts::Column::WorkspaceId.eq(self.workspace))
-                .filter(hosts::Column::Connection.eq("runner"))
-                .filter(hosts::Column::RunnerKeyHash.eq(registration));
+    async fn check_host(
+        &self,
+        registration: &str,
+        fence: Option<&str>,
+        invalid_binding: fn() -> ApiError,
+    ) -> Result<()> {
+        let host = self.host_id.parse::<i64>().map_err(|_| invalid_binding())?;
+        let mut query = hosts::Entity::find_by_id(host)
+            .filter(hosts::Column::WorkspaceId.eq(self.workspace))
+            .filter(hosts::Column::Connection.eq("runner"))
+            .filter(hosts::Column::RunnerKeyHash.eq(registration));
         if let Some(fence) = fence {
             query = query.filter(
                 self.cluster
                     .as_ref()
-                    .ok_or_else(unsupported)?
+                    .ok_or_else(invalid_binding)?
                     .fence_condition(&self.host_id, fence),
             );
         }
         if registration.is_empty() || !self._lease.valid() {
-            return Err(unsupported());
+            return Err(invalid_binding());
         }
-        let host = query.one(&self.db).await?.ok_or_else(unsupported)?;
+        let host = query.one(&self.db).await?.ok_or_else(invalid_binding)?;
         crate::members::ownership::usable(&self.db, &host, self.workspace.into()).await
     }
 
@@ -263,7 +268,7 @@ impl RunnerChannel {
         {
             return Err(unsupported());
         }
-        self.check_host(info.registration(), Some(&owner.fence))
+        self.check_host(info.registration(), Some(&owner.fence), unsupported)
             .await
     }
 
@@ -273,7 +278,8 @@ impl RunnerChannel {
         kind: wire::SessionKind,
         installation: Option<&str>,
     ) -> Result<()> {
-        self.check_host(&registration.key_hash, None).await?;
+        self.check_host(&registration.key_hash, None, unsupported)
+            .await?;
         if !live()
             .get(&self.host_id)
             .is_some_and(|current| Arc::ptr_eq(current, registration))
@@ -330,17 +336,24 @@ impl RunnerChannel {
                     crate::cluster::diagnostic(cluster.transport_name(), "open", "owner_missing");
                     offline(&self.name)
                 })?;
+            let requires_installation =
+                installation.is_some() || kind == wire::SessionKind::AgentWorktree;
             if crate::members::ownership::is_machine(
                 &self.db,
                 self.host_id.parse().map_err(|_| unsupported())?,
             )
             .await?
             {
-                let info = owner.info.as_ref().ok_or_else(unsupported)?;
-                self.check_host(info.registration(), Some(&owner.fence))
+                let unavailable: fn() -> ApiError = if requires_installation {
+                    unsupported
+                } else {
+                    crate::cluster::unavailable
+                };
+                let info = owner.info.as_ref().ok_or_else(unavailable)?;
+                self.check_host(info.registration(), Some(&owner.fence), unavailable)
                     .await?;
             }
-            if installation.is_some() || kind == wire::SessionKind::AgentWorktree {
+            if requires_installation {
                 self.check_owner(&owner, installation).await?;
             }
             self.note_process_timezone(
@@ -427,7 +440,8 @@ impl RunnerChannel {
             self.require_recycle,
         )?;
         if installation.is_some() {
-            self.check_host(&registration.key_hash, None).await?;
+            self.check_host(&registration.key_hash, None, unsupported)
+                .await?;
         }
         if kind == wire::SessionKind::Monitor && !registration.supports_monitor {
             return Err(ApiError::localized(
