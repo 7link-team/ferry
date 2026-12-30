@@ -152,6 +152,38 @@ fi
 mod tests {
     use super::super::tests::test_job;
     use super::*;
+    use std::process::Command;
+
+    fn fixture_command(program: &str) -> Command {
+        #[allow(unused_mut)]
+        let mut command = Command::new(program);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        command
+    }
+
+    fn checkout_shell() -> Command {
+        #[cfg(windows)]
+        {
+            let output = fixture_command("git")
+                .arg("--exec-path")
+                .output()
+                .expect("checkout tests require Git for Windows");
+            assert!(output.status.success(), "git --exec-path failed");
+            let exec_path = String::from_utf8(output.stdout).expect("Git exec path is not UTF-8");
+            let sh = crate::hosts::windows_shell::sh_from_exec_path(&exec_path)
+                .expect("checkout tests require the sh.exe from Git for Windows");
+            fixture_command(&sh)
+        }
+        #[cfg(not(windows))]
+        {
+            fixture_command("sh")
+        }
+    }
+
     #[test]
     fn worker_receives_standard_dependency_for_manual_gate() {
         let workflow = "jobs:\n  gate:\n    ferry-approval: true\n  deploy:\n    needs: gate\n    runs-on: self-hosted\n    steps:\n      - run: echo deploy\n";
@@ -226,18 +258,13 @@ mod tests {
         let script = format!(
             "{auth}\nprintf 'protocol=https\\nhost=fixture.invalid\\n\\n' | git -c core.askPass= credential fill\n"
         );
-        let mut command = std::process::Command::new("sh");
+        let mut command = checkout_shell();
         command
             .args(["-c", &script])
             .current_dir(&workspace)
             .env("SOURCE_KIND", "password")
             .env("SOURCE_USER", "fixture-user")
             .env("SOURCE_SECRET", "fixture-password");
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
         let output = command.output().unwrap();
         assert!(
             output.status.success(),
@@ -252,7 +279,6 @@ mod tests {
 
     #[test]
     fn checkout_scripts_fetch_independent_sources_and_reject_symlink_escape() {
-        use std::process::Command;
         let root = tempfile::tempdir().unwrap();
         let workspace = root.path().join("workspace");
         std::fs::create_dir(&workspace).unwrap();
@@ -275,7 +301,7 @@ mod tests {
                 ],
             ] {
                 assert!(
-                    Command::new("git")
+                    fixture_command("git")
                         .current_dir(&repo)
                         .args(args)
                         .status()
@@ -288,7 +314,7 @@ mod tests {
                 path: name.into(),
                 ..Default::default()
             };
-            let output = Command::new("sh")
+            let output = checkout_shell()
                 .arg("-c")
                 .arg(checkout_node_script(&binding))
                 .current_dir(&workspace)
@@ -321,7 +347,7 @@ mod tests {
             ..Default::default()
         };
         let run = |binding: &crate::pipelines::actions::CheckoutBinding| {
-            Command::new("sh")
+            checkout_shell()
                 .arg("-c")
                 .arg(checkout_node_script(binding))
                 .current_dir(&workspace)
@@ -359,7 +385,7 @@ mod tests {
                 path: "outside".into(),
                 ..Default::default()
             };
-            let output = Command::new("sh")
+            let output = checkout_shell()
                 .arg("-c")
                 .arg(checkout_node_script(&binding))
                 .current_dir(&workspace)

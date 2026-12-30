@@ -24,7 +24,7 @@ pub struct GitShell {
 }
 
 /// `C:/Program Files/Git/mingw64/libexec/git-core` -> `C:/Program Files/Git/bin/sh.exe`.
-fn sh_from_exec_path(exec_path: &str) -> Option<String> {
+pub(crate) fn sh_from_exec_path(exec_path: &str) -> Option<String> {
     let path = exec_path.trim().replace('\\', "/");
     let (prefix, _) = path.rsplit_once("/libexec/git-core")?;
     let (root, _) = prefix.trim_end_matches('/').rsplit_once('/')?;
