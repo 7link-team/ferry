@@ -152,37 +152,7 @@ fi
 mod tests {
     use super::super::tests::test_job;
     use super::*;
-    use std::process::Command;
-
-    fn fixture_command(program: &str) -> Command {
-        #[allow(unused_mut)]
-        let mut command = Command::new(program);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
-        command
-    }
-
-    fn checkout_shell() -> Command {
-        #[cfg(windows)]
-        {
-            let output = fixture_command("git")
-                .arg("--exec-path")
-                .output()
-                .expect("checkout tests require Git for Windows");
-            assert!(output.status.success(), "git --exec-path failed");
-            let exec_path = String::from_utf8(output.stdout).expect("Git exec path is not UTF-8");
-            let sh = crate::hosts::windows_shell::sh_from_exec_path(&exec_path)
-                .expect("checkout tests require the sh.exe from Git for Windows");
-            fixture_command(&sh)
-        }
-        #[cfg(not(windows))]
-        {
-            fixture_command("sh")
-        }
-    }
+    use crate::hosts::windows_shell::test_support::{fixture_command, fixture_shell};
 
     #[test]
     fn worker_receives_standard_dependency_for_manual_gate() {
@@ -258,7 +228,7 @@ mod tests {
         let script = format!(
             "{auth}\nprintf 'protocol=https\\nhost=fixture.invalid\\n\\n' | git -c core.askPass= credential fill\n"
         );
-        let mut command = checkout_shell();
+        let mut command = fixture_shell();
         command
             .args(["-c", &script])
             .current_dir(&workspace)
@@ -314,7 +284,7 @@ mod tests {
                 path: name.into(),
                 ..Default::default()
             };
-            let output = checkout_shell()
+            let output = fixture_shell()
                 .arg("-c")
                 .arg(checkout_node_script(&binding))
                 .current_dir(&workspace)
@@ -347,7 +317,7 @@ mod tests {
             ..Default::default()
         };
         let run = |binding: &crate::pipelines::actions::CheckoutBinding| {
-            checkout_shell()
+            fixture_shell()
                 .arg("-c")
                 .arg(checkout_node_script(binding))
                 .current_dir(&workspace)
@@ -385,7 +355,7 @@ mod tests {
                 path: "outside".into(),
                 ..Default::default()
             };
-            let output = checkout_shell()
+            let output = fixture_shell()
                 .arg("-c")
                 .arg(checkout_node_script(&binding))
                 .current_dir(&workspace)

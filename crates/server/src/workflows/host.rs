@@ -696,17 +696,36 @@ pub(super) fn git_script(operation: &str, params: &Value) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hosts::windows_shell::test_support::{fixture_command, fixture_shell};
     use sea_orm::{ColumnTrait, ConnectionTrait, IntoActiveModel, QueryFilter};
+
+    fn git_fixture_directory(path: &std::path::Path) -> String {
+        #[cfg(windows)]
+        {
+            let output = fixture_shell()
+                .args(["-c", "cygpath -u -- \"$1\"", "ferry-test"])
+                .arg(path)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        }
+        #[cfg(not(windows))]
+        {
+            path.to_string_lossy().into_owned()
+        }
+    }
 
     #[test]
     fn command_inputs_are_data_and_unsupported_shells_are_rejected() {
         let value = "$(printf INJECTED); 'quoted'\nnext line";
         let params = json!({"command":"printf '%s' \"$FERRY_INPUT_MESSAGE\"", "shell":"sh", "input_env":{"MESSAGE":value}, "input_assets":{}});
         let script = command_script(&params).unwrap();
-        let output = std::process::Command::new("sh")
-            .args(["-c", &script])
-            .output()
-            .unwrap();
+        let output = fixture_shell().args(["-c", &script]).output().unwrap();
         assert!(output.status.success());
         assert_eq!(String::from_utf8(output.stdout).unwrap(), value);
         for patch in [
@@ -728,7 +747,6 @@ mod tests {
         use std::{
             io::{Read, Write},
             net::TcpListener,
-            process::Command,
         };
         let temp = tempfile::tempdir().unwrap();
         let private = temp.path().join("private");
@@ -778,7 +796,7 @@ mod tests {
             git_script("remote_refs", &json!({"url":url,"auth_mode":"anonymous"})).unwrap(),
         )
         .unwrap();
-        let output = Command::new("sh")
+        let output = fixture_shell()
             .arg(&script)
             .env("HOME", &poison)
             .output()
@@ -789,7 +807,7 @@ mod tests {
         let root = temp.path().join("repo");
         std::fs::create_dir(&root).unwrap();
         assert!(
-            Command::new("git")
+            fixture_command("git")
                 .arg("init")
                 .arg(&root)
                 .output()
@@ -798,7 +816,7 @@ mod tests {
                 .success()
         );
         assert!(
-            Command::new("git")
+            fixture_command("git")
                 .arg("-C")
                 .arg(&root)
                 .args([
@@ -811,18 +829,9 @@ mod tests {
                 .status
                 .success()
         );
-        let directory = if cfg!(windows) {
-            let out = Command::new("cygpath")
-                .arg("-u")
-                .arg(&root)
-                .output()
-                .unwrap();
-            String::from_utf8(out.stdout).unwrap().trim().to_owned()
-        } else {
-            root.to_string_lossy().into_owned()
-        };
+        let directory = git_fixture_directory(&root);
         std::fs::write(&script,git_script("fetch",&json!({"url":"https://example.invalid/repo.git","directory":directory,"auth_mode":"anonymous"})).unwrap()).unwrap();
-        let output = Command::new("sh").arg(&script).output().unwrap();
+        let output = fixture_shell().arg(&script).output().unwrap();
         assert!(!output.status.success());
         assert!(!String::from_utf8_lossy(&output.stderr).contains("PRIVATE_LOCAL_TOKEN"));
     }
@@ -1105,12 +1114,11 @@ mod tests {
 
     #[test]
     fn git_generated_scripts_execute_a_real_local_repository_lifecycle() {
-        use std::process::Command;
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("repository with spaces");
         std::fs::create_dir(&root).unwrap();
         let run = |args: &[&str]| {
-            let out = Command::new("git")
+            let out = fixture_command("git")
                 .args(args)
                 .current_dir(&root)
                 .output()
@@ -1126,21 +1134,11 @@ mod tests {
         run(&["config", "core.autocrlf", "false"]);
         run(&["config", "user.name", "Fixture"]);
         run(&["config", "user.email", "fixture@example.invalid"]);
-        let directory = if cfg!(windows) {
-            let out = Command::new("cygpath")
-                .arg("-u")
-                .arg(&root)
-                .output()
-                .unwrap();
-            assert!(out.status.success());
-            String::from_utf8(out.stdout).unwrap().trim().to_owned()
-        } else {
-            root.to_string_lossy().into_owned()
-        };
+        let directory = git_fixture_directory(&root);
         let apply = |op: &str, mut params: Value| {
             params["directory"] = json!(directory);
             let script = git_script(op, &params).unwrap();
-            let out = Command::new("sh")
+            let out = fixture_shell()
                 .args(["-c", &script])
                 .current_dir(&root)
                 .output()

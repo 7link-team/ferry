@@ -24,7 +24,7 @@ pub struct GitShell {
 }
 
 /// `C:/Program Files/Git/mingw64/libexec/git-core` -> `C:/Program Files/Git/bin/sh.exe`.
-pub(crate) fn sh_from_exec_path(exec_path: &str) -> Option<String> {
+fn sh_from_exec_path(exec_path: &str) -> Option<String> {
     let path = exec_path.trim().replace('\\', "/");
     let (prefix, _) = path.rsplit_once("/libexec/git-core")?;
     let (root, _) = prefix.trim_end_matches('/').rsplit_once('/')?;
@@ -200,6 +200,41 @@ impl HostChannel for GitShell {
 
     async fn delete_file(&self, path: &str) -> Result<()> {
         self.inner.delete_file(path).await
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::process::Command;
+
+    pub(crate) fn fixture_command(program: &str) -> Command {
+        #[allow(unused_mut)]
+        let mut command = Command::new(program);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        command
+    }
+
+    pub(crate) fn fixture_shell() -> Command {
+        #[cfg(windows)]
+        {
+            let output = fixture_command("git")
+                .arg("--exec-path")
+                .output()
+                .expect("shell fixtures require Git for Windows");
+            assert!(output.status.success(), "git --exec-path failed");
+            let exec_path = String::from_utf8(output.stdout).expect("Git exec path is not UTF-8");
+            let sh = super::sh_from_exec_path(&exec_path)
+                .expect("shell fixtures require the sh.exe from Git for Windows");
+            fixture_command(&sh)
+        }
+        #[cfg(not(windows))]
+        {
+            fixture_command("sh")
+        }
     }
 }
 
