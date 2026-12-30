@@ -519,7 +519,8 @@ async function mixedRaft(registryPort, next, oldImage, targetImage, targetNode) 
     const raft = () => primary.status().node.failover;
     const readState = (host, ...parts) => host.call('cat', join(host.state, ...parts));
     const node = JSON.parse(readState(primary, 'cluster', 'node.json'));
-    const setup = readState(primary, 'setup-link');
+    const token = await until(() => readState(primary, 'setup-link').match(/#setup=(\w{64})/)?.[1],
+      'the three-host cluster writes the setup link', 60);
     const session = new Session(443, node.certificates.ca, primary.ip);
     await until(async () => {
       const reply = await session.send('GET', '/api/ready');
@@ -527,7 +528,7 @@ async function mixedRaft(registryPort, next, oldImage, targetImage, targetNode) 
     }, 'the three-host cluster serves the setup form', 45);
     await session.ok('POST', '/api/setup', {
       name: 'Upgrade administrator', email: 'raft-upgrade@example.test',
-      password: 'Upgrade-test-password', token: setup.match(/#setup=(\w{64})/)[1],
+      password: 'Upgrade-test-password', token,
     });
     for (const host of machines) {
       await until(() => host.status().node?.activation?.state === 'ready', host.name + ' serves Ferry', 180);
@@ -657,7 +658,8 @@ async function protectedUpgrade(next, targetImage, unreadyImage, targetNode) {
         machine.start(args);
         await machine.ready(400);
         setCa(machine.state().certificates.ca);
-        const token = machine.must('cat', `${state}/setup-link`).split('#setup=')[1];
+        const token = await until(() => machine.must('cat', `${state}/setup-link`).match(/#setup=(\w{64})/)?.[1],
+          `${machine.name} writes the setup link`, 60);
         await machine.ok('POST', '/api/setup', { ...person, token });
       } else {
         machine.writeJoinToken(await cluster(first, 'token'));
