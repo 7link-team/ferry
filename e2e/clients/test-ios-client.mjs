@@ -206,7 +206,7 @@ async function listen(server) {
   return server.address().port;
 }
 let base;
-async function testNativeUI(secondURL, phase = 'first') {
+async function testNativeUI(secondURL, phase) {
   // XcodeGen's documented bundle.ui-testing target and scheme test environment:
   // https://github.com/yonaskolb/XcodeGen/blob/master/Docs/ProjectSpec.md
   // A scratch host provides the normal UI-test target dependency. The product
@@ -241,13 +241,18 @@ async function testNativeUI(secondURL, phase = 'first') {
   if (!ownsUIHelpers) for (const id of helperIDs) assert.ok(!Object.hasOwn(applications, id), `Refusing an existing helper installation: ${id}`);
   const resultBundle = `ui-${phase}.xcresult`;
   const logName = `ui-${phase}.log`;
+  const test = {
+    first: 'testFirstConfigurationKeyboardAndServerChange',
+    restore: 'testRestoresChangedAddressAfterProcessRestart',
+    offline: 'testOfflineRestartAllowsAddressChangeAndReconnect',
+  }[phase];
   assert.ok(!existsSync(join(output, resultBundle)), 'Use a fresh --output directory; preserving earlier XCTest results');
   ownsUIHelpers = true;
   const argv = ['test', '-project', join(project, 'ClientAcceptance.xcodeproj'), '-scheme', 'ClientAcceptance',
     '-destination', `platform=iOS Simulator,id=${args.udid}`, '-derivedDataPath', join(scratch, `derived-data-${phase}`),
     '-resultBundlePath', join(output, resultBundle), '-parallel-testing-enabled', 'NO',
     '-maximum-concurrent-test-simulator-destinations', '1', '-disable-concurrent-destination-testing',
-    `-only-testing:ClientAcceptanceTests/ClientAcceptanceTests/${phase === 'first' ? 'testFirstConfigurationKeyboardServerChangeAndRestart' : 'testOfflineRestartAllowsAddressChangeAndReconnect'}`,
+    `-only-testing:ClientAcceptanceTests/ClientAcceptanceTests/${test}`,
     'CODE_SIGNING_ALLOWED=NO'];
   const log = openSync(join(output, logName), 'w');
   try {
@@ -267,7 +272,11 @@ async function testNativeUI(secondURL, phase = 'first') {
   assert.equal(new URL(JSON.parse(readFileSync(prefs, 'utf8')).server_url).href, new URL(secondURL).href,
     'Actual UI server change did not save the second fixture address');
   report.uiAcceptance = 'PASS';
-  record(phase === 'first' ? 'real-first-configuration-keyboard-server-change-and-process-restore' : 'real-offline-address-edit-and-reconnect',
+  record({
+    first: 'real-first-configuration-keyboard-and-server-change',
+    restore: 'real-changed-address-restored-after-process-restart',
+    offline: 'real-offline-address-edit-and-reconnect',
+  }[phase],
     { phase, xcresult: resultBundle, log: logName, savedAddress: secondURL });
 }
 try {
@@ -345,7 +354,11 @@ try {
     report.limitations.push('XCTest explicitly skipped: address typing/change and keyboard acceptance NOT_RUN.');
   } else {
     verifyOwnedContainer();
-    try { await testNativeUI(secondURL); }
+    try {
+      await testNativeUI(secondURL, 'first');
+      launch();
+      await testNativeUI(secondURL, 'restore');
+    }
     catch (error) { report.uiAcceptance = 'FAIL'; throw error; }
   }
   await restartFixture();

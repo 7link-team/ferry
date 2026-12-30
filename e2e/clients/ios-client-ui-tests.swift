@@ -11,9 +11,8 @@ final class ClientAcceptanceTests: XCTestCase {
         let app = XCUIApplication(bundleIdentifier: try XCTUnwrap(env["CLIENT_ACCEPTANCE_BUNDLE_ID"]))
         let previousURL = try XCTUnwrap(env["CLIENT_ACCEPTANCE_URL_A"])
         let nextURL = try XCTUnwrap(env["CLIENT_ACCEPTANCE_URL_B"])
-        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         defer { attach(app, "offline-reconnect-final") }
-        app.launch()
+        app.activate()
         let address = app.webViews.textFields["Server address"].firstMatch
         let open = app.webViews.buttons["Open workspace"].firstMatch
         XCTAssertTrue(address.waitForExistence(timeout: 45))
@@ -30,7 +29,7 @@ final class ClientAcceptanceTests: XCTestCase {
     }
 
     @MainActor
-    func testFirstConfigurationKeyboardServerChangeAndRestart() throws {
+    func testFirstConfigurationKeyboardAndServerChange() throws {
         continueAfterFailure = false
         executionTimeAllowance = 180
         let env = ProcessInfo.processInfo.environment
@@ -39,7 +38,6 @@ final class ClientAcceptanceTests: XCTestCase {
         let secondURL = try XCTUnwrap(env["CLIENT_ACCEPTANCE_URL_B"])
         // The simctl smoke check already launched the installed client into fresh settings.
         let app = XCUIApplication(bundleIdentifier: identifier)
-        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         defer {
             let screenshot = XCTAttachment(screenshot: app.screenshot())
             screenshot.name = "final-native-ui"
@@ -74,9 +72,19 @@ final class ClientAcceptanceTests: XCTestCase {
         open.tap()
         waitForFixture(app)
         app.terminate()
-        app.launch()
+    }
+
+    @MainActor
+    func testRestoresChangedAddressAfterProcessRestart() throws {
+        continueAfterFailure = false
+        executionTimeAllowance = 180
+        let env = ProcessInfo.processInfo.environment
+        let app = XCUIApplication(bundleIdentifier: try XCTUnwrap(env["CLIENT_ACCEPTANCE_BUNDLE_ID"]))
+        let secondURL = try XCTUnwrap(env["CLIENT_ACCEPTANCE_URL_B"])
+        app.activate()
         waitForFixture(app)
         settings(app)
+        let address = app.webViews.textFields["Server address"].firstMatch
         XCTAssertEqual(normalize(address.value as? String ?? ""), normalize(secondURL), "User's changed URL did not survive process restart")
         XCTAssertTrue(address.isHittable)
         attach(app, "changed-address-restored")
