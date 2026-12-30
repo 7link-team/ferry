@@ -91,16 +91,16 @@ impl Consensus {
             let applied = self.disk.applied()?;
             let membership = applied.membership.membership();
             let configs = membership.get_joint_config();
-            ensure!(
-                configs.len() == 1
-                    && configs[0].len() == 3
-                    && barriers.iter().all(|barrier| {
-                        configs[0].contains(&barrier.primary.copy.member_id)
-                            && configs[0].contains(&barrier.standby.copy.member_id)
-                    }),
-                "{}",
-                super::i18n::text("runner.protectNeedsThree")
-            );
+            let valid = configs.len() == 1
+                && configs[0].len() == 3
+                && barriers.iter().all(|barrier| {
+                    configs[0].contains(&barrier.primary.copy.member_id)
+                        && configs[0].contains(&barrier.standby.copy.member_id)
+                });
+            if !valid {
+                tracing::warn!(?configs, "Raft membership rejected the protection barriers");
+                anyhow::bail!("{}", super::i18n::text("runner.protectNeedsThree"));
+            }
         }
         Ok(())
     }

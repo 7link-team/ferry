@@ -273,7 +273,48 @@ pub(super) async fn request_protection(store: &Store, status: &Status) -> anyhow
         "{}",
         crate::cluster::i18n::text("clusterReplacementBusy")
     );
+    let consensus = store.consensus().context("Raft is unavailable")?;
+    let ready = |applied: &super::store::Applied| {
+        let configs = applied.membership.membership().get_joint_config();
+        applied.record.epoch == status.record.epoch
+            && configs.len() == 1
+            && configs.first() == Some(&status.voters)
+    };
+    let applied = consensus.disk.applied()?;
+    if !ready(&applied) {
+        let configs = applied.membership.membership().get_joint_config();
+        // Membership changes need the same maintenance lock as the actuator.
+        tracing::info!(
+            ?configs,
+            "Waiting for Raft membership before protecting the database"
+        );
+        tokio::time::timeout(QUERY, async {
+            loop {
+                let applied = consensus.disk.applied()?;
+                ensure!(
+                    applied.record.epoch <= status.record.epoch,
+                    "{}",
+                    crate::cluster::i18n::text("runner.switchInProgress")
+                );
+                if ready(&applied) {
+                    return anyhow::Ok(());
+                }
+                tokio::time::sleep(TICK).await;
+            }
+        })
+        .await
+        .context(crate::cluster::i18n::text("runner.protectNeedsThree"))??;
+    }
     let mut pending = store.protect.lock().await;
+    let record = consensus.record()?;
+    ensure!(
+        record.epoch == status.record.epoch,
+        "{}",
+        crate::cluster::i18n::text("runner.switchInProgress")
+    );
+    if record.protected {
+        return Ok(());
+    }
     ensure!(
         pending.is_none(),
         "{}",
