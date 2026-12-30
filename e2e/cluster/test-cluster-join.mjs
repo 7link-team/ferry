@@ -229,7 +229,9 @@ try {
     const body = { command: 'hostname', timeout_seconds: 20 };
     const answer = waitForRunner
       ? await until(async () => {
-        const response = await via.send('POST', path, body, session);
+        // A lost response cannot establish whether the command started.
+        const response = await via.send('POST', path, body, session).catch(error => ({ requestError: error }));
+        if ('requestError' in response) return response;
         const reason = response.json?.error;
         const disconnected = reason === `The agent on host "${machine.name}" is disconnected. Check that ferry-runner is running.`;
         const ownerUnavailable = reason === 'The service owning this node connection is unavailable. Reopen the session after the agent reconnects.';
@@ -237,6 +239,7 @@ try {
         return response;
       }, `${machine.name} accepts commands through ${via.name}`, 90)
       : await via.ok('POST', path, body, session);
+    if ('requestError' in answer) throw answer.requestError;
     assert(answer.status >= 200 && answer.status < 300, `${via.name} POST ${path}: ${answer.status} ${answer.text}`);
     assert(answer.text.includes(machine.name), answer.text);
   };
@@ -347,7 +350,9 @@ try {
   docker('stop', '--time', '20', two.name);
   docker('restart', '--time', '20', three.name);
   await three.ready();
-  await until(async () => command(three, three, await login(three)).then(() => true), 'it does not need the one it joined through', 90);
+  await three.working();
+  const survivingSession = await login(three);
+  await command(three, three, survivingSession, true);
   const offlineSession = await login(one);
   await until(async () => {
     const { json } = await one.ok('GET', '/api/platform/machines', undefined, offlineSession);
