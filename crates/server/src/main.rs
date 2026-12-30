@@ -329,10 +329,39 @@ fn main() -> anyhow::Result<()> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
-        .block_on(Box::pin(serve(cfg)))
+        .block_on(Box::pin(run(cfg)))
 }
 
-async fn serve(mut cfg: Config) -> anyhow::Result<()> {
+async fn run(cfg: Config) -> anyhow::Result<()> {
+    if !cfg.cluster_managed || cfg.cluster_link.is_none() || cfg.command.is_some() {
+        return Box::pin(serve(cfg, None)).await;
+    }
+
+    // A route can reopen while a fresh process is still initializing through
+    // an earlier connection. Exit a stalled startup so Docker can restart it.
+    let (ready, started) = tokio::sync::oneshot::channel();
+    let mut server = Box::pin(serve(cfg, Some(ready)));
+    tokio::select! {
+        biased;
+        result = &mut server => result,
+        startup = tokio::time::timeout(Duration::from_secs(60), started) => {
+            if startup.is_err() {
+                anyhow::bail!("Managed cluster server did not finish startup within 60 seconds");
+            }
+            server.await
+        }
+    }
+}
+
+async fn serve(
+    mut cfg: Config,
+    startup: Option<tokio::sync::oneshot::Sender<()>>,
+) -> anyhow::Result<()> {
+    let started = || {
+        if let Some(startup) = startup {
+            let _ = startup.send(());
+        }
+    };
     let update_channels =
         client_updates::channels(&cfg.client_updates_channels).map_err(anyhow::Error::msg)?;
     let updates = Arc::new(client_updates::Service::new(
@@ -403,6 +432,7 @@ async fn serve(mut cfg: Config) -> anyhow::Result<()> {
         let _database_in_use = Box::pin(schema::start(&db, cfg.cluster_managed)).await?;
         let _vault = vault::Vault::open(&cfg.data_dir, cfg.server_mode)?;
         let listener = tokio::net::TcpListener::bind(cfg.bind).await?;
+        started();
         return cluster_maintenance::serve(db, listener, cfg.cluster_member.as_deref()).await;
     }
     let mut db = connect(&cfg).await?;
@@ -421,6 +451,7 @@ async fn serve(mut cfg: Config) -> anyhow::Result<()> {
         Some((cluster_id, false)) => Some(cluster_id),
         Some((cluster_id, true)) if cfg.restore_isolated => {
             let listener = tokio::net::TcpListener::bind(cfg.bind).await?;
+            started();
             return restore::handover(listener, cluster_id).await;
         }
         _ => None,
@@ -489,6 +520,7 @@ async fn serve(mut cfg: Config) -> anyhow::Result<()> {
             vault,
             ids: worker.generator.clone(),
         });
+        started();
         let result = restore::serve(state.clone(), listener, cluster_id).await;
         let _ = heartbeat_stop.send(true);
         heartbeat_task.await?;
@@ -957,6 +989,7 @@ async fn serve(mut cfg: Config) -> anyhow::Result<()> {
         })
         .await
     });
+    started();
     let mut early_result = None;
     // Whether running tasks are interrupted rather than waited for.
     let mut interrupt = false;
