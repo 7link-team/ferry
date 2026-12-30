@@ -2,10 +2,10 @@ use super::*;
 use crate::{
     artifact_store::ArtifactStore,
     content_assets::{DEFAULT_QUOTA, PreparedAsset, Store},
-    entities::ai_chat_files as files,
+    entities::{ai_chat_files as files, content_assets as assets},
 };
 use axum::{
-    extract::{DefaultBodyLimit, Multipart},
+    extract::{DefaultBodyLimit, Multipart, multipart::Field},
     http::HeaderMap,
     response::Response,
 };
@@ -73,45 +73,10 @@ async fn upload_with_receipt(
         .await
         .map_err(|_| invalid())?
         .ok_or_else(invalid)?;
-    if field.name() != Some("file") {
-        return Err(invalid());
-    }
-    let name = field
-        .file_name()
-        .unwrap_or("file")
-        .replace(['/', '\\', '\r', '\n', '\0'], "_");
-    let declared_audio = field
-        .content_type()
-        .is_some_and(|mime| mime.split(';').next() == Some("audio/webm"));
-    if name.is_empty() || name.len() > 255 || name.chars().any(char::is_control) {
-        return Err(invalid());
-    }
-    // MIME comes from a bounded extension mapping, never arbitrary browser headers.
-    let guessed = mime_guess::from_path(&name)
-        .first_or_octet_stream()
-        .essence_str()
-        .to_owned();
-    let mime = match guessed.as_str() {
-        "video/webm" if declared_audio => "audio/webm".to_owned(),
-        "image/svg+xml" | "text/html" | "application/xhtml+xml" => {
-            "application/octet-stream".to_owned()
-        }
-        _ => guessed,
-    };
     let backend = ArtifactStore::for_state(&s).await?;
     let storage = store(&s, &backend);
-    use futures::TryStreamExt;
-    let reader = Box::pin(field.map_err(|_| invalid()));
-    let asset = storage
-        .stage_stream(
-            c.workspace_id,
-            reader,
-            &mime,
-            0,
-            "conversation-upload",
-            scope.user.id.into(),
-        )
-        .await?;
+    let (name, mime, asset) =
+        stage_upload(&storage, c.workspace_id, scope.user.id.into(), field).await?;
     let prepared = storage.prepare(c.workspace_id, asset.id).await?;
     let tx = crate::variables::transaction(&s, c.workspace_id.into()).await?;
     let scope = if receipt.is_some() {
@@ -159,6 +124,134 @@ async fn upload_with_receipt(
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(view(&file))))
 }
+async fn stage_upload(
+    storage: &Store<'_>,
+    workspace: i64,
+    actor: i64,
+    field: Field<'_>,
+) -> Result<(String, String, assets::Model)> {
+    if field.name() != Some("file") {
+        return Err(invalid());
+    }
+    let name = field
+        .file_name()
+        .unwrap_or("file")
+        .replace(['/', '\\', '\r', '\n', '\0'], "_");
+    let declared_audio = field
+        .content_type()
+        .is_some_and(|mime| mime.split(';').next() == Some("audio/webm"));
+    if name.is_empty() || name.len() > 255 || name.chars().any(char::is_control) {
+        return Err(invalid());
+    }
+    // MIME comes from a bounded extension mapping, never arbitrary browser headers.
+    let guessed = mime_guess::from_path(&name)
+        .first_or_octet_stream()
+        .essence_str()
+        .to_owned();
+    let mime = match guessed.as_str() {
+        "video/webm" if declared_audio => "audio/webm".to_owned(),
+        "image/svg+xml" | "text/html" | "application/xhtml+xml" => {
+            "application/octet-stream".to_owned()
+        }
+        _ => guessed,
+    };
+    use futures::TryStreamExt;
+    let reader = Box::pin(field.map_err(|_| invalid()));
+    let asset = storage
+        .stage_stream(workspace, reader, &mime, 0, "conversation-upload", actor)
+        .await?;
+    Ok((name, mime, asset))
+}
+
+pub(super) struct ExternalUpload {
+    backend: ArtifactStore,
+    row: files::Model,
+}
+
+impl ExternalUpload {
+    pub(super) async fn stage(
+        s: &AppState,
+        room: &conversations::Model,
+        field: Field<'_>,
+    ) -> Result<Self> {
+        let backend = ArtifactStore::for_state(s).await?;
+        let (name, mime, asset) =
+            stage_upload(&store(s, &backend), room.workspace_id, 0, field).await?;
+        Ok(Self {
+            backend,
+            row: files::Model {
+                id: s.next_id()?.into(),
+                workspace_id: room.workspace_id,
+                conversation_id: room.id,
+                owner_id: 0,
+                asset_id: asset.id,
+                size: asset.size,
+                name,
+                mime,
+                created_at: db::now(),
+            },
+        })
+    }
+
+    pub(super) async fn prepare(&self, s: &AppState) -> Result<PreparedAsset> {
+        store(s, &self.backend)
+            .prepare(self.row.workspace_id, self.row.asset_id)
+            .await
+    }
+
+    pub(super) fn attachment(&self) -> Attachment {
+        Attachment {
+            name: self.row.name.clone(),
+            file_id: Some(self.row.id.into()),
+            mime: self.row.mime.clone(),
+            size: self.row.size as u64,
+            ..Attachment::default()
+        }
+    }
+
+    pub(super) async fn matches(
+        &self,
+        conn: &impl ConnectionTrait,
+        previous: &[Attachment],
+    ) -> Result<bool> {
+        let [attachment] = previous else {
+            return Ok(false);
+        };
+        let Some(file_id) = attachment.file_id else {
+            return Ok(false);
+        };
+        let file = files::Entity::find_by_id(file_id)
+            .filter(files::Column::ConversationId.eq(self.row.conversation_id))
+            .one(conn)
+            .await?;
+        Ok(file.is_some_and(|file| {
+            file.asset_id == self.row.asset_id
+                && file.name == self.row.name
+                && file.mime == self.row.mime
+        }))
+    }
+
+    pub(super) async fn attach(
+        &self,
+        s: &AppState,
+        tx: &sea_orm::DatabaseTransaction,
+        prepared: &PreparedAsset,
+    ) -> Result<()> {
+        prepared
+            .attach(
+                &store(s, &self.backend),
+                tx,
+                "conversation_file",
+                self.row.id,
+            )
+            .await?;
+        files::Entity::insert(self.row.clone().into_active_model())
+            .exec(tx)
+            .await?;
+        Ok(())
+    }
+}
+
 pub(super) struct PreparedFiles {
     backend: ArtifactStore,
     rows: Vec<files::Model>,

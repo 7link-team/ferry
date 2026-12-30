@@ -1,6 +1,6 @@
 /** Exercise group Webhook and delete controls through Chromium and the real server. */
 import assert from 'node:assert/strict';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { acceptance, wait } from '../lib/conversation-stream.mjs';
 import { evidence } from '../lib/env.mjs';
@@ -8,6 +8,9 @@ import { evidence } from '../lib/env.mjs';
 const title = 'Webhook acceptance group';
 const identityName = 'Fixture integration';
 const event = { event_id: 'acceptance-ready', kind: 'status', text: 'Integration ready' };
+const fileEvent = { event_id: 'acceptance-report', kind: 'message', text: '' };
+const fileName = 'webhook-report.txt';
+const fileContents = 'Webhook attachment acceptance sample.\n';
 const output = await evidence('conversation-details-ui');
 
 const button = (within, name) => within.getByRole('button', { name, exact: true });
@@ -98,9 +101,22 @@ await acceptance(async ({ api, auth, root, origin, agent, member, pageFor }) => 
   const credentials = `${identities}/${identity}/credentials`;
   const grant = `${grants}/${identity}`;
   const ingress = `/external-agents/${identity}/rooms/${group.id}/events`;
+  const fileIngress = `/external-agents/${identity}/rooms/${group.id}/files`;
   const deliver = (credential, expect, path = ingress, data = event) => request(path, {
     headers: { Authorization: `Bearer ${credential}` }, method: 'POST', data, expect,
   });
+  async function deliverFile(credential, expect, contents = fileContents, path = fileIngress) {
+    const body = new FormData();
+    body.append('event', JSON.stringify(fileEvent));
+    body.append('file', new Blob([contents], { type: 'text/plain' }), fileName);
+    const response = await fetch(`${origin}/api${path}`, {
+      method: 'POST', headers: { Authorization: `Bearer ${credential}`, 'X-Ferry-Request': '1' },
+      body, signal: AbortSignal.timeout(5000),
+    });
+    assert.equal(response.status, expect, `POST ${path}`);
+    if (response.ok) return response.json();
+    await response.body?.cancel();
+  }
 
   await request(grant, { headers: readerAuth, method: 'PUT', expect: 403 });
   await request(grant, { headers: managerAuth, method: 'PUT', expect: 404 });
@@ -109,6 +125,7 @@ await acceptance(async ({ api, auth, root, origin, agent, member, pageFor }) => 
   await request(`${privatePath}/external-agents/${identity}`, { headers: auth, method: 'PUT', expect: 404 });
   await request(`/workspaces/${other.id}/external-agents/${identity}/credentials`, { headers: auth, method: 'POST', expect: 404 });
   await deliver(token, 404);
+  await deliverFile(token, 404);
 
   await button(integration, 'Allow in this chat').click();
   const removeAccess = button(integration, 'Remove from this chat');
@@ -123,6 +140,10 @@ await acceptance(async ({ api, auth, root, origin, agent, member, pageFor }) => 
   const received = await deliver(token, 200);
   assert.deepEqual(await deliver(token, 200), received);
   await deliver(token, 404, `/external-agents/${identity}/rooms/${privateChat.id}/events`);
+  const file = await deliverFile(token, 200);
+  assert.deepEqual(await deliverFile(token, 200), file);
+  await deliverFile(token, 409, 'Different contents');
+  await deliverFile(token, 404, fileContents, `/external-agents/${identity}/rooms/${privateChat.id}/files`);
 
   await button(integration, 'Issue a new token').click();
   const rotated = await wait('new Webhook credential displayed', async () => {
@@ -130,6 +151,7 @@ await acceptance(async ({ api, auth, root, origin, agent, member, pageFor }) => 
     return /^[a-f0-9]{64}$/.test(value) && value !== token && value;
   });
   await deliver(token, 401);
+  await deliverFile(token, 401);
   await deliver(rotated, 200);
   token = rotated;
 
@@ -138,6 +160,7 @@ await acceptance(async ({ api, auth, root, origin, agent, member, pageFor }) => 
   assert.deepEqual((await api(grants)).items, []);
   assert.equal((await api(identities)).items.find(item => item.id === identity)?.active, true);
   await deliver(token, 404);
+  await deliverFile(token, 404);
 
   await button(integration, 'Revoke token').click();
   await tokenField.waitFor({ state: 'detached' });
@@ -169,6 +192,21 @@ await acceptance(async ({ api, auth, root, origin, agent, member, pageFor }) => 
   const preserved = await request(groupPath, { headers: readerAuth });
   assert(preserved.members.some(person => person.id === reader.id));
   assert.equal(preserved.messages.filter(message => message.id === received.message_id && message.prompt === event.text).length, 1);
+  const [fileMessage] = preserved.messages.filter(message => message.id === file.message_id);
+  assert.equal(fileMessage?.attachments.length, 1);
+  const [attachment] = fileMessage.attachments;
+  assert.equal(attachment.name, fileName);
+  const filePath = `${groupPath}/files/${attachment.file_id}`;
+  await request(filePath, { headers: outsiderAuth, expect: 404 });
+  await request(`${privatePath}/files/${attachment.file_id}`, { headers: auth, expect: 404 });
+  await button(readerDetails, 'Cancel').click();
+  const download = readerPage.waitForEvent('download');
+  await readerPage.getByRole('link', { name: `Download ${fileName}`, exact: true }).click();
+  const downloaded = await download;
+  assert.equal(downloaded.suggestedFilename(), fileName);
+  await downloaded.saveAs(join(output, fileName));
+  assert.equal(await readFile(join(output, fileName), 'utf8'), fileContents);
+  await readerPage.screenshot({ path: join(output, 'webhook-attachment.png') });
   assert.deepEqual((await api(grants)).items.map(item => item.id), [identity]);
   await button(details, 'Cancel').click();
   await groupLink(page).waitFor();
@@ -193,7 +231,10 @@ await acceptance(async ({ api, auth, root, origin, agent, member, pageFor }) => 
   await writeFile(join(output, 'report.json'), JSON.stringify({
     web_path: `/en-US${groupPath}`, api_path: `/api${groupPath}`, ingress_path: `/api${ingress}`,
     sample_event: event, message_id: received.message_id,
+    file_ingress_path: `/api${fileIngress}`, file_path: `/api${filePath}`, sample_file: fileEvent,
     checks: ['private and read-only controls hidden', 'access scoped to owned groups', 'duplicate event deduplicated',
+      'multipart replay deduplicated and changed bytes rejected',
+      'member downloaded exact attachment bytes, outside member and wrong room rejected',
       'rotated and revoked credentials rejected', 'removed room access rejected', 'cancel preserved the group',
       'confirmation removed group and ingress for all members'],
   }, null, 2));

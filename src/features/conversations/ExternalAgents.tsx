@@ -116,6 +116,9 @@ function ExternalAgentAccess({ workspace, room, endpoint }: Props) {
         <Input aria-label={t("externalAgentToken")} className="min-h-11" readOnly value={issued.token} onFocus={event => event.currentTarget.select()} autoComplete="off" />
         <code className="block [overflow-wrap:anywhere]">POST /api/external-agents/{issued.agent.id}/rooms/{room}/events</code>
         <code className="block [overflow-wrap:anywhere]">{'{ "event_id": "1", "kind": "message", "text": "…" }'}</code>
+        <p>{t("externalFileHelp")}</p>
+        <code className="block [overflow-wrap:anywhere]">POST /api/external-agents/{issued.agent.id}/rooms/{room}/files</code>
+        <p>{t("externalFileRequest")}</p>
       </div>}
     </>}
     {error && <InlineAlert>{error}</InlineAlert>}
