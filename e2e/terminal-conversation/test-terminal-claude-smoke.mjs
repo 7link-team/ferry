@@ -1,7 +1,7 @@
 /**
  * npm run e2e -- terminal-claude-smoke
  * npm run e2e -- terminal-claude-smoke -- --real-approval
- * npm run e2e -- terminal-claude-smoke -- --measure N [--case NAME]
+ * npm run e2e -- terminal-claude-smoke -- --measure N [--case NAME] [--build-sha SHA]
  * npm run e2e -- terminal-claude-smoke -- --node-change --measure 1
  * npm run e2e -- terminal-claude-smoke -- --node-change --measure 20
  * npm run e2e -- terminal-claude-smoke -- --android-device SERIAL --android-apk DEBUG_SPLIT_APK [--node-change]
@@ -9,6 +9,10 @@
  * Uses a signed-in native Windows x64 Claude Code, one prompt, and the
  * prebuilt terminal-conversation-test Server and Runner. FERRY_BINARY,
  * FERRY_RUNNER_BINARY and FERRY_E2E_OUTPUT select the fixed binaries and lab.
+ * --build-sha records the source revision declared by the artifact producer.
+ * The report hashes the binaries used and identifies the harness separately.
+ * --real-approval verifies a genuine Bash menu that is already waiting when
+ * the second send arrives. The measured `approval` case uses the fault hook.
  * Node change also needs NATS_SERVER_BINARY or nats-server on PATH.
  * Android uses a Tauri debug split APK. Set ANDROID_HOME or ANDROID_SDK_ROOT
  * (or provide ADB and AAPT) and choose a device without the APK's package.
@@ -16,7 +20,7 @@
  * fixture parent while FERRY_E2E_OUTPUT keeps reports and process state separate.
  */
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { access, mkdir, open, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
@@ -26,6 +30,7 @@ import { parseArgs } from 'node:util';
 import { request } from 'playwright';
 import { wait } from '../lib/conversation-stream.mjs';
 import { builtBinary, evidence, freePort, launchBrowser } from '../lib/env.mjs';
+import { sha256File } from './send-evidence.mjs';
 
 function requestId() {
   // Terminal creation requires a fresh UUIDv7 idempotency key.
@@ -56,6 +61,7 @@ async function smoke() {
     'node-change': { type: 'boolean' },
     'android-device': { type: 'string' },
     'android-apk': { type: 'string' },
+    'build-sha': { type: 'string' },
     measure: { type: 'string' },
     case: { type: 'string', multiple: true },
   } });
@@ -71,6 +77,8 @@ async function smoke() {
     assert(Number.isSafeInteger(Number(values.measure)) && Number(values.measure) > 0,
       '--measure requires a positive trial count');
   }
+  if (values['build-sha'] !== undefined) assert.match(values['build-sha'], /^[0-9a-f]{40}$/i,
+    '--build-sha requires a full Git commit SHA');
   assert(process.platform === 'win32' && process.arch === 'x64', 'Windows x64 is required');
   const evidenceName = android ? `terminal-claude-android-${values['node-change'] ? 'handoff' : 'restart'}` : 'terminal-claude-smoke';
   const output = await realpath(await evidence(evidenceName));
@@ -94,6 +102,10 @@ async function smoke() {
   if (baseEnv.TERM === 'dumb') delete baseEnv.TERM;
   const logEnv = { ...baseEnv, RUST_LOG: 'ferry_server=info,ferry_runner=info' };
   const report = { result: 'FAIL', checks: [] };
+  const binaries = {
+    'ferry-server': await realpath(builtBinary('ferry-server')),
+    'ferry-runner': await realpath(builtBinary('ferry-runner')),
+  };
   let owner;
   let browser;
   let page;
@@ -112,6 +124,11 @@ async function smoke() {
   let nodeUnderTest = origin;
 
   async function start(name, args, env, mode = 'w', binary = builtBinary(name)) {
+    const artifact = name === 'ferry-server-b' ? 'ferry-server' : name;
+    if (Object.hasOwn(binaries, artifact)) {
+      binary = binaries[artifact];
+      assert.equal(await sha256File(binary), report.buildEvidence.binarySha256[artifact], `${artifact} changed before launch`);
+    }
     const log = await open(join(output, name + '.log'), mode);
     try {
       // The Android smoke exercises the normal terminal API with release-style binaries.
@@ -176,6 +193,19 @@ async function smoke() {
   }
 
   try {
+    stage = 'bind test artifacts and harness';
+    const harnessDirectory = dirname(fileURLToPath(import.meta.url));
+    const binarySha256 = Object.fromEntries(await Promise.all(Object.entries(binaries).map(async ([name, path]) =>
+      [name, await sha256File(path)])));
+    const harnessFiles = ['test-terminal-claude-smoke.mjs', 'measure-send.mjs', 'send-evidence.mjs'];
+    const harnessSha256 = Object.fromEntries(await Promise.all(harnessFiles.map(async name =>
+      [name, await sha256File(join(harnessDirectory, name))])));
+    report.buildEvidence = {
+      declaredBuildSha: values['build-sha']?.toLowerCase() ?? null,
+      binarySha256,
+      harnessSha: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: harnessDirectory, encoding: 'utf8', windowsHide: true }).trim(),
+      harnessSha256,
+    };
     if (values['node-change']) {
       const { terminalHandoff } = await import('./node-handoff.mjs');
       cluster = terminalHandoff({ root, bindA: bind, start, stop: destroyChild, env: logEnv, records });
@@ -380,9 +410,13 @@ async function smoke() {
       }, { headers: { 'x-terminal-connection': connection } });
       assert.deepEqual(blocked.result, { status: 'not_sent', reason: 'waiting' });
       await page.getByText('The terminal is waiting for your approval.', { exact: true }).waitFor({ timeout: 5_000 });
+      assert.equal(waitingConnection, connection, 'approval waiting state changed viewers');
       const { items } = await api(endpoint + '/messages?limit=100');
       assert(!items.some(item => item.role === 'user' && item.body.includes(blockedPrompt)),
-        'a second chat prompt was typed into a real approval dialog');
+        'the blocked prompt reached native user history');
+      report.approval = { approvalEvidence: 'real_claude_open_menu', trials: 1,
+        requestedTool: 'Bash', waitingBeforeSend: true, receipt: blocked.result, waitingAfterSend: true,
+        blockedPromptAbsentFromNativeHistory: true };
       pass('genuine Claude approval stayed open and blocked a second chat send');
     }
 
@@ -420,8 +454,13 @@ async function smoke() {
       });
       let restart;
       let handoff, active, ownerB;
+      report.measurements = [];
       if (cluster) report.handoffs = [];
       child.on('message', message => {
+        if (message?.scope === 'terminal-measurement') {
+          report.measurements.push(message.summary);
+          return;
+        }
         if (cluster && message?.scope === 'terminal-handoff' && !handoff) {
           handoff = (async () => {
             try {
@@ -493,8 +532,12 @@ async function smoke() {
         })().finally(() => { restart = undefined; });
       });
       try {
-        const [code] = await once(child, 'exit');
+        const [[code]] = await Promise.all([once(child, 'exit'), once(child, 'disconnect')]);
         assert.equal(code, 0, 'terminal send measurement failed');
+        assert(report.measurements.length > 0 && report.measurements.every(entry => entry.trials === Number(values.measure)),
+          'terminal send measurement summaries are incomplete');
+        if (chosen.length) assert.deepEqual(new Set(report.measurements.map(entry => entry.case)), new Set(chosen),
+          'terminal send measurement summaries did not cover the selected cases');
         if (cluster) {
           assert.equal(report.handoffs.length, chosen.length * Number(values.measure), 'incomplete handoff measurements');
           assert(report.handoffs.every(entry => entry.exit === 'job_empty' && !entry.failed_at), 'handoff without exit proof');
@@ -544,6 +587,11 @@ async function smoke() {
     await cleanup('Runner process', () => destroyChild(runner));
     await cleanup('Server process', () => destroyChild(server));
     await cleanup('Server B, gateway and JetStream', () => cluster?.close());
+    if (report.buildEvidence) await cleanup('artifact hashes after execution', async () => {
+      for (const [name, path] of Object.entries(binaries)) {
+        assert.equal(await sha256File(path), report.buildEvidence.binarySha256[name], `${name} changed during the run`);
+      }
+    });
     if ((!runner || runner.exitCode !== null || runner.signalCode !== null)
       && (!server || server.exitCode !== null || server.signalCode !== null)) {
       await cleanup('only this run’s native records', async () => {

@@ -15,6 +15,7 @@ import { parseArgs } from 'node:util';
 import { launchBrowser } from '../lib/env.mjs';
 import { wait } from '../lib/conversation-stream.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
+import { appendNativeUserRows, inspectNativeInputs } from './send-evidence.mjs';
 
 const env = key => process.env[`TERMINAL_MEASURE_${key}`];
 const clusterHandoff = env('NODE_CHANGE_IPC') === '1' && process.connected;
@@ -167,7 +168,8 @@ async function busyQueue(browser, origin, endpoint, socket, post, text, trial) {
       await composer.locator('button[type=submit]').click();
       await bubble(text).getByText(label('terminalChatQueued'), { exact: true }).waitFor({ timeout: 5_000 });
     };
-    const first = await post(randomUUID(), 'Without using tools, write the integers 1 through 1800, one per line.');
+    const primer = 'Without using tools, write the integers 1 through 1800, one per line.';
+    const first = await post(randomUUID(), primer);
     assert.equal(first.result.status, 'sent');
     await socket.busy();
     await page.goto(`${origin}/en-US/workspaces/${encodeURIComponent(env('WORKSPACE'))}/conversations/terminal/${endpoint.split('/').at(-1)}`);
@@ -201,7 +203,11 @@ async function busyQueue(browser, origin, endpoint, socket, post, text, trial) {
     const [reply, followup] = await Promise.all([firstResponse.json(), secondResponse.json()]);
     assert.equal(followup.result.status, 'sent');
     assert.deepEqual(posts, [text, second]);
-    return reply;
+    return { ...reply, nativeQueue: [
+      { text: primer, offset: first.result.line_offset },
+      { text, offset: reply.result.line_offset },
+      { text: second, offset: followup.result.line_offset },
+    ] };
   } finally {
     await context.close();
   }
@@ -327,6 +333,7 @@ async function main() {
   for (const [name, prompt, inject] of selected) {
     const totals = { trials: n, sent: 0, waited: 0, rejected: 0, unconfirmed: 0,
       duplicates: 0, wrongApproval: 0, joinedDraft: 0, missing: 0, failed: 0,
+      contentMismatch: 0, wrongNativeQueue: 0, nativeVerified: 0,
       uncovered: 0, receiptUnavailable: 0, browserRecovered: 0, totalMs: 0, maxMs: 0 };
     for (let trial = 0; trial < n; trial++) {
       let endpoint;
@@ -474,35 +481,43 @@ async function main() {
         const until = performance.now() + (result.status === 'not_sent' || phase === 'after-typing' ? 3_000 : 60_000);
         let cursor;
         let firstSeen;
-        const offsets = new Set();
+        const records = new Map();
+        let native;
         do {
           const page = await request(`${endpoint}/messages?limit=100${cursor ?
             `&line_offset=${cursor.line_offset}&block_no=${cursor.block_no}` : ''}`, undefined, undefined, target);
-          for (const row of page.items) {
-            if (realHandoff && row.role === 'user') assert(!row.body.includes(staleMarker), 'stale input reached native history');
-            if (row.role === 'user' && row.body.includes(marker)) {
-              offsets.add(row.line_offset);
-              if (row.body.includes('draft-ferry-measure ')) totals.joinedDraft++;
-            }
-          }
+          appendNativeUserRows(records, page.items);
           cursor = page.items.at(-1) ?? cursor;
-          if (offsets.size > 1) break;
-          if (offsets.size === 1) firstSeen ??= performance.now();
+          native = inspectNativeInputs(records, marker, text, result.line_offset, reply?.nativeQueue);
+          if (native.count > 1) break;
+          if (native.count === 1 && (!reply?.nativeQueue || records.size >= reply.nativeQueue.length)) {
+            firstSeen ??= performance.now();
+          }
+          if (page.items.length === 100 && performance.now() < until) continue;
+          if (performance.now() >= until || (firstSeen !== undefined && performance.now() >= firstSeen + 3_000)) break;
           await delay(300);
-        } while (performance.now() < until &&
-          (firstSeen === undefined || performance.now() < firstSeen + 3_000));
+        } while (true);
 
-        if (offsets.size > 1) totals.duplicates++;
-        if (realHandoff) assert.equal(offsets.size, phase === 'after-typing' ? 0 : 1, 'handoff record count');
-        if ((result.status === 'sent' && !offsets.size)
-            || (result.status === 'not_sent' && offsets.size)
-            || (phase === 'after-typing' && offsets.size)) totals.missing++;
+        if (native.count > 1) totals.duplicates++;
+        if (native.joinedDraft) totals.joinedDraft++;
+        if (native.contentMismatch) totals.contentMismatch++;
+        if (native.wrongQueue) totals.wrongNativeQueue++;
+        if (result.status === 'sent' && native.count === 1 && !native.contentMismatch && !native.wrongQueue) {
+          totals.nativeVerified++;
+        }
+        if (realHandoff) {
+          assert(![...records.values()].some(body => body.includes(staleMarker)), 'stale input reached native history');
+          assert.equal(native.count, phase === 'after-typing' ? 0 : 1, 'handoff record count');
+        }
+        if ((result.status === 'sent' && !native.count)
+            || (result.status === 'not_sent' && native.count)
+            || (phase === 'after-typing' && native.count)) totals.missing++;
         if (name === 'slash' && result.reason !== 'slash'
             || name === 'draft' && result.reason !== 'draft'
             || name === 'echo-failure' && result.reason !== 'echo'
             || name === 'approval' && result.reason !== 'waiting'
-            || name === 'busy' && (result.status !== 'sent' || !offsets.size)) totals.failed++;
-        if (!inject && name !== 'slash' && !offsets.size
+            || name === 'busy' && (result.status !== 'sent' || !native.count)) totals.failed++;
+        if (!inject && name !== 'slash' && !native.count
             && !(name.startsWith('at-') && result.reason === 'echo')) totals.failed++;
       } catch (error) {
         totals.failed++;
@@ -549,9 +564,13 @@ async function main() {
         totals.maxMs = Math.max(totals.maxMs, ms);
       }
     }
-    console.log(JSON.stringify({ case: name, approvalEvidence: name === 'approval' ? 'synthetic_hook' : undefined, ...totals }));
+    const summary = { case: name, approvalEvidence: name === 'approval' ? 'synthetic_hook' : undefined, ...totals };
+    console.log(JSON.stringify(summary));
+    if (process.connected) await new Promise((resolve, reject) => {
+      process.send({ scope: 'terminal-measurement', summary }, error => error ? reject(error) : resolve());
+    });
     if (totals.failed || totals.uncovered || totals.duplicates || totals.wrongApproval ||
-        totals.joinedDraft || totals.missing) process.exitCode = 1;
+        totals.joinedDraft || totals.missing || totals.contentMismatch || totals.wrongNativeQueue) process.exitCode = 1;
   }
   } finally { await browser.close(); }
 }
