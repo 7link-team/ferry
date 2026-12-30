@@ -374,6 +374,13 @@ async fn work(
     available(&s.db, &scope, c.agent_id.into()).await?;
     let (mut session, mut history, anthropic) = load(s, row, c, owner).await?;
     if history.turn_id != row.id {
+        if crate::entities::ai_turn_retries::Entity::find_by_id(row.id)
+            .one(&s.db)
+            .await?
+            .is_some()
+        {
+            return Err(conflict());
+        }
         // Never silently replay a tool which may have crossed the side-effect boundary.
         for pending in std::mem::take(&mut history.pending) {
             if let Some(result) =
@@ -417,7 +424,10 @@ async fn work(
                     }
                     Err(_) => history.messages.push(json!({"role":"user","content":"The preceding model request returned an unusable response, retained in the private call journal. No request was retried."})),
                 }
-            } else {
+            } else if !matches!(
+                recorded,
+                crate::workflows::ai::ConversationOutcome::Rejected
+            ) {
                 if let Some(previous) = previous {
                     crate::workflows::ai::conversation_interrupted(s, &previous).await?;
                 }
@@ -676,11 +686,29 @@ pub(super) async fn execute(
             }
         }
     };
+    let mut retry_deadline = None;
     let result = async {
         let resources = crate::accounts::resource_policy::load(&s.db).await?;
+        use crate::entities::ai_turn_retries;
+        retry_deadline = match ai_turn_retries::Entity::find_by_id(row.id)
+            .one(&s.db)
+            .await?
+        {
+            Some(retry) => retry.deadline_at,
+            None => resources.task_timeout_seconds.map(|seconds| {
+                let milliseconds = i64::try_from(seconds.saturating_mul(1000)).unwrap_or(i64::MAX);
+                db::now().saturating_add(milliseconds)
+            }),
+        };
+        if retry_deadline.is_some_and(|end| end <= db::now()) {
+            return Err(error(StatusCode::GATEWAY_TIMEOUT, "workflow.aiTimeout"));
+        }
         let deadline = async {
-            match resources.task_timeout_seconds {
-                Some(seconds) => tokio::time::sleep(std::time::Duration::from_secs(seconds)).await,
+            match retry_deadline {
+                Some(end) => {
+                    let milliseconds = end.saturating_sub(db::now()).max(0) as u64;
+                    tokio::time::sleep(std::time::Duration::from_millis(milliseconds)).await;
+                }
                 None => std::future::pending().await,
             }
         };
@@ -694,6 +722,21 @@ pub(super) async fn execute(
     }
     .await;
     if let Err(error) = result {
+        match Box::pin(super::retries::defer(
+            &s,
+            &row,
+            &owner,
+            &error,
+            retry_deadline,
+        ))
+        .await
+        {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(cause) => {
+                tracing::warn!(turn = row.id, %cause, "could not schedule conversation retry")
+            }
+        }
         crate::workflows::ai::conversation_interrupted(&s, &row).await?;
         // API contexts survive failure/cancellation; only current-turn state changes.
         let (tx, mut current, mut room) = run::leased(&s, &row, &owner).await?;
@@ -827,6 +870,17 @@ mod tests {
     async fn upstream(
         responses: Vec<Value>,
     ) -> (String, tokio::task::JoinHandle<()>, Arc<Mutex<Vec<Value>>>) {
+        upstream_http(
+            responses
+                .into_iter()
+                .map(|body| (StatusCode::OK, body))
+                .collect(),
+        )
+        .await
+    }
+    async fn upstream_http(
+        responses: Vec<(StatusCode, Value)>,
+    ) -> (String, tokio::task::JoinHandle<()>, Arc<Mutex<Vec<Value>>>) {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let captured = seen.clone();
         let responses = Arc::new(Mutex::new(std::collections::VecDeque::from(responses)));
@@ -840,7 +894,7 @@ mod tests {
                     .unwrap()
                     .pop_front()
                     .expect("unexpected resend");
-                async move { axum::Json(response) }
+                async move { (response.0, axum::Json(response.1)) }
             };
             axum::serve(
                 listener,
@@ -1661,9 +1715,26 @@ mod tests {
     }
     #[tokio::test]
     async fn api_chat_approval_waits_and_then_returns_the_native_result() {
+        approved_tool_result(false).await;
+    }
+
+    #[tokio::test]
+    async fn api_chat_rate_limit_after_approved_tool_preserves_one_write() {
+        approved_tool_result(true).await;
+    }
+
+    async fn approved_tool_result(rate_limit: bool) {
         let tool = json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"native-write","type":"function","function":{"name":"ferry_request","arguments":json!({"method":"POST","path":"/node-groups","body":{"name":"API approved group","parent_id":"0","position":0}}).to_string()}}]}}],"usage":{"prompt_tokens":1,"completion_tokens":1}});
-        let (url, server, requests) = upstream(vec![tool, answer("Created after approval")]).await;
+        let mut responses = vec![(StatusCode::OK, tool)];
+        if rate_limit {
+            responses.push((StatusCode::TOO_MANY_REQUESTS, json!({})));
+        }
+        responses.push((StatusCode::OK, answer("Created after approval")));
+        let (url, server, requests) = upstream_http(responses).await;
         let (_dir, s, room) = fixture(&url).await;
+        if rate_limit {
+            advertise_retry(&s).await;
+        }
         resource_policy(&s, json!({"agent_tool_calls":1})).await;
         let turn = sent(&s, room, "approve").await;
         let (_stop, signal) = watch::channel(false);
@@ -1710,6 +1781,20 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
+        if rate_limit {
+            assert_eq!(
+                turns::Entity::find_by_id(turn)
+                    .one(&s.db)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .state,
+                super::super::retries::WAITING
+            );
+            make_retry_due(&s, i64::from(turn)).await;
+            let (_stop, signal) = watch::channel(false);
+            run::execute(s.clone(), turn, signal).await.unwrap();
+        }
         assert_eq!(
             crate::entities::host_groups::Entity::find()
                 .count(&s.db)
@@ -1746,7 +1831,10 @@ mod tests {
         );
 
         let seen = requests.lock().unwrap();
-        assert_eq!(seen.len(), 2);
+        assert_eq!(seen.len(), if rate_limit { 3 } else { 2 });
+        if rate_limit {
+            assert_eq!(seen[1]["messages"], seen[2]["messages"]);
+        }
         assert_eq!(seen[1]["messages"][2]["tool_call_id"], "native-write");
         assert!(
             seen[1]["messages"][2]["content"]
@@ -1908,6 +1996,453 @@ mod tests {
                 .len(),
             1
         );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn api_chat_journals_explicit_provider_rate_limit_and_cooldown() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                axum::Router::new().route(
+                    "/chat/completions",
+                    axum::routing::post(|| async {
+                        (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            [(axum::http::header::RETRY_AFTER, "8")],
+                        )
+                    }),
+                ),
+            )
+            .await
+            .unwrap();
+        });
+        let (_dir, s, room) = fixture(&url).await;
+        let turn = execute_turn(&s, room, "rate-limited").await;
+        assert_eq!(turn.state, "failed");
+        assert!(turn.error.contains("upstream.rateLimited"));
+        let call = crate::entities::ai_calls::Entity::find()
+            .filter(crate::entities::ai_calls::Column::ConversationTurnId.eq(turn.id))
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(call.state, "rejected_rate_limit");
+        let snapshot: Value = serde_json::from_str(&call.price_snapshot).unwrap();
+        assert_eq!(snapshot["retry_not_before"], json!(call.updated_at + 8000));
+        server.abort();
+    }
+
+    async fn retry_upstream(
+        statuses: Vec<StatusCode>,
+    ) -> (String, tokio::task::JoinHandle<()>, Arc<Mutex<Vec<Value>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let requests: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(vec![]));
+        let observed = requests.clone();
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                axum::Router::new().route(
+                    "/chat/completions",
+                    axum::routing::post(move |Json(request): Json<Value>| {
+                        let mut requests = observed.lock().unwrap();
+                        requests.push(request);
+                        let status = statuses[requests.len() - 1];
+                        async move { (status, Json(answer("Recovered"))) }
+                    }),
+                ),
+            )
+            .await
+            .unwrap();
+        });
+        (url, server, requests)
+    }
+
+    async fn advertise_retry(s: &AppState) {
+        crate::scheduler::nodes::tests::node(
+            &s.db,
+            1,
+            db::now() + 3_600_000,
+            Some(json!({"conversation_retry": 1})),
+        )
+        .await;
+    }
+
+    async fn make_retry_due(s: &AppState, turn: i64) {
+        use crate::entities::ai_turn_retries as retries;
+        retries::Entity::update_many()
+            .col_expr(retries::Column::NextAttemptAt, Expr::value(0_i64))
+            .filter(retries::Column::TurnId.eq(turn))
+            .exec(&s.db)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn api_chat_rate_limit_resumes_same_turn_once_after_restart() {
+        use crate::entities::ai_calls as calls;
+        let (url, server, requests) =
+            retry_upstream(vec![StatusCode::TOO_MANY_REQUESTS, StatusCode::OK]).await;
+        let (_dir, s, room) = fixture(&url).await;
+        advertise_retry(&s).await;
+        let waiting = execute_turn(&s, room, "rate-limit-retry").await;
+        assert_eq!(waiting.state, super::super::retries::WAITING);
+        let s = restart(s).await;
+        assert!(run::claim(&s, waiting.id.into()).await.unwrap().is_none());
+        make_retry_due(&s, waiting.id).await;
+        let (_stop, signal) = watch::channel(false);
+        let (first, second) = tokio::join!(
+            run::execute(s.clone(), waiting.id.into(), signal.clone()),
+            run::execute(s.clone(), waiting.id.into(), signal),
+        );
+        first.unwrap();
+        second.unwrap();
+        let complete = turns::Entity::find_by_id(waiting.id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(complete.state, "completed");
+        let journal = calls::Entity::find()
+            .filter(calls::Column::ConversationTurnId.eq(waiting.id))
+            .order_by_asc(calls::Column::Id)
+            .all(&s.db)
+            .await
+            .unwrap();
+        assert_eq!(journal.len(), 2);
+        assert_ne!(journal[0].operation_key, journal[1].operation_key);
+        assert_eq!(journal[0].state, "rejected_rate_limit");
+        assert_eq!(journal[1].state, "succeeded");
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0]["messages"], requests[1]["messages"]);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn api_chat_retries_a_connection_refused_before_dispatch() {
+        use crate::entities::ai_calls as calls;
+
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let url = format!("http://{}", socket.local_addr().unwrap());
+        let (_dir, s, room) = fixture(&url).await;
+        advertise_retry(&s).await;
+        let waiting = execute_turn(&s, room, "connection-refused-retry").await;
+        assert_eq!(waiting.state, super::super::retries::WAITING);
+
+        let listener = socket.listen(16).unwrap();
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let captured = received.clone();
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                axum::Router::new().route(
+                    "/chat/completions",
+                    axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                        captured.lock().unwrap().push(body);
+                        async { axum::Json(answer("Provider connected")) }
+                    }),
+                ),
+            )
+            .await
+            .unwrap();
+        });
+
+        make_retry_due(&s, waiting.id).await;
+        let (_stop, signal) = watch::channel(false);
+        run::execute(s.clone(), waiting.id.into(), signal)
+            .await
+            .unwrap();
+        assert_eq!(
+            turns::Entity::find_by_id(waiting.id)
+                .one(&s.db)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            "completed"
+        );
+        let journal = calls::Entity::find()
+            .filter(calls::Column::ConversationTurnId.eq(waiting.id))
+            .order_by_asc(calls::Column::Id)
+            .all(&s.db)
+            .await
+            .unwrap();
+        assert_eq!(journal.len(), 2);
+        assert_eq!(journal[0].state, "not_dispatched");
+        assert_eq!(journal[1].state, "succeeded");
+        let received = received.lock().unwrap();
+        assert_eq!(received.len(), 1);
+        assert_eq!(
+            received[0]["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|message| message["role"] == "user")
+                .count(),
+            1
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn api_chat_rate_limit_stops_after_ten_automatic_attempts() {
+        use super::super::retries;
+
+        let mut responses = vec![StatusCode::TOO_MANY_REQUESTS; 11];
+        responses.push(StatusCode::OK);
+        let (url, server, requests) = retry_upstream(responses).await;
+        let (_dir, s, room) = fixture(&url).await;
+        advertise_retry(&s).await;
+        let first = execute_turn(&s, room, "persistent-rate-limit").await;
+        let id = Id::from(first.id);
+        let (_stop, signal) = watch::channel(false);
+        let mut state = first.state;
+        for _ in 0..10 {
+            assert_eq!(state, retries::WAITING);
+            make_retry_due(&s, first.id).await;
+            run::execute(s.clone(), id, signal.clone()).await.unwrap();
+            state = turns::Entity::find_by_id(first.id)
+                .one(&s.db)
+                .await
+                .unwrap()
+                .unwrap()
+                .state;
+        }
+        assert_eq!(state, "failed");
+        assert!(run::claim(&s, id).await.unwrap().is_none());
+        assert_eq!(requests.lock().unwrap().len(), 11);
+
+        retries::manual(State(s.clone()), admin(1), Path(("1".into(), room, id)))
+            .await
+            .unwrap();
+        run::execute(s.clone(), id, signal).await.unwrap();
+        assert_eq!(
+            turns::Entity::find_by_id(first.id)
+                .one(&s.db)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            "completed"
+        );
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 12);
+        assert!(
+            requests
+                .iter()
+                .all(|request| request["messages"] == requests[0]["messages"])
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn api_chat_retry_rollback_requires_parked_and_claimed_attempts_to_finish() {
+        use crate::migration::Migrator;
+        use sea_orm_migration::{MigratorTrait, SchemaManager};
+
+        let (url, server, _) = retry_upstream(vec![StatusCode::TOO_MANY_REQUESTS]).await;
+        let (_dir, s, room) = fixture(&url).await;
+        advertise_retry(&s).await;
+        let waiting = execute_turn(&s, room, "rollback-retry").await;
+        let db = &s.db;
+        let verify_refused = || async move {
+            let error = Migrator::down(db, Some(1)).await.unwrap_err();
+            assert!(
+                error.to_string().contains("conversation retries"),
+                "{error}"
+            );
+            assert!(
+                SchemaManager::new(db)
+                    .has_table("ai_turn_retries")
+                    .await
+                    .unwrap()
+            );
+        };
+        verify_refused().await;
+
+        make_retry_due(&s, waiting.id).await;
+        assert!(run::claim(&s, waiting.id.into()).await.unwrap().is_some());
+        verify_refused().await;
+
+        // The test owns the claimed lease and never dispatches it.
+        turns::Entity::update_many()
+            .col_expr(turns::Column::State, Expr::value("cancelled"))
+            .col_expr(turns::Column::LeaseOwner, Expr::value(""))
+            .filter(turns::Column::Id.eq(waiting.id))
+            .exec(&s.db)
+            .await
+            .unwrap();
+        Migrator::down(&s.db, Some(1)).await.unwrap();
+        let original = turns::Entity::find_by_id(waiting.id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(original.prompt, "rollback-retry");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn api_chat_rate_limit_cancel_manual_retry_and_supersession() {
+        let (url, server, requests) = retry_upstream(vec![
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::OK,
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::OK,
+        ])
+        .await;
+        let (_dir, s, room) = fixture(&url).await;
+        advertise_retry(&s).await;
+        let waiting = execute_turn(&s, room, "cancel-then-retry").await;
+        let id = waiting.id.into();
+        assert_eq!(waiting.state, retries::WAITING);
+        let path = || Path(("1".into(), room, id));
+        let _ = cancel(State(s.clone()), admin(1), path()).await.unwrap();
+        assert!(run::claim(&s, id).await.unwrap().is_none());
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        let _ = retries::manual(State(s.clone()), admin(1), path())
+            .await
+            .unwrap();
+        let (_stop, signal) = watch::channel(false);
+        run::execute(s.clone(), id, signal.clone()).await.unwrap();
+        let load_turn = |id| turns::Entity::find_by_id(id).one(&s.db);
+        assert_eq!(
+            load_turn(waiting.id).await.unwrap().unwrap().state,
+            "completed"
+        );
+
+        let earlier = execute_turn(&s, room, "superseded").await;
+        assert_eq!(earlier.state, retries::WAITING);
+        let (_, Json(sent)) = send(
+            State(s.clone()),
+            admin(1),
+            Path(("1".into(), room)),
+            Json(Send {
+                draft_version: None,
+                reply_to: None,
+                prompt: "follow-up instead".into(),
+                client_id: "follow-up".into(),
+                attachments: vec![],
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            load_turn(earlier.id).await.unwrap().unwrap().state,
+            "cancelled"
+        );
+        assert!(run::claim(&s, earlier.id.into()).await.unwrap().is_none());
+        assert!(
+            retries::manual(
+                State(s.clone()),
+                admin(1),
+                Path(("1".into(), room, earlier.id.into())),
+            )
+            .await
+            .is_err()
+        );
+        let follow_up: Id = serde_json::from_value(sent["id"].clone()).unwrap();
+        run::execute(s.clone(), follow_up, signal).await.unwrap();
+        assert_eq!(
+            load_turn(follow_up.into()).await.unwrap().unwrap().state,
+            "completed"
+        );
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 4);
+        assert_eq!(requests[0]["messages"], requests[1]["messages"]);
+        let previous = requests[2]["messages"].as_array().unwrap();
+        let continued = requests[3]["messages"].as_array().unwrap();
+        assert_eq!(continued.len(), previous.len() + 1);
+        assert!(continued.starts_with(previous));
+        let latest = &continued[previous.len()];
+        assert_eq!(latest["role"], "user");
+        assert!(
+            latest["content"]
+                .as_str()
+                .unwrap()
+                .ends_with("<user_message>\nfollow-up instead\n</user_message>")
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn api_chat_rate_limit_does_not_dispatch_after_agent_access_is_revoked() {
+        let (url, server, requests) = retry_upstream(vec![StatusCode::TOO_MANY_REQUESTS]).await;
+        let (_dir, s, room) = fixture(&url).await;
+        advertise_retry(&s).await;
+        let waiting = execute_turn(&s, room, "agent-access-revoked").await;
+        assert_eq!(waiting.state, super::super::retries::WAITING);
+        let agent = conversations::Entity::find_by_id(room)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .agent_id;
+        ai_agents::Entity::update_many()
+            .col_expr(ai_agents::Column::Visibility, Expr::value("private"))
+            .col_expr(ai_agents::Column::OwnerId, Expr::value(2_i64))
+            .filter(ai_agents::Column::Id.eq(agent))
+            .exec(&s.db)
+            .await
+            .unwrap();
+        make_retry_due(&s, waiting.id).await;
+        let (_stop, signal) = watch::channel(false);
+        run::execute(s.clone(), waiting.id.into(), signal)
+            .await
+            .unwrap();
+        assert_eq!(
+            turns::Entity::find_by_id(waiting.id)
+                .one(&s.db)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            "cancelled"
+        );
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn api_chat_rate_limit_does_not_resume_an_archived_room() {
+        use crate::entities::ai_turn_retries as attempts;
+        let (url, server, requests) = retry_upstream(vec![StatusCode::TOO_MANY_REQUESTS]).await;
+        let (_dir, s, room) = fixture(&url).await;
+        advertise_retry(&s).await;
+        let waiting = execute_turn(&s, room, "archived-while-waiting").await;
+        assert_eq!(waiting.state, retries::WAITING);
+        let c = find(&s.db, &admin(1), room).await.unwrap();
+        let _ = update(
+            State(s.clone()),
+            admin(1),
+            Path(("1".into(), room)),
+            Json(Update {
+                title: c.title,
+                state: "archived".into(),
+                version: c.version,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(run::claim(&s, waiting.id.into()).await.unwrap().is_none());
+        let row = turns::Entity::find_by_id(waiting.id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.state, "cancelled");
+        let retry = attempts::Entity::find_by_id(waiting.id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(retry.next_attempt_at.is_none());
+        assert_eq!(requests.lock().unwrap().len(), 1);
         server.abort();
     }
 

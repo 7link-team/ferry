@@ -56,7 +56,7 @@ function CallLedger() {
       {rows?.map((row) => (
         <div key={row.id} className="space-y-2 border-b py-3 text-xs">
           <p className="break-all">
-            {row.conversation_id && row.conversation_id !== "0" ? `${commonText("conversations:title")} ${row.conversation_id}` : row.execution_id} · {row.state} · {row.currency}
+            {row.conversation_id && row.conversation_id !== "0" ? `${commonText("conversations:title")} ${row.conversation_id}` : row.execution_id} · {row.state === "rejected_rate_limit" ? t("aiCallRateLimited") : row.state === "not_dispatched" ? t("aiCallNotDispatched") : row.state} · {row.currency}
           </p>
           <p>
             {t("aiActualCost")}:{" "}

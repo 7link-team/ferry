@@ -486,12 +486,21 @@ pub(super) async fn pause_revoked(s: &AppState, row: &turns::Model) -> Result<()
     Ok(())
 }
 pub(super) async fn candidates(s: &AppState, slots: Option<u64>) -> Result<Vec<turns::Model>> {
+    use crate::entities::ai_turn_retries as retry;
+    use sea_orm::QueryTrait;
     let mut after = 0_i64;
     let mut rows = vec![];
     loop {
         let page = turns::Entity::find()
             .filter(sea_orm::Condition::any()
                 .add(turns::Column::State.eq("queued"))
+                .add(sea_orm::Condition::all()
+                    .add(turns::Column::State.eq(super::retries::WAITING))
+                    .add(turns::Column::Id.in_subquery(retry::Entity::find()
+                        .select_only()
+                        .column(retry::Column::TurnId)
+                        .filter(retry::Column::NextAttemptAt.lte(db::now()))
+                        .into_query())))
                 .add(sea_orm::Condition::all()
                     .add(turns::Column::State.is_in(["running","stopping"]))
                     .add(turns::Column::ExpiresAt.lt(db::now()))

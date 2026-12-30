@@ -543,7 +543,36 @@ pub(crate) async fn claim(
             return Ok(None);
         }
     }
-    if row.state != "queued" {
+    let retry = if row.state == super::retries::WAITING {
+        let Some(retry) = super::retries::due(&tx, row.id).await? else {
+            return Ok(None);
+        };
+        let authorized = if c.state == "active" {
+            api_authorized_in(&tx, &row, &c).await.map(|_| ())
+        } else {
+            Err(error(StatusCode::CONFLICT, "conversations.archived"))
+        };
+        if let Err(e) = authorized {
+            if e.0.is_server_error() {
+                return Err(e);
+            }
+            super::retries::clear(&tx, row.id, false).await?;
+            row.state = "cancelled".into();
+            row.error = e.stored();
+            row.version += 1;
+            row.updated_at = db::now();
+            let ended = row.into_active_model().reset_all().update(&tx).await?;
+            notify_ended(s, &tx, &ended).await?;
+            tx.commit().await?;
+            s.wake_conversation(ended.conversation_id, WakeKind::State)
+                .await;
+            return Ok(None);
+        }
+        Some(retry)
+    } else {
+        None
+    };
+    if row.state != "queued" && retry.is_none() {
         if active(&row.state) && row.expires_at < db::now() {
             row.state = "interrupted".into();
             mark_ended_undecided(&mut row);
@@ -634,7 +663,11 @@ pub(crate) async fn claim(
                 .add(turns::Column::State.is_in(["running", "stopping"]))
                 .add(
                     sea_orm::Condition::all()
-                        .add(turns::Column::State.is_in(["queued", "waiting"]))
+                        .add(turns::Column::State.is_in([
+                            "queued",
+                            "waiting",
+                            super::retries::WAITING,
+                        ]))
                         .add(turns::Column::Id.lt(row.id)),
                 ),
         )
@@ -699,6 +732,10 @@ pub(crate) async fn claim(
     row.expires_at = db::now() + LEASE;
     row.version += 1;
     row.updated_at = db::now();
+    if let Some(retry) = retry {
+        super::retries::claimed(&tx, retry).await?;
+        row.error.clear();
+    }
     if managed {
         use sea_orm::sea_query::{Expr, ExprTrait};
         use turns::Column as T;
@@ -2370,7 +2407,7 @@ async fn attach_reply_files(
 /// Cancel a room Agent's turns that have not started (queued or held), for
 /// example when it is removed or its sponsor can no longer run it.
 pub(super) async fn cancel_queued_for(
-    conn: &impl ConnectionTrait,
+    conn: &sea_orm::DatabaseTransaction,
     room_agent: Id,
     key: &'static str,
 ) -> Result<()> {
@@ -2383,6 +2420,17 @@ pub(super) async fn cancel_queued_for(
         .await?;
     if ids.is_empty() {
         return Ok(());
+    }
+    let pending = turns::Entity::find()
+        .select_only()
+        .column(turns::Column::Id)
+        .filter(turns::Column::Id.is_in(ids.iter().copied()))
+        .filter(turns::Column::State.eq(super::retries::WAITING))
+        .into_tuple::<i64>()
+        .all(conn)
+        .await?;
+    for id in pending {
+        super::retries::clear(conn, id, false).await?;
     }
     turns::Entity::update_many()
         .col_expr(
@@ -2402,7 +2450,7 @@ pub(super) async fn cancel_queued_for(
             sea_orm::sea_query::Expr::value(db::now()),
         )
         .filter(turns::Column::Id.is_in(ids))
-        .filter(turns::Column::State.is_in(["queued", "held", "waiting"]))
+        .filter(turns::Column::State.is_in(["queued", "held", "waiting", super::retries::WAITING]))
         .exec(conn)
         .await?;
     Ok(())

@@ -20,6 +20,7 @@ mod questions;
 mod queue;
 mod relay;
 mod reminders;
+mod retries;
 pub(crate) mod review_delivery;
 mod room_agents;
 pub(crate) mod run;
@@ -143,6 +144,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/{workspace}/conversations/{id}/turns/{turn}/cancellations",
             post(cancel),
+        )
+        .route(
+            "/{workspace}/conversations/{id}/turns/{turn}/retries",
+            post(retries::manual),
         )
         .route(
             "/{workspace}/conversations/{id}/turns/{turn}/steers",
@@ -658,6 +663,7 @@ async fn message_page(
                 if let Some(ids) = page_turn_views(
                     conn,
                     c,
+                    scope,
                     &page,
                     view == HistoryView::Newest,
                     budget.saturating_sub(total),
@@ -696,6 +702,7 @@ async fn message_page(
 async fn page_turn_views(
     conn: &sea_orm::DatabaseTransaction,
     c: &conversations::Model,
+    scope: &Scope,
     page: &groups::Page,
     newest: bool,
     budget: usize,
@@ -739,7 +746,8 @@ async fn page_turn_views(
                 }
             }
             drop(stream);
-            let (ids, turns): (Vec<_>, Vec<_>) = pending.into_iter().unzip();
+            let (ids, mut turns): (Vec<_>, Vec<_>) = pending.into_iter().unzip();
+            Box::pin(retries::decorate(conn, c, scope, &ids, &mut turns)).await?;
             let mut value = json!({"turns":turns});
             groups::link_turns(conn, c, &mut value).await?;
             if let Value::Array(turns) = value["turns"].take() {
@@ -1594,6 +1602,21 @@ async fn update(
     c.into_active_model().reset_all().update(&tx).await?;
     if archive_changed && body.state == "archived" {
         queue::pause(&tx, id.into(), true).await?;
+        let parked = turns::Entity::find()
+            .filter(turns::Column::ConversationId.eq(id))
+            .filter(turns::Column::State.eq(retries::WAITING))
+            .all(&tx)
+            .await?;
+        let mut ended = Vec::new();
+        for row in parked {
+            if let Some(turn) = apply_cancellation(&s, &tx, row).await? {
+                ended.push(turn);
+            }
+        }
+        if !ended.is_empty() {
+            use crate::notifications::events::{Event, publish_in};
+            publish_in(&s, &tx, Event::Ended(scope.workspace_id.into(), ended)).await?;
+        }
     }
     crate::hosts::activity_in(
         &s,
@@ -1902,6 +1925,7 @@ pub(super) async fn send_in(
     } else if has_active(tx, id).await? {
         return Err(error(StatusCode::CONFLICT, "conversations.busy"));
     }
+    Box::pin(retries::supersede(tx, c.id, scope.user.id, None)).await?;
     let turn = s.next_id()?;
     let now = db::now();
     let row = turns::Model {
@@ -2106,7 +2130,13 @@ async fn cancel_all(
     relay::clear_summaries(&tx, id).await?;
     let rows = turns::Entity::find()
         .filter(turns::Column::ConversationId.eq(id))
-        .filter(turns::Column::State.is_in(["queued", "running", "waiting", "held"]))
+        .filter(turns::Column::State.is_in([
+            "queued",
+            "running",
+            "waiting",
+            "held",
+            retries::WAITING,
+        ]))
         .all(&tx)
         .await?;
     let count = rows.len();
@@ -2147,6 +2177,10 @@ async fn apply_cancellation(
     mut row: turns::Model,
 ) -> Result<Option<i64>> {
     if row.state == "waiting" {
+        row.error.clear();
+    }
+    if row.state == retries::WAITING {
+        retries::clear(conn, row.id, false).await?;
         row.error.clear();
     }
     row.state = if row.state == "running" || row.state == "stopping" {
@@ -2293,7 +2327,8 @@ async fn cancel(
     if !owns_turn && !delegated {
         return Err(ApiError::missing());
     }
-    let changed = active(&row.state) || matches!(row.state.as_str(), "waiting" | "held");
+    let changed =
+        active(&row.state) || matches!(row.state.as_str(), "waiting" | "held" | retries::WAITING);
     if changed {
         let handed_back = relay::revoke(&tx, row.id, scope.user.id).await?;
         if let Some(id) = apply_cancellation(&s, &tx, row).await? {

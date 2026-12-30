@@ -9,7 +9,7 @@ import { WorkflowAssetContext } from "./WorkflowAssets";
 it("distinguishes unknown cost from known and legacy zero cost and identifies conversation calls", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const rows = [
-    { id: "1", actual_micros: null, cost_known: false },
+    { id: "1", actual_micros: null, cost_known: false, state: "rejected_rate_limit" },
     { id: "2", actual_micros: 0, cost_known: false },
     { id: "3", actual_micros: 0, cost_known: true },
     { id: "4", actual_micros: 0 },
@@ -30,5 +30,6 @@ it("distinguishes unknown cost from known and legacy zero cost and identifies co
       `${t("aiActualCost")}: 0`,
     ]);
     expect(host.textContent).toContain(`${commonText("conversations:title")} 9`);
+    expect(host.textContent).toContain(t("aiCallRateLimited"));
   } finally { await act(async () => root.unmount()); host.remove(); mocked.mockRestore(); }
 });

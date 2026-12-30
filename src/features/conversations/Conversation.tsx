@@ -131,6 +131,14 @@ interface Turn {
   room_agent_id?: string;
   hop?: number;
   state: string;
+  retry?: {
+    next_attempt_at: number | null;
+    manual_after?: number | null;
+    attempt: number;
+    max_attempts: number;
+    can_cancel: boolean;
+    can_retry: boolean;
+  };
   prompt: string;
   attachments: Attachment[];
   error: string;
@@ -311,6 +319,55 @@ export function conversationTimeline(messages: ChatMessage[], turns: Turn[]) {
     (a, b) => a.id.length - b.id.length || a.id.localeCompare(b.id),
   );
 }
+function useRetrySeconds(deadline: number | null | undefined) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (deadline == null) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refresh = () => {
+      clearTimeout(timer);
+      const current = Date.now();
+      setNow(current);
+      const remaining = deadline - current;
+      if (remaining > 0 && !document.hidden) timer = setTimeout(refresh, remaining % 1000 || 1000);
+    };
+    refresh();
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [deadline]);
+  return deadline == null ? null : Math.max(0, Math.ceil((deadline - now) / 1000));
+}
+
+function RetryCountdown({ retry }: { retry: NonNullable<Turn["retry"]> }) {
+  const seconds = useRetrySeconds(retry.next_attempt_at);
+  const progress = { attempt: retry.attempt, max: retry.max_attempts };
+  return <span aria-live="off">
+    {seconds == null
+      ? commonText("conversations:retryAttempt", progress)
+      : commonText("conversations:retryCountdown", { ...progress, seconds })}
+  </span>;
+}
+
+function ManualRetry({ availableAt, busy, onRetry }: {
+  availableAt: number | null | undefined;
+  busy: boolean;
+  onRetry: () => void;
+}) {
+  const seconds = useRetrySeconds(availableAt) ?? 0;
+  return <>
+    <Button type="button" variant="outline" size="sm" className="min-h-11" disabled={busy || seconds > 0}
+      onClick={onRetry}>{t("retryNow")}</Button>
+    {seconds > 0 && <span aria-live="off" className="self-center text-xs text-muted-foreground">
+      {commonText("conversations:retryAvailableIn", { seconds })}
+    </span>}
+  </>;
+}
+
 function CopyMessage({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -1354,7 +1411,9 @@ export function Conversation({
           endpoint + "/send-receipts/" + encodeURIComponent(message.client_id), { signal },
         );
         signal.throwIfAborted();
-        if (prior.client_id !== message.client_id || (prior.id !== null && !prior.id)) throw new Error(t("messageSendFailed"));
+        if (prior.client_id !== message.client_id || (prior.id !== null && (typeof prior.id !== "string" || !prior.id))) {
+          throw new Error(t("messageSendFailed"));
+        }
         if (prior.id) {
           update({ receipt: prior.id, uncertain: false });
           if (draftSync?.awaitingReceipt) void draftSync.refresh();
@@ -1578,7 +1637,7 @@ export function Conversation({
             </Button>
             {data.can_manage && <div onClick={() => setMoreOpen(false)}>{headerActions}</div>}
             {data.can_manage && permissions.has("conversations.run") && permissions.has("conversations.update") &&
-              data.turns.some(turn => ["queued", "running", "waiting", "held"].includes(turn.state)) && (
+              data.turns.some(turn => ["queued", "running", "waiting", "held", "retry_wait"].includes(turn.state)) && (
                 <Button variant="ghost" size="sm" disabled={busy} onClick={() => { setMoreOpen(false); void act("/cancellations"); }}>
                   {t("stopAllRuns")}
                 </Button>
@@ -2178,7 +2237,27 @@ export function Conversation({
                                   : turn.state === "waiting" && turn.error ? turn.error : t(turn.state)}
                               </p>
                             )}
-                            {(["failed", "interrupted", "timed_out", "cancelled"].includes(turn.state) || (turn.error && turn.state !== "waiting")) && (
+                            {(turn.state === "retry_wait" || (runnable && turn.retry?.can_retry)) && (
+                              <div data-turn-retry={turn.id} className="space-y-1.5">
+                                {turn.state === "retry_wait" && <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+                                  <span role="status">{t("retry_wait")}</span>
+                                  {turn.retry && <RetryCountdown retry={turn.retry} />}
+                                </div>}
+                                {runnable && (turn.retry?.can_cancel || turn.retry?.can_retry) && (
+                                  <div className="flex flex-wrap gap-2">
+                                    {turn.state === "retry_wait" && turn.retry.can_cancel && (
+                                      <Button type="button" variant="outline" size="sm" className="min-h-11" disabled={busy}
+                                        onClick={() => stopTurn(turn.id)}>{t("cancelRetry")}</Button>
+                                    )}
+                                    {turn.retry.can_retry && (
+                                      <ManualRetry availableAt={turn.retry.manual_after} busy={busy}
+                                        onRetry={() => void act(`/turns/${turn.id}/retries`)} />
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                            {turn.state !== "retry_wait" && (["failed", "interrupted", "timed_out", "cancelled"].includes(turn.state) || (turn.error && turn.state !== "waiting")) && (
                               <div data-turn-failure={turn.id} className="space-y-1.5">
                                 <p role="status" className="break-words text-sm text-destructive">
                                   {turn.error && turn.error_reset_at
@@ -2205,7 +2284,7 @@ export function Conversation({
                                     <RotateCcw className="size-3.5" />{t("continueInNewSession")}
                                   </Button>
                                 )}
-                                {turn.purpose !== "introduction" && !turn.can_continue_missing_session && data.kind === "private" && runnable && retryable && turn.id === lastTurn?.id && (
+                                {!turn.retry && turn.purpose !== "introduction" && !turn.can_continue_missing_session && data.kind === "private" && runnable && retryable && turn.id === lastTurn?.id && (
                                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                                     <Button type="button" variant="ghost" size="sm" className="min-h-11 px-2 text-foreground" disabled={busy || !!current} onClick={() => void send(turn)}>
                                       <RotateCcw className="size-3.5" />{t("retryLastTurn")}

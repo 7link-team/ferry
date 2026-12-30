@@ -19,6 +19,7 @@ mod ai_model_output;
 mod ai_models;
 mod ai_native_goals;
 mod ai_step_outputs;
+mod ai_turn_retries;
 mod blueprint_deployments;
 mod chat;
 mod chat_actions;
@@ -328,6 +329,7 @@ impl MigratorTrait for Migrator {
             Box::new(machine_job_origin::Migration),
             Box::new(ai_native_goals::Migration),
             Box::new(ai_chat_upload_receipts::Migration),
+            Box::new(ai_turn_retries::Migration),
         ]
     }
 }

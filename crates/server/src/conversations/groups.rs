@@ -745,6 +745,15 @@ pub(super) async fn send_in(
         }
         selected.push(a);
     }
+    if origin.is_none() && !selected.is_empty() {
+        Box::pin(super::retries::supersede(
+            tx,
+            c.id,
+            scope.user.id,
+            Some(selected.iter().map(|agent| agent.id).collect()),
+        ))
+        .await?;
+    }
     let message = s.next_id()?;
     let now = db::now();
     messages::Entity::insert(

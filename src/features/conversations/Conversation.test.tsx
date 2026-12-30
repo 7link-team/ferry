@@ -173,6 +173,101 @@ function turn(id: string): Turn {
     decisions: {},
   };
 }
+
+it.each([
+  { canRun: false, manualAfter: undefined, resume: false },
+  { canRun: true, manualAfter: undefined, resume: false },
+  { canRun: true, manualAfter: null, resume: false },
+  { canRun: true, manualAfter: 8750, resume: false },
+  { canRun: true, manualAfter: 8750, resume: true },
+])("shows retry progress and availability ($canRun, $manualAfter, $resume)", async ({ canRun, manualAfter, resume }) => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const start = Date.now();
+  const waiting: Turn = {
+    ...turn("12"), state: "retry_wait", error: "Provider rate limit",
+    retry: { next_attempt_at: start + 5000, attempt: 2, max_attempts: 10, can_cancel: true, can_retry: false },
+  };
+  const row = {
+    id: "2", title: "API conversation", kind: "private", state: "active", viewer_id: "2", owner_id: "2",
+    can_manage: true, members: [], agents: [], messages: [message("11", "user", null, "12")],
+    turns: [waiting], version: 1, revision_id: "1", members_version: "1",
+    config: { name: "API Agent", runtime: "api", model: "model", cwd: "" }, binding: null, host: null,
+  };
+  const mocked = vi.spyOn(apiModule, "api").mockImplementation(async (path, request) => {
+    if (/\/(events|live)\?|\/runs$/.test(path)) return { items: [], next: 0, has_more: false } as never;
+    if (request?.method === "POST" && path.endsWith("/turns/12/cancellations")) {
+      row.turns = [{ ...waiting, state: "cancelled", retry: {
+        ...waiting.retry!, next_attempt_at: null, can_cancel: false, can_retry: true,
+        ...(manualAfter !== undefined && { manual_after: manualAfter === null ? null : start + manualAfter }),
+      } }];
+    } else if (request?.method === "POST" && path.endsWith("/turns/12/retries")) {
+      row.turns = [{ ...waiting, state: "running", retry: { ...waiting.retry!, next_attempt_at: null, can_cancel: false, can_retry: false } }];
+    }
+    return structuredClone(row) as never;
+  });
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host);
+  const progress = () => host.querySelector('[data-turn-retry="12"]');
+  const button = (label: string) => [...host.querySelectorAll("button")].find(item => item.textContent === conversationText(label));
+  const countdown = (seconds: number) => commonText("conversations:retryCountdown", { attempt: 2, max: 10, seconds });
+  try {
+    const permissions = new Set(canRun ? ["conversations.read", "conversations.run", "conversations.update"] : ["conversations.read"]);
+    await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions}
+      initialDraft={{ prompt: "New message", attachments: [] }} />));
+    expect(progress()?.querySelector('[role="status"]')?.textContent).toBe(conversationText("retry_wait"));
+    expect(Boolean(button("stopAllRuns"))).toBe(canRun);
+    expect(progress()?.querySelector('[aria-live="off"]')?.textContent).toBe(countdown(5));
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(progress()?.textContent).toContain(countdown(4));
+    await act(async () => {
+      vi.setSystemTime(start + 6500);
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(progress()?.textContent).toContain(countdown(0));
+    if (canRun) {
+      expect(host.querySelector<HTMLTextAreaElement>("#conversation-message")?.disabled).toBe(false);
+      const form = host.querySelector("[data-conversation-composer]")!.closest("form")!;
+      await act(async () => form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+      expect(mocked).toHaveBeenCalledWith(expect.stringMatching(/\/turns$/), expect.objectContaining({ method: "POST" }));
+      expect(button("retryNow")).toBeUndefined();
+      await act(async () => button("cancelRetry")!.click());
+      expect(mocked).toHaveBeenCalledWith(expect.stringMatching(/\/turns\/12\/cancellations$/), expect.objectContaining({ method: "POST" }));
+      expect(button("cancelRetry")).toBeUndefined();
+      expect(button("retryLastTurn")).toBeUndefined();
+      const availability = () => progress()?.querySelector('[aria-live="off"]')?.textContent;
+      if (manualAfter != null) {
+        expect(button("retryNow")?.disabled).toBe(true);
+        expect(availability()).toBe(commonText("conversations:retryAvailableIn", { seconds: 3 }));
+        await act(async () => button("retryNow")!.click());
+        expect(mocked).not.toHaveBeenCalledWith(expect.stringMatching(/\/turns\/12\/retries$/), expect.anything());
+        await act(async () => vi.advanceTimersByTimeAsync(250));
+        expect(availability()).toBe(commonText("conversations:retryAvailableIn", { seconds: 2 }));
+        if (resume) {
+          await act(async () => {
+            vi.setSystemTime(start + manualAfter);
+            document.dispatchEvent(new Event("visibilitychange"));
+          });
+        } else {
+          await act(async () => vi.advanceTimersByTimeAsync(2000));
+        }
+      }
+      expect(availability()).toBeUndefined();
+      expect(button("retryNow")?.disabled).toBe(false);
+      await act(async () => button("retryNow")!.click());
+      expect(mocked).toHaveBeenCalledWith(expect.stringMatching(/\/turns\/12\/retries$/), expect.objectContaining({ method: "POST" }));
+      expect(progress()).toBeNull();
+    } else {
+      expect(button("retryNow")).toBeUndefined();
+      expect(button("cancelRetry")).toBeUndefined();
+      expect(host.querySelector("[data-read-only-composer]")).not.toBeNull();
+    }
+  } finally {
+    await act(async () => root.unmount()); host.remove(); mocked.mockRestore(); vi.unstubAllGlobals(); vi.useRealTimers();
+  }
+});
+
 describe("conversation timeline", () => {
   it("keeps interleaved human posts and late Agent replies in arrival order, preserving large IDs", () => {
     const first = message("112897284559077376", "user");

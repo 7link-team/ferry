@@ -710,6 +710,31 @@ pub mod ai_turns {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+pub mod ai_turn_retries {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "ai_turn_retries")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub turn_id: i64,
+        pub attempt_count: i32,
+        pub round: i32,
+        pub predecessor_call_id: i64,
+        pub kind: String,
+        pub next_attempt_at: Option<i64>,
+        pub next_attempt_by: i64,
+        pub deadline_at: Option<i64>,
+        pub deadline_by: i64,
+        pub created_at: i64,
+        pub created_by: i64,
+        pub updated_at: i64,
+        pub updated_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 pub mod ai_events {
     use sea_orm::entity::prelude::*;
     #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]

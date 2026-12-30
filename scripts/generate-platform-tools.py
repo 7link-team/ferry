@@ -179,6 +179,7 @@ operations={key:value for key,value in operations.items() if key[0] not in (
     '/conversations/{id}/file-uploads/{upload}',
     '/shared-channels/{id}/file-uploads/{upload}',
     '/conversations/{id}/turns/{turn}/continuations',
+    '/conversations/{id}/turns/{turn}/retries',
 )}
 # Proposal feedback can only be submitted by the card's human owner.
 operations.pop(('/conversations/{id}/action-cards/{card}/feedback','post'),None)

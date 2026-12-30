@@ -3,7 +3,7 @@
 ## 2026-12-30 - Remove Flutter client
 
 - User canceled the Flutter client and its remaining redesign, reconnect and 2048 acceptance tasks. The Flutter app, dedicated workflows, terminal Android harness, release asset checks and update targets are removed. Web, Server, Runner and Tauri remain in scope, including Tauri Android and iOS.
-- Former local Flutter changes are archived in local stash e3bc3588c69953d535e0e81fe8cbfc57e1f59a66. Flutter demo and isolated server on 18183 stopped. The remaining local build and cache directory `mobile/` was deleted on 2026-12-30, and the brand icon script no longer writes phone images. The server update-query tests were not run after the removal, at the user's request.
+- The local stash of former Flutter changes (e3bc3588) was checked and dropped on 2026-12-30. Flutter demo and isolated server on 18183 stopped. The remaining local build and cache directory `mobile/` was deleted on 2026-12-30, and the brand icon script no longer writes phone images. The server update-query tests were not run after the removal, at the user's request.
 - Web production build, Rust workspace check, Tauri mobile packaging tests (8) and workflow job/reference checks passed. The release still requires the cluster and install/upgrade/rollback checks, platform packages and signed receipts. Existing Web/Server working tree changes remain separate from the Flutter removal.
 
 ## 2026-12-13 - Work item status in edit form
@@ -89,8 +89,113 @@
 - Verification: 9 relay tests and the stop-all/delete regression passed. The initial test helper only counted Agent-to-Agent sends and was corrected to count follow-up turns by parent. Format and diff checks passed. Next: connect Worker blockers to the pending decision flow and record CLI placement alongside platform command targets. Startup memory and real two-host acceptance remain outstanding.
 
 ## 当前事项清单（2026-12-01 核对）
+- GIT-DIFF-01｜已完成｜盘点当前未提交改动｜相对本地 main 47412d19：24 个已跟踪修改、3 个新文件、无暂存；仅核对差异，未重跑测试。
+### 2026-12-30 D 盘清理、近期提交验收与 v0.30.0-alpha
+- f9e34d0a 独立移动 52663306087 上 Android 通过，iOS 162976750261 在安装 Ferry 前 `simctl listapps` ETIMEDOUT，工件 18204911760。0facb308 仅在 CI 首次 inventory 超时复用同一轮最多一次的模拟器重启，然后继续严格检查 APP 未安装和原生流程；JS syntax、source-check、目录 5/5、LF 和差异通过。移动 52665078224、完整候选 52665078761 已派发。Windows Server 第一轮 2,179 通过、5 失败、35 忽略，五个为找不到 Git sh。仅进程 PATH 加现有 Git sh 后两组 4/4 和 13/13 通过。相同 Server 代码使用修正环境已重跑全量（会话 41124，发布工作树 .tmp/release-windows-server-sh.log）。无标签。
+- b3104307 的 iOS 162968780606 在 XCTest 内结束进程后的重启超时，之前已完成实际键盘、两个服务地址及第二个服务连接。工件 18203974011 已下载 LOCALAPPDATA/ferry-verification/v0.30.0-alpha/ios-ci-b3104307；明确失败于 Swift 原 77 行。f9e34d0a 保留真实终止，复用已实测的 simctl 启动，单独 XCTest 验证恢复第二个地址、Cookie 和设置入口；离线用例接续已确认运行的进程。JS、E2E 目录 5/5、LF 和差异通过，已推送。独立移动 52663306087 已派发；完整签名候选 52663305862 等前轮，已替代取消的 52662578192。Windows Server 全量中的两个 checkout 用例在默认 PATH 找不到 sh；同一个测试二进制仅在定向进程 PATH 加现有 Git sh，checkout 4/4 通过，未更动系统 PATH。全量仍在运行。无标签。
+- 118f5687 完整签名验收 52662578192 已派发，在同分支 52660074347 后串行等待。52661304070 独立真实 Linux 集群验收也已派发。保留前轮确认 Join、iOS、Windows Runner、Upgrade 实际结果，并取任何新增失败日志。基线 v0.20.0-alpha 已确认存在且为 prerelease，v0.30.0-alpha 远端标签尚不存在。
+- 默认启用预审已完成。签名 opt-in 完整验收通过后，再更新 Server 对未设置变量的默认值和 Linux Runner Cargo feature、测试及版本说明。签名分支验收和标签共用 `--require-default-enabled`，审计确切 SHA、校验和、`default_enabled:true` 回执及显式 0 拒绝新请求。保留非 Linux 既有行为及无默认 feature 回归覆盖。通过后才推不可变标签，然后审计发布资产、签名、OCI 晋升与发布回执。此步骤只读预审，尚未变更默认行为。
+- Switch 162946800103 在计划切主后读回一份已确认上传的文件时返回 503，早于灾备阶段。日志显示读取节点数据库仍为 waiting，三台存储均报 missing:0，同期出现数据库连接重置。118f5687 复用三副本保护检查和流复制检查，并等各入口数据库及本机服务就绪，再执行原有行和文件哈希断言。JS 语法、E2E 目录 5/5、LF 和差异检查通过。已推送并派发真实 Linux Cluster acceptance 52661304070。旧轮 52652840199 已取消，日志及作业快照已保存。签名候选 52660074347（b3104307）并行保留，收集 Upgrade、Join、iOS、Windows 和签名回执。下一步核对这两轮及 Windows Server 全量，再派发包含必要修复的完整矩阵。无标签。
+
+- b3104307 已推送，签名候选 52660074347 已派发，接替仅 Windows 修复的待运行 52657484669。Runner 普通请求 503 修正在 8123ba8f，本地 Server transport 7/7；完整 Server 测试在跑。旧轮 iOS 162946799824 失败工件 18201814510 显示 Ferry 仍在、首启页可见、XCTest 初始 launch 超时；新测试 activate 接续 simctl 已验证的进程，保留末尾 terminate/launch 和恢复。旧轮 Upgrade 162946799617 的三个单机及三主机混合升级全部通过，受保护回滚未观察到迁移；复用 CLI/状态/迁移容器诊断、提早报告退出，真实失败原因未定。JS、E2E 目录 5/5、LF 和差异通过。保留 52652840199 收集 Switch 162946800103 及新失败。无标签。
+
+- 52652840199 Join 162946799651 前九阶段通过。恢复离线证书后，普通 hostname 请求读到尚未稳定的 Runner owner 绑定，Server 的通用绑定检查误报工作树 409。现有 Join 仅对已定义的重连 503 轮询，权限和真实 hostname 断言均继续保留。发布工作树本地改动给同一绑定检查传入普通会话的 503 错误，工作树仍用原 409，数据库与权限错误照原样返回。已过格式、LF、差异检查，现跑 Server transport 定向测试；先完成测试与当前 Upgrade/Switch 取证，再提交、推送并派发接替 Windows-only 候选 52657484669 的完整运行。无标签。
+
+- Windows Job Object 目标测试本机 1/1，完整 cargo test --locked -p ferry-runner 406 个单元与 6 个 CLI 测试通过，16 项既有忽略。确认改动仅测试，提交 801a8ab6 已推送，签名候选 52657484669 已派发。保留前一轮 52652840199 收集已在跑的 Upgrade 和仍排队的 Switch，以及平台结果。不要用旧候选或本地测试替代确切签名回执。无标签。
+
+- 52652840199 的 Windows Runner 162946799656 出现 1 项失败、405 项通过、16 项既有忽略。终端根进程已退出且退出码 0，Windows Job Object 的活动进程计数瞬时仍为 2，断言期望 1。本地只修目标测试，限时等待计数从 2 到 1，保留失败边界及清理后 0 的断言；Rust 格式和差异检查已通过，定向 cargo test 正在发布工作树独立 target 执行。下一步验证本机测试并继续收集本轮 Upgrade、Switch、桌面及移动结果；待确定新候选包含全部必要修复再派发。无标签。
+
+- a97ec4b3 本机 npm run typecheck、npm run build 与 Vitest 全量均退出 0，213 个文件、1,869 项通过、1 项既有跳过，日志在发布工作树 .tmp/release-web-tests.log。旧轮 52644674521 已取消并释放并发组。新轮 52652840199 已开始分配作业，等待 Upgrade 162946799617、Switch 162946800103、平台构建和签名验收。远端 main 仍是 47412d19，发布分支为 a97ec4b3，远端无标签或发布。
+
+- 52644674521 的 Install 162919904158 与 Direct 162919904268 已通过。保留 32 个已通过结果的作业快照 .tmp/main-validation/release-0.30-52644674521-jobs.json 后，请求取消其余作业，释放串行组给 52652840199。a97ec4b3 本地目录规则 5/5、桌面和 Runner 清单 4/4、移动发布脚本 8/8。正式标签的 worktree 回执明确无 CONVERSATION_WORKTREES 环境变量，且另验显式 0 拒绝新请求。现有 Server 只接受显式 1，Runner 默认 feature 仍关闭。先等候选签名验收，再按已确认默认启用和保留停用开关的要求完成最终候选与无环境变量复验。无标签、无发布。
+
+- 52644674521 Upgrade 162919904121 的三个单机场景通过，三主机也通过副本流复制及三投票节点检查。CLI 首次读取离线包时，确认容器内原绑定路径 ENOENT。已将签名包复制到三台容器的固定路径，并验证清单、签名和 Runner 文件存在。候选 a97ec4b3 含该修复和 7d648f86 的 Switch 灾备断言修正，JS、E2E 目录 5/5、差异及 LF 已核验，已推送并派发 52652840199。只含 Switch 的 52652558909 已被最新派发替代。下一步核对最新运行状态，保留旧轮安装诊断，读取新轮升级、灾备及签名验收。无标签。
+
+- CI 52644674521（18a9b196）已通过 iOS。Switch 162919904335 通过本地副本恢复、解除隔离和行校验，历史文件读取返回 503。恢复报告列有 102 个缺件。按幸存节点实际持久副本修正测试预期，保留换机前后哈希、必有存留样本及缺件报告和 503 检查，待复核。macOS 原生 Runner 162919903755 因 GitHub hosted 容量被取消。Upgrade 162919904121 和 Install 162919904158 仍在跑，先保留本轮诊断。无标签、无发布。
+
+- 52639710738 的 Install 162898191493、iOS 162898190987、三数据库升级 `backends` 均已通过。iOS 产物 18197860430、18196738854 已上传。已请求取消这轮剩余作业，为同分支全量接替运行 52644674521 释放并发组；已完成的结果保留作诊断，发布只用新候选回执。下一步确认 52644674521 开始，读取其集群作业及签名门禁；未创建标签或发布。
+
+- `18a9b196` 已推送，精确候选签名 CI 52644674521 已派发，和 52639710738 同分支串行。包含 Switch 就绪修复 `7e21ca23`。52639710738 的 Upgrade 162898191160 再次通过三个单机阶段，但三主机在执行 CLI 前等不到三投票节点。本次把已有的 HTTP 就绪与副本流复制验证放到 Raft 门槛前，保留三投票、故障注入、仲裁丢失及续跑断言，并记录状态 stderr。JS 语法和差异检查通过。旧的裸 ENOENT 未在该作业重现，仍待精确候选复验。上一轮 iOS 原生模拟器流程已过，正在打 IPA。下一步等待上一轮 Install/iOS 和新候选的完整结果；无标签。
+
+- 52639710738 Switch 前五个阶段通过，并成功从本地副本进入隔离恢复。解除隔离后测试把旧 Server 返回的 `restore_released: true` 误判成新 Server 已就绪，紧接着登录收到 503。沿用恢复页的三字段就绪判断，保留登录、记录和文件检查；四状态定向验证、JS、目录及差异检查通过。本地候选 `7e21ca23` 暂未推送，先收集本轮混合版本 Upgrade 和 iOS 的结果，再一起复验。
+
+- `79ce6962` 本机 Web 全量通过，213 个测试文件，1,869 项通过、1 项既有跳过。命令 `node node_modules/vitest/vitest.mjs run --maxWorkers 4`，退出码 0。Linux Docker/systemd 和 iOS 依赖 52639710738 的真实作业。
+
+- CI 续验阶段 TESTING。`c8e0b584` 的 52577062676 已结束，40 项通过，失败为 Install 162683956140、Switch 162683956480、Upgrade 162683956279。Android 和 OCI 索引通过，iOS、macOS 桌面、Compose 被取消，签名回执被跳过。候选 `79ce6962` 已推送并触发 52639710738。修复 Switch 将 `psql` 的带换行标量误判为未提升的问题，定向检查 2/2；容器安装复用系统服务安装的 Direct 计划和 HTTPS 就绪门槛，验证缺配置、503、200 顺序通过；补充三主机升级早期文件路径诊断，根因待确认。Rust 格式、Node 语法、E2E 目录和 Git 差异检查通过。下一步查看 52639710738 的确切 SHA、三个集群作业及 iOS，再验签名回执。没有创建标签。
+
+- [x] D 盘 Ferry 专属清理（复杂度 3，优先级 5）。按项目归属清理可重建项，保留项目数据及历史验收证据；清理后实测 69.14 GiB 可用。
+- [x] Flutter 清理（复杂度 2，优先级 5）。清掉 Ferry 专用包缓存，保留其他项目依赖的共享 Flutter SDK、PATH 及 Android 工具链。
+- [ ] 近期已提交功能（复杂度 5，优先级 5）。以远端 main 的 47412d19 为当前基线，核对 v0.20.0-alpha 后变更和之前的验收记录；重点验证会话详情和流式渲染、集群恢复/下线、Tauri 移动构建、原生安装升级回退和工作树操作。单独保留本地未提交的会话重试改动。以实际脚本、日志和 GitHub 运行结果为准。
+- REL-030｜受阻｜v0.30.0-alpha 发版｜发布分支 6a830f89 的 52797726219：44 通过、1 失败、2 取消、6 跳过；iOS IPA 缺失，macOS 原生 Runner 验收未完成，签名回执和发布未跑。0cbd6faa 的集群 52794885492 全绿；最终 SHA 仍需全门禁。远端无标签及 Release。
+- REL-030-RETRY｜待验证｜27 个来源文件全部纳入候选（6 个已由发布分支覆盖）｜本机 Web 定向 39/39、类型、格式、API 目录与 E2E 语法通过；CI 须验证 Chromium、三数据库迁移和权限。旧二进制不得直接使用升级后的库；受支持回退路径为恢复升级前备份。
+- 阶段 TESTING。D 盘初始可用 11,256,578,048 bytes。`cargo clean --target-dir D:\Projects\github\ferry\target --profile dev` 删除 31,493 项，前后实测释放 62,259,752,960 bytes，清理后 73,665,703,936 bytes 可用。原生批量递归删除被执行策略拒绝。发现独立 POS、KDS、OCR 项目依赖 Flutter，保留共享 SDK 和 Android 工具链。Ferry Flutter 专用包缓存已调用 Dart 官方清理命令。
+- 验收基线为远端 `47412d196e9de5b647dd462f0fb56e3400517428`，独立工作树 `D:\Projects\github\ferry-release-0.30.0-alpha`。主工作树未提交代码保留。已提交版本的集群重跑为 GitHub Actions 52574768817，主分支构建与 Tauri 移动为 52573366192 / 52573366087。Flutter 移除后的打包测试本机 8/8。
+- 上一失败证据：52500419795 的 Switch 无法晋升恢复副本，Upgrade 在迁移挂起前以 os error 2 退出，另有 build-ui 失败；52494411437 的 AMD64 OCI 编译 release Server 时被 SIGKILL，Docker 报内存不足。远端无 v0.30.0 标签。下一步本机校验放在隔离工作树的版本文件和 Web 构建，并核对最新 Linux 集群和平台结果。
+- 仅处理 Ferry，保留系统 PATH、共享 Flutter SDK、其他项目、虚拟机、Android 模拟器和数据。Dart 官方命令退出 0，Ferry 专用 pub-cache 只剩占位 README。Ferry Flutter 验收日志、数据库和签名 APK 属历史证据，目录盘点合计约 0.37 GiB。
+- `release/0.30.0-alpha` 候选 `c8e0b584` 已推送。版本、由工具更新的锁文件及发布说明一致；保留已发布回退基线 `v0.20.0-alpha`。签名候选 52577062676 已启动。发布前必须完成三主机故障切换和混合版本升级，以及签名 Linux worktree 和 Runner 安装升级回滚。正式标签要求默认启用的 worktree 回执，当前默认仍关闭，先验收带功能的签名分支产物，再重新跑正式门禁。
+- `c8e0b584` 本机 Web 类型检查和生产构建通过，定向 72/72。首次全量 1,856 通过、13 失败、1 跳过，三个套件受 5 秒超时影响；三 worker 重跑受 PowerShell 输出流影响后终止。改用原始日志和六 worker，1,868 项通过、1 项跳过、1 项 `unified-ui` 以原 5 秒上限超时；该项以相同断言和时限单独重跑通过（整次调用 3.34 秒）。Tauri 发布脚本 8/8、E2E 目录规则 5/5、API 工具目录 480 操作检查通过。上一 build-ui 失败定位为会话详情 UI 的旧定位器。已改用实际“会话信息”里的 Webhook 并跑通 Chromium 协作脚本。未打标签、未发布。
+- 本机三项 Chromium E2E 全部通过：collaboration-ui、conversation-continuity-ui（1440/900/390/320）和 live-execution-ui（9 种布局，18 张截图保存于 LOCALAPPDATA/ferry-verification/v0.30.0-alpha/live-execution）。原生图标一致性 3/3。独立候选 checkout 已执行 `npm run clean:local`，D 盘最终可用 74,240,647,168 bytes（69.14 GiB），候选工作树干净。当前仍等 52577062676、52574768817 与 Tauri；拿到失败日志后按确切提交复验，真实合格签名回执齐全后才走标签发布。
+
+
+### Orca 会话前端源码复核（2026-12-29）
+
+- T141，复杂度 4，优先级 5。使用 Orca Git 对象 `70ee5d12abd7de10111f1f0f0ac6844fde1baad7`。本机缓存的 HEAD 是另一个提交，以下行号取自固定对象。
+- 手机会话装配：`mobile/src/session/native-chat/MobileNativeChatView.tsx:244–314` 按会话建立回合展开状态、行展开存储、渲染器和列表；`:351–356` 单独装配草稿输入槽。渲染入口 `transcript/projection/use-mobile-native-chat-row-renderer.tsx:54–67` 把可操作的请求与回执传入行渲染。桌面 `NativeChatTranscriptRow.tsx:90–144` 分派行和折叠组，`native-chat-tool-run-rows.ts:50–51` 在整个运行范围先配对再分组。Ferry `history.dart` 已有工具分组、子智能体与懒加载，可沿用现有事件投影与审批权限。
+- 展开与滚动：`mobile-native-chat-disclosure-store.ts:1–40,111–126` 把展开状态与工具输出内部滚动位置放在可被回收的行之外；`MobileNativeChatPageList.tsx:128–138,330–347` 在惯性滚动中暂缓读者下方列表增长，并在输入栏变高或内容重排时恢复锚点；`use-mobile-native-chat-tail-follow.ts:86–116` 通过手势和主动跳转管理跟随意图，布局修正只改坐标。Ferry `history.dart:322–367` 已有锚点恢复和 1 px 跟随规则。后续先写测试验证流式输出、键盘和折叠同时发生时，修正滚动是否改变跟随意图，再按最小范围调整。
+- 信息密度：Orca `MobileNativeChatPromptStrip.tsx:19–48` 折叠中的请求以常驻一行入口恢复；Ferry 已实测折叠审批后仍显示待批准数量，完成审批随工具组收起。Ferry Web `Conversation.tsx:2114` 的长用户消息支持展开，Flutter `history.dart:408–465` 将正文全量渲染。优先补 Flutter 长用户消息的同名折叠入口，并让展开后的阅读锚点、可操作审批和附件继续可达。输入栏复用已固定的发送与停止区，检查 320/390 宽、键盘打开和大字模式。
+- 当前为源码复核，尚未修改产品代码、重新构建或完成窗口验收。下一步在固定目录用同一 2048 会话复验长消息、命令组、审批、键盘和连续输出。该轮复核未证明全量 Rust 测试通过，日志未见最终汇总。
+
+- 2026-12-30 实现：Flutter 用户长消息默认预览 14 行，沿用 Web 的展开与收起文案，附件保留并使用会话内有界展开状态。列表锚点修正不再改跟随意图。聊天 35 项、Flutter 全量 345 项和固定目录 Windows Debug 构建通过。Windows 窗口已实测长需求展开/收起、浏览命令输出和命令/文件审批，Web 收到手机消息。隔离端口 18183 的真实 Codex 已完成两轮。Flutter 发长需求，Web 收到后补充有效移动计数，Flutter 实时收到并完成命令和文件审批。第二轮审批曾显示服务不可用及重连，离开房间再进入后完成。独立 Chromium 验证键盘、触摸、无效移动、计分、计数和重启。
+
+- 2026-12-30 会话窗口续做：已完成回合默认折叠技术步骤，显示类别和失败数量。唯一工具组直接展开；多个组保留各自入口。审批回执带操作类型，折叠和展开各显示一次。打开的步骤详情接收终态输出。复用现有审批入口、生成图片、附件、权限和历史锚点。
+- Flutter 全量 346 项通过。定向分析退出 0，7 项 info。Windows Debug 在固定目录构建通过。用最终二进制回放同一真实 2048 会话，验收摘要展开/收起、单组直达命令、输入/输出/耗时/退出码、关闭详情返回、长需求折叠及最终答复。该二进制使用已完成会话回放，未另发第三轮。证据在 LOCALAPPDATA/ferry-verification/flutter-native-redesign/orca-timeline-final-*.png。独立 Chromium 游戏复跑通过。回放仍见重连提示，连接恢复稳定性待验。 Isolated readback on 18183 returned HTTP 200 for detail and live, three completed turns, 136 events, and an SSE ready event. The Flutter reconnect banner was intermittent and remains an open regression. Stopped inactive test servers on 18180 and 18182. Retained 18183 for local inspection.
+- Rust 全量链接报 LNK1318 FILE_SYSTEM (3)，D 盘约 0.4 GB 可用，两者因果未确认。自动审批以 blocked by policy 拒绝清理旧构建夹具，固定程序、发行签名和当前夹具保留。发版未提交、推送或打标签。下一步复现审批重连，恢复 Rust 全量验证及 iOS/Android 和安装升级回退验收。
+
+- 2026-12-30 重连续做，复杂度 3，优先级 5。Flutter 房间同步：发送失败回执触发假重连；审批后读取失败，原版本内容恢复时缺少恢复通知。验收为保留发送错误和审批单次提交、同版本恢复无需重进房间、保留权限失效规则。修改仅限房间同步、发件箱和回归用例，无接口、权限、数据模型、迁移和配置变更。复用当前隔离 2048 服务器和固定 Flutter 构建目录。发版依赖当前分支全量和安装升级回退验证。
+
+### Real Codex CLI collaboration on Flutter and Web
+
+- Priority 5, complexity 3. Fixed server/Runner binaries and Windows Flutter phone-sized Debug build. Flutter desktop remains development-only. Web feedback and phone approvals used the same real Codex CLI session.
+- Passed Flutter prompt seen in Web, Web move-counter request seen in Flutter, two completed native turns, manual Flutter file-path and folded-count inspection, and independent gameplay in Chromium. The generated 2048.html and screenshots are in LOCALAPPDATA/ferry-verification/phone-codex-2048. The game stays outside tracked files.
+- Fixed the running composer action row to stay above long-scrollable drafts; focused 46-test suite passed, as did the 344-test suite before the last timeline adjustment. Resolved streamed approvals stay with projected tool groups; snapshot-only historical decisions retain their fallback. Next verify the full Flutter rerun and final native history on the rebuilt client.
+- Web 1,877 passed, 1 skipped and production build passed; Cargo workspace check passed. Cargo workspace tests are in progress in the shared target directory (log .tmp/cargo-current-test.log). Main is the only local and remote branch. No commit, push or release yet.
+- Remaining release gates: current-main workspace tests, installation/upgrade/rollback matrix before opening worktrees, Android/iOS and the remaining Web parity scope. Third-party two-way chats are deferred.
+
+### 会话双端补齐（2026-12-29，分析／实现）
+- Flutter Windows 本地验收：项目原先只有 Android/iOS。Windows 工具链通过检查，临时 runner 放在 `.tmp/main-validation/flutter-windows-runner/windows`，由 `mobile/windows` junction 接入；在临时 CMake 中用 /utf-8 修正 GBK 编译 Windows 插件失败。 `flutter build windows --debug` 通过，`mobile/build/windows/x64/runner/Debug/mobile_client.exe` 的可响应窗口已启动（会话 `58346`）。固定服务端会话 `5817` 监听 127.0.0.1:18180，独立验收数据库，loopback 模型会话 `17079` 监听 18181。测试会话 Retry acceptance 已通过真实 API 验证 queued → retry_wait → completed，由用户在 Flutter 原生界面手动验收。验收完成后停掉这三个临时进程并移除 junction，保留发版所用文件；临时 Windows runner 不纳入移动发版。
+- 重试续接：新增真实 loopback TCP 拒绝连接用例，先绑定端口而不监听，再在原端口恢复服务，验证原轮次完成、只收到一次输入及调用日志依次为 not_dispatched、succeeded。另补自动尝试恰好十次后转人工的服务端用例。撤回未发布的重试迁移时，同时阻止待重试及已经领取的运行中轮次，补回退保护用例，迁移锁现有测试二项通过，三个新用例待编译。全会话回归和迁移锁（会话 `54429`）结束后串行构建并运行此用例。混版审查确认旧节点会遗漏 retry_wait，心跳不能提供启动隔离。沿现有维护升级先冻结写入、排空并停掉旧节点，生产开放前验收旧服务无法与已启用重试的写端混跑。同库回退须先验证停用重试并排空待执行和进行中的租约，保留原消息、附件、回执和调用日志。Web 排队与插话仍需原端点、原 client_id、原请求重放验收，无回执不能证明原请求未提交。
+
+- 重试回归（2026-12-29）：固定 `target` 的服务端定向用例 3 项通过，覆盖同回合 429 恢复、调用日志隔离、取消后手动恢复、新消息接续旧输入一次及归档后不派发。限流日志、退避和迁移锁 4 项通过。Web typecheck 及定向 43 项、Flutter 聊天 72 项及文案生成校验通过。新增同回合重启后并发执行、429 后不重复写入已批准工具的回归，等待执行。首次 Web 生产构建被 PowerShell 的 stderr 处理提前中止，已改按进程退出码顺序执行 Web/Server 构建、固定执行路径 `.tmp/main-validation/bin/ferry-server.exe`、`npm run e2e -- conversation-retry-ui` 和定向 Rust 复跑（会话 `53919`）。混版回退矩阵仍待验收；客户端传输结果不明与 CLI Provider 自动恢复仍待完善。
+
+- 重试验证续接（2026-12-29）：`npm run typecheck` 通过，Flutter 定向 analyzer 无错误或警告（59 条 info），从 Web 文案源重新生成 Flutter 文案后 `dart tool/generate/l10n.dart --check` 通过。补上服务端取消后手动恢复、同目标新消息接续旧输入一次和归档后禁止派发的回归用例。领取时重新核对会话状态和权限；群聊 Agent 被移除或失去发起资格时清除其待重试调度。先收取固定 `target` 上正在运行的旧快照测试，再编译当前版本并执行重试用例、回退迁移锁及原有会话回归。远端仅有 `main`（`aff30af6`），本轮改动未提交、未推送、未发版。
+- 投递回执续接（2026-12-29）：Web 普通发送的失败气泡及 Flutter 持久发件箱在人工重试前检查原 `client_id` 的回执。已投递则收敛显示，回执查询失败则保留原记录，空回执后只用原 ID 和内容发送。Flutter 同步保留原消息路由，Web 气泡重发不读取新草稿的版本。Web 会话用例 24 项和 Flutter 数据及聊天用例 61 项通过。Web 生产构建先于此回执修订完成，当前浏览器运行以倒计时、取消和接续验收为主；最终候选仍须重建。Web 队列/steer 的不明投递、端到端自动恢复、CLI 和混版回退仍待验证。
+- 重试浏览器验收（2026-12-29）：固定构建目录的 Web 生产构建和 Server 构建通过。Chromium 桌面、平板、手机（模拟视口）运行 `npm run e2e -- conversation-retry-ui` 通过，使用真实服务端及 loopback HTTP 429；验证自动恢复、倒计时递减、取消后冷却与手动恢复、替换旧回合及旧输入仅进入上下文一次。证据 `%LOCALAPPDATA%/ferry-verification/conversation-retry-ui/`。Web 最后追加的回执处理已通过独立 typecheck 与会话测试，需纳入发版候选重建。会话 `53919` 正在执行重启并发领取、批准工具写入一次、Agent 撤权等 Rust 回归；收取 `.tmp/conversation-retry-final-server.log` 后先处理失败再推进兼容性矩阵。
+- 重试服务端续接（2026-12-29）：最新 `cargo test --locked -p ferry-server api_chat_rate_limit -- --nocapture` 5 项通过，包含重启后二次并发领取只派一次、429 后批准过的工具只写一次、撤销访问和归档后不派发。第一遍浏览器失败为重复文本定位，修正定位到消息气泡后独立浏览器运行通过。本地与远端分支均只有 `main`，直接查询远端仍为 `aff30af6`。固定 Rust 产物续跑 `conversations::` 全回归（392 项）和迁移锁，会话 `54429`，日志 `.tmp/conversation-retry-conversation-regression.log`、`.tmp/conversation-retry-migration-locks.log`。会话重试浏览器程序已停止，直接递归清理该夹具数据库被自动执行策略拒绝，固定夹具和发版证据仍保留。
+- 主分支 CI 复核（2026-12-29）：`aff30af6` 的 Application deployment acceptance `52500419740` 通过。Mobile app `52500419705` 的 Android 通过，iOS 取消，check 因生成的 Flutter 文案落后于源失败。当前工作树已从文案源重新生成，并按 CI 相同顺序运行品牌、文案和主题三项检查，全部通过。仍需最终提交的移动 CI 与安装升级回退矩阵；远端查无 `v0.30.0*` 标签。
+
+- [x] 会话详情 Web/Flutter 对齐（复杂度 2，优先级 5）。主分支 Web aff30af6；Flutter 已接上会话名、成员详情、Webhook 管理及底部删除确认。Flutter 聊天与入口定向 33 项通过，定向 analyzer 无错误，真实设备和浏览器端到端仍待补。Flutter 改动暂未推送。
+- [ ] Webhook 附件（复杂度 3，优先级 5）。在群聊文件存储和外部身份授权范围内，验证文本兼容、传文件、重放、撤权、跨工作区隔离和双端显示及下载。
+- [ ] 工作流和流水线会话订阅（复杂度 5，优先级 5）。复用执行日志、审批和产物授权；验证计划、人工、外部触发，开始、更新、待审批、终态、失败及重连补读。两个客户端同一服务端契约。
+- [ ] 历史消息分支（复杂度 5，优先级 4）。核对 Agent 可恢复边界、继承范围、上下文和原会话隔离；双端验证从历史回复继续。
+- [ ] 会话标签页及桌面分栏（复杂度 4，优先级 4）。复用草稿、阅读位置和会话路由，验证多开、恢复、关闭、并行及手机切换。
+- [ ] 工作空间内的项目维度（复杂度 5，优先级 4）。核对仓库、会话、工作流、流水线和权限的数据依赖，验证未归档历史数据、聚合、筛选和隔离。
+- [ ] 会话自动重试（复杂度 5，优先级 5，用户追加）。Web 和 Flutter 显示相同的逐秒倒计时、次数、取消和耗尽后手动重试。默认 5、8、12、18、25、30 秒，后续 30 秒，最多 10 次；预期下次可用时间超过 30 秒时转人工，避免提前撞限。仅在结构化临时错误且确认重放安全时自动执行，未知投递先查回执，已执行工具不重放。发送新消息须从服务端取消待重试，把尚未处理的旧输入放入新回合上下文，保持原消息与附件访问边界，不重复发送旧消息。验收抢占、并发客户端、重启、断线、跨端一致和防止重复副作用。和运行同步共用会话状态与实时投影，和历史分支共用上下文边界。
+- [ ] 第三方聊天双向接入（复杂度 5）。用户明确延后 Telegram、WhatsApp、Slack、Discord 双向接入；本轮完成 Ferry 内部功能。
+
+检查点（IMPLEMENTATION）：Web 基础会话标签可打开、切换、关闭，独立草稿与缓存，定向 Web 30 项通过；Flutter 已接基础切换，尚无标签专项回归、独立滚动验收或桌面分栏。Webhook multipart 单文件与消息原子写入已实现，服务端测试代码编译检查通过；固定 target 中正在执行授权、重放、改内容拒绝测试（.tmp/conversation-webhook-tests.log）。运行同步已经独立只读评审，使用 run number 事务边界、订阅/投递身份及源 ACL；历史分支和项目已完成只读可行性检查。自动重试只读结论：客户端未确知交付先查原 client_id 的发送回执，服务端回合沿原 turn；CLI 需派发前错误或 Runner 持久未接受证据。API 目前把 HTTP 429 记作未知且映射为 502，先补已明确拒绝的 provider 分类和持久恢复证据；网络未知和已派工具不自动重跑。
+
+续接检查点（2026-12-29）：Webhook 服务端文件写入、改内容拒绝、重放及撤销授权 2 项通过。API 会话收到明确 HTTP 429 或确认未派发的连接失败时，按 sent/version 条件写入独立调用结果；Retry-After 支持秒数与 HTTP 日期，未知网络结果沿用中断判定。新增调度表独立评审后已注册并锁定，使用 `retry_wait` 和同一工作空间锁下的到期领取，现有集群 worker 协议报告 capability。保留原回合、旧输入与工具检查点；同发送者和目标的新消息取消原待重试回合，提供同一回合的手动执行入口。Web 定向 3 文件 33 项通过，Flutter `test/chat` 71 项通过，含两端倒计时、恢复、取消和手动执行前端交互；Web 和 Flutter 尚未对真实重试服务一起验收。最终 Rust `api_chat_rate_limit` 构建/测试正在固定 D 盘 target 运行（`.tmp/conversation-retry-server-tests.log`）。
+
+自动重试决策：旧 worker 会提前领取 `queued`，因此退避用 `retry_wait`，同一事务直接抢占并从原 API 检查点继续。全体在线 worker 都报告能力后才创建等待状态，降级前需结束等待任务；不抬高数据库兼容版本。API 按原回合与轮次分配尝试身份；禁止变更已冻结的提供方与请求内容。CLI 安全重试与客户端发送回执自动恢复仍待实现。后续验收含并发抢占、安装升级回退、重启、权限变化与重复工具执行防护。
+
+上一候选 23f4a301 本机固定目录 release Server/Runner 构建、crud-detail-ui 和 claude-live 都通过。签名与部署矩阵仍未完成，原生 iOS 的该轮任务被取消。下一步：收集最终 Rust 测试，运行 `api_chat_journals_explicit_provider_rate_limit_and_cooldown`、调度策略和迁移锁回归，再补取消与新消息的服务端验收、CLI 的临时错误证据和运行订阅。候选尚未提交、推送或打版本标签。
+
+主代理负责共享服务端契约、集成及最终验收。Flutter 详情可与服务端调查并行。Webhook 和运行同步可能共用会话事件与文件逻辑，历史分支和项目可能共用会话模型，集中评审后串行集成。现有发版验收继续在固定目录运行。
+
 
 ### 2026-12-30 — 0.30.0-alpha 验收（TESTING）
+
+- T123 两项 Android 模拟器验收退出 0，含同一 Claude Job、单次发送、写权轮次、实际输入和清理。A→B 的 fence 从 1 到 2。E2E 提交 `b0f053a9` 已推送。真机待补。组合 Linux Chromium 52786275970 在 `e1a7bf27` 通过会话详情、列表状态和刷新。重试树 TypeScript、Web 生产构建、26 项定向前端测试和 5 项 E2E 目录检查通过，Rust 测试正在构建。三库迁移矩阵和实现双审继续进行。
 
 - 未提交范围 / 优先级 5、复杂度 5：主工作树 27 项已逐组核对。Windows Tauri 原生脚本、Web 投递回执、会话标签和 Webhook 附件已合并到候选，主工作树保留原始修改。候选 `e1a7bf27` 的 [组合浏览器 CI 52786275970](https://github.com/7link-team/ferry/actions/runs/52786275970) 已派发。回执 Vitest 20/20，独立会话标签 Vitest 31/31、生产构建和模拟 API 四尺寸 Chromium 通过。真实会话列表旧候选 CI 双项通过。Web 反馈刷新已修正可点击自填框的探针，本机 question 的 p95 为 583ms，门槛为 500ms，待 Linux 复验。
 - Cluster / 优先级 5、复杂度 3：旧 f3dda4d6 完整 Switch 第七项为迁移动作锁忙，独立 Switch 七项均通过。收紧取消确认并仅重试写入之前的锁忙。1d23bac6 的 [Cluster 52784516402](https://github.com/7link-team/ferry/actions/runs/52784516402) 已派发。旧 SHA 独立 Upgrade 五项通过、NATS 通过，Join 429 已另修。旧签名 ARM64 OCI 链接缺内存，评审通过 ARM 托管 runner 单编译任务与 8 GiB swap 方案，保留完整签名和测试。
@@ -124,6 +229,8 @@
 - 2026-12-29 会话详情（复杂度 2，优先级 4）：Web 信息入口打开详情侧栏，显示会话名、成员和既有外部智能体 Webhook，底栏删除复用权限和确认。Web 生产构建、类型检查及 72 项定向测试通过，含私聊、群聊、Webhook 弹窗和取消删除。浏览器端到端未跑，Flutter 原生页面未改。
 - 2026-12-29 会话集成（待设计）：外部智能体入站支持文本与状态。群聊启动的工作流或流水线有启动、结束通知和运行链接。待评审通用运行订阅、审批卡、产物引用与入站附件；第三方聊天双向集成后排。
 - 2026-12-29 会话组织（待设计）：核对 Orca 的可分支行判定和多仓项目资料。待独立设计聊天历史分支、会话标签页、项目归档，先确认分支权限和项目归属。
+- 2026-12-29 Orca 分支复核（只读）：固定 `70ee5d12` 的 `native-chat-fork-offer` 和 `structured-agent-session-fork-source` 只放行当前上下文内已完成的根 Agent 回复，从整回合截止创建新的会话并复查源执行位置。Ferry 的源读取、创建、Agent 与凭据权限须另行检查，群聊成员复制范围、文件继承与撤回规则仍待确认。建议独立新私聊与有界可见历史，复用现有会话标签入口；同会话知识分支和项目分别沿现有设计。
+- 2026-12-29 运行同步接口复核（只读）：Pipeline 已提供增量日志、等待作业批准及源权限约束的产物下载；Workflow 提供运行、节点和输出，目前执行器遇到审批会结束该 Agent 节点，缺少待批恢复状态。订阅在工作空间锁内记录现有运行编号，按定义和编号限定新运行，查看者每次读取按源授权。短暂状态需随源状态变更入库，保留现有 `threads` 跟进逻辑。订阅持久模型和工作流待批恢复仍待设计与评审。
 
 - Active release, 2026-12-29: user changed the target to v0.30.0 if stable or v0.30.0-alpha otherwise. Resolve known defects and pass required acceptance before either tag. The worktree default still requires the signed installation, upgrade, rollback, and ordinary-user diff/stage/unstage matrix. Version files still identify the current engineering candidate as 0.20.1-alpha.
 - Main and origin/main b9d2d20d contain the four Linux acceptance updates. Node syntax, E2E catalog and Git diff checks passed. Exact-head Linux Cluster 52484990960 and deploy 52484990857 started, signed candidate 52484988284 acquired initial runners after superseded 52479358228 was cancelled. Windows full Runner suite on b9d2d20d passed 406 unit and 6 CLI tests with 16 existing ignores, including the missing-volume refusal unit test in the fixed D: build directory. Previous SHA 8622d4f3 native iOS job 162350301214 passed its simulator client-flow step, device IPA build and artifact uploads. Flutter iOS build job 162350301348 passed. Linux Install 162368892398 reproduced the missing-volume check with a live node whose database state stayed waiting. Linux Actuator discarded the distinction between fatal startup refusal and transient action errors. The fix publishes fatal refusals via the existing health channel, retaining the original error and resuming Ready only when the existing route-open path succeeds. Re-run the actual Linux install job and retain its no-empty-volume test. Windows full workspace cargo check, Web typecheck/build and 11 mobile release packaging tests passed on b9d2d20d. Next: collect remaining exact-head results, then bind the final version and replay signed gates.
@@ -430,7 +537,7 @@ CI 新发现：基线 Build and release 52162879985 的 Linux Runner 升级夹�
 | T85 | 已完成 | 深度验收技能导入+1.0 准入评审 | 38f3a90e：技能入 .agents/skills，.claude/skills 软链接(含 ui-ux-pro-max 迁移)；评审归档 reports/deep-acceptance/2026-12-10_102343-ferry-1.0-readiness(第1轮不通过)；D-01~D-04 已定并记入 ADR「1.0 readiness decisions」(保留 PolyForm NC、稳定面、私网探测写文档、收敛期 vX.Y.Z-beta) |
 | T86 | 待验证（用户试用） | 发版 v0.18.0-alpha | 已线上发布：tag→a122c253，Build and release 48501422233 与 Server container 48501422181 全绿；Release 预发布 31 资产，latest.json 0.18.0-alpha 5 平台均有签名，runner-update.json 5 目标+.sig；GHCR ferry-server:v0.18.0-alpha 与 latest 已推；下一步：用户试用反馈 |
 | T87 | 受阻（用户暂停：先用 v0.18.0-alpha，用过再谈 1.0） | 1.0 收敛：修评审缺陷 | 已推随 2d791cb0：22c3ebc0 DEF-001 稳定通道、eaf35678 DEF-002 上一发布版带数据升级三库；未开始：DEF-003 镜像挂门禁、DEF-004 /api/ready(注意平台监控已有 NATS/DB 指标)、DEF-005 npm audit 分诊+扫描、DEF-008 Runner N-1、稳定面文档；解除：用户确认恢复 1.0 |
-| T88 | 已完成（stash 待用户定） | 整理分支与 Actions 工作流 | 分支：10 个 worktree 分支均已合并，删除 worktree/分支/临时目录(D:	mp、ferry-upgrade-test 等)，仅剩 main；stash@{0}(2026-11-13，24 文件)待用户定是否存 patch 后丢弃；工作流：570a49b7 合并 5 个手动套件为 extended-acceptance.yml，新增 housekeeping.yml 推送后删已删工作流的运行(46→11)；已验证：Actions 列表 46→11 |
+| T88 | 已完成（2026-12-30 核对后已删除 11-13 的 stash 9424e21e，代码早已由 0bf06038 并入） | 整理分支与 Actions 工作流 | 分支：10 个 worktree 分支均已合并，删除 worktree/分支/临时目录(D:	mp、ferry-upgrade-test 等)，仅剩 main；stash@{0}(2026-11-13，24 文件)待用户定是否存 patch 后丢弃；工作流：570a49b7 合并 5 个手动套件为 extended-acceptance.yml，新增 housekeeping.yml 推送后删已删工作流的运行(46→11)；已验证：Actions 列表 46→11 |
 | T89 | 已完成（已推送，未部署） | 节点列表自动刷新每秒触发 | 根因：HostList 每次渲染重建 fixed→ResourceTable params 变→重拉；修复 9214d03e 按值比较 fixed/conditions；证据：本地复现 1s/次→修复后 10.1s/次，新单测+全量 vitest 1255 通过；线上需随下个版本发布 |
 | T90 | 待验证（已推送 51f84c28，未部署） | 字段与工作流页看不懂 | 改为标准 tab；分“额外字段/状态”两步并写明生效位置；状态=默认(流程预览)/自定义(“可改为”切换)；AI 收进按钮；保存写明类型；改名“字段与状态”；单测+全量 vitest 1256 通过，本地 5199 截图验证桌面/手机；下一步：用户看本地或随下版发布 |
 | T91 | 待验证（已推送 6aca9985+后续，未部署） | 头像随机重复/只换发型 | 每批 8 个加权去重候选、避开最近 64 个、可无限换；全风格排查后：扁平插画改自然肤色(6)/发色、扩发型、男胡子女耳环、去光头过多；像素机器人 5头×6眼×4嘴×4天线；插画加朝向/歪头/脸宽；仅新种子(前缀 2.)生效，旧头像 1600 组合渲染不变；vitest 1259 通过，本地截图验证 |
@@ -656,3 +763,7 @@ User asks WindowsA AIbackend + MacB AIiOS in parallel, mutual integration/commun
 - Integration checkpoint: all five approved features have local implementation. Action-card concurrency/privacy/expiration regression passed. Reminder time-zone/duplicate delivery/authorization/stale-update regression passed. External Agents use separately scoped bearer credentials and room grants. Shared channels use a selected-member invitation with a target-workspace chat-only API and the existing composer, attachments and read receipts. Added external credential/room revocation and cross-workspace authorization regression tests. Full Rust conversation suite session 60694, web build 23319 and Vitest 21582 are running. The newer small frontend changes restoring the empty mobile state and using the existing navigation callback require an exact-source build. Next collect failures, verify browser flows including phone/tablet/desktop, regenerate platform tools after final route changes, review staged files, bump version to v0.16.0-alpha, push main, then tag and verify GitHub Release artifacts. No commit, push or tag yet.
 
 - Release candidate v0.16.0-alpha prepared with all version files, lockfiles and release notes. Production web build, Vitest 1090 pass/1 existing skip, final focused Vitest 167 pass, collaboration Chromium fixture at 1366/900/390 with external Agent enrollment and shared posting, nine live run layouts, theme fixtures, two code insights fixtures and generated platform catalogue passed. Corrected test fixtures for duplicate workspace ID and owner-only external grant, then both isolated tests passed on the rebuilt 0.16.0-alpha binary. Full conversation regression session 37588 continues. Reviewed the staged files against the five-feature scope and earlier UI requests. Next verify that regression, push the reviewed commit and verify main and tag workflows plus public release assets.
+
+- v0.30.0-alpha 续验：重试工作树的 SeaORM 条件更新改用已验证语句，Rust 测试编译检查通过，Web 与实跑待验，两项实现复审仍运行。签名 c8354996 首次 token 连接失败，子 agent 提交 0cbd6faa，仅在连接前明确失败时限时重试，八项探针通过。独立 Cluster 52794885492 含保护预检修复 82d7378d。旧 Compose 因同分支新 run 取消，802dcfbd 两个 Compose 场景已有通过结果。未打标签。
+
+- v0.30.0-alpha 继续跟进：0cbd6faa 独立 Cluster 52794885492 全部 8/8 通过，含 Switch、保护 Upgrade 和 Compose 入库/回滚。87285b64 集成 T123 精确原生发送和摘要，静态夹具 8/8。6a830f89 对签名 AMD64/ARM64 同步执行有界 swap 和单任务编译，完整候选 52797726219 待验。重试第二轮实现复审失败，第三轮按精确 operation key、DB 时钟、租约和未发送预留处理；Rust 新增回归与 Claude/Codex 实现复审进行中。未打标签。

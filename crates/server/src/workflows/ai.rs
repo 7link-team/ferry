@@ -525,6 +525,41 @@ impl CallOrigin {
         }
     }
 }
+
+async fn conversation_attempt(
+    s: &AppState,
+    turn: &crate::entities::ai_turns::Model,
+    agent: i64,
+    round: usize,
+) -> Result<(CallOrigin, Option<calls::Model>)> {
+    use crate::entities::ai_turn_retries;
+    let mut origin = CallOrigin::conversation(turn, agent, round);
+    let Some(retry) = ai_turn_retries::Entity::find_by_id(turn.id)
+        .one(&s.db)
+        .await?
+        .filter(|retry| usize::try_from(retry.round) == Ok(round))
+    else {
+        return Ok((origin, None));
+    };
+    let before = calls::Entity::find_by_id(retry.predecessor_call_id)
+        .filter(calls::Column::WorkspaceId.eq(turn.workspace_id))
+        .filter(calls::Column::ConversationId.eq(turn.conversation_id))
+        .filter(calls::Column::ConversationTurnId.eq(turn.id))
+        .filter(calls::Column::State.is_in(["rejected_rate_limit", "not_dispatched"]))
+        .one(&s.db)
+        .await?
+        .ok_or_else(|| error("workflow.aiUnknown"))?;
+    if before.operation_key != origin.key
+        && !before
+            .operation_key
+            .starts_with(&format!("{}:retry:", origin.key))
+    {
+        return Err(error("workflow.aiUnknown"));
+    }
+    origin.key = format!("{}:retry:{}", origin.key, before.id);
+    Ok((origin, Some(before)))
+}
+
 fn agent_request_hash(params: &Value) -> Option<String> {
     params.get("agent_messages").map(|_| {
         // Internal Agent parameters are deterministic JSON, including all
@@ -952,6 +987,67 @@ async fn execute_indexed_inner(
 }
 /// Application chat uses the same admission, credential transport and encrypted
 /// journal as workflows, with real non-workflow provenance and live turn authority.
+async fn record_conversation_rejection(
+    s: &AppState,
+    call: &calls::Model,
+    round: usize,
+    headers: Option<&reqwest::header::HeaderMap>,
+) -> Result<()> {
+    let now = db::now();
+    let retry_not_before = headers
+        .and_then(|headers| headers.get(reqwest::header::RETRY_AFTER))
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| {
+            let value = value.trim();
+            if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
+                let seconds = value.parse::<u64>().unwrap_or(u64::MAX);
+                let milliseconds = i64::try_from(seconds.saturating_mul(1000)).unwrap_or(i64::MAX);
+                return Some(now.saturating_add(milliseconds));
+            }
+            let date = httpdate::parse_http_date(value).ok()?;
+            Some(std::cmp::max(
+                chrono::DateTime::<chrono::Utc>::from(date).timestamp_millis(),
+                now,
+            ))
+        });
+    let mut snapshot: Value = serde_json::from_str(&call.price_snapshot).map_err(|_| invalid())?;
+    snapshot["retry_not_before"] = json!(retry_not_before);
+    snapshot["conversation_round"] = json!(round);
+
+    // Interruption can settle a sent call while its response is arriving.
+    // Preserve that decision if it was recorded first.
+    let updated = calls::Entity::update_many()
+        .col_expr(
+            calls::Column::State,
+            sea_orm::sea_query::Expr::value(if headers.is_some() {
+                "rejected_rate_limit"
+            } else {
+                "not_dispatched"
+            }),
+        )
+        .col_expr(
+            calls::Column::PriceSnapshot,
+            sea_orm::sea_query::Expr::value(snapshot.to_string()),
+        )
+        .col_expr(
+            calls::Column::UpdatedAt,
+            sea_orm::sea_query::Expr::value(now),
+        )
+        .col_expr(
+            calls::Column::Version,
+            sea_orm::sea_query::Expr::value(call.version + 1),
+        )
+        .filter(calls::Column::Id.eq(call.id))
+        .filter(calls::Column::State.eq("sent"))
+        .filter(calls::Column::Version.eq(call.version))
+        .exec(&s.db)
+        .await?;
+    if updated.rows_affected != 1 {
+        return Err(error("workflow.aiUnknown"));
+    }
+    Ok(())
+}
+
 pub(crate) async fn conversation_round(
     s: &AppState,
     turn: &crate::entities::ai_turns::Model,
@@ -962,8 +1058,26 @@ pub(crate) async fn conversation_round(
 ) -> Result<Value> {
     let scope = crate::conversations::run::api_authorized(s, turn, owner).await?;
     scope.require("credentials.use")?;
-    let origin = CallOrigin::conversation(turn, conversation.agent_id, round);
+    let (origin, previous) = conversation_attempt(s, turn, conversation.agent_id, round).await?;
+    let frozen = previous
+        .as_ref()
+        .map(|call| serde_json::from_str::<Value>(&call.price_snapshot).map_err(|_| invalid()))
+        .transpose()?;
+    if let Some(frozen) = &frozen
+        && agent_request_hash(params).is_none_or(|hash| frozen["request_hash"] != hash)
+    {
+        return Err(error("workflow.aiUnknown"));
+    }
     let (provider, price, call) = reserve(s, &origin, params, "ai.llm.chat").await?;
+    if let Some(previous) = previous
+        && let Some(frozen) = frozen
+        && (previous.provider_id != provider.id
+            || previous.credential_id != provider.credential_id
+            || frozen["base_url"] != provider.base_url
+            || frozen["protocol"] != provider.protocol)
+    {
+        return Err(error("workflow.aiUnknown"));
+    }
     if call.state == "succeeded" {
         let plain = s
             .vault
@@ -1020,11 +1134,31 @@ pub(crate) async fn conversation_round(
     {
         return Err(error("workflow.aiUnknown"));
     }
+    let response = request.send().await;
+    if let Err(connection) = &response
+        && connection.is_connect()
+    {
+        record_conversation_rejection(s, &call, round, None).await?;
+        return Err(crate::upstream::unreachable(
+            "ai",
+            &crate::upstream::host(&provider.base_url),
+            connection,
+        )
+        .unwrap_or_else(|| error("workflow.aiUnknown")));
+    }
+    if let Ok(response) = &response
+        && response.status() == StatusCode::TOO_MANY_REQUESTS
+    {
+        record_conversation_rejection(s, &call, round, Some(response.headers())).await?;
+        return Err(crate::upstream::status(
+            "ai",
+            &crate::upstream::host(&provider.base_url),
+            response.status().as_u16(),
+            true,
+        ));
+    }
     let result = async {
-        let response = request
-            .send()
-            .await
-            .map_err(|_| error("workflow.aiUnknown"))?;
+        let response = response.map_err(|_| error("workflow.aiUnknown"))?;
         if !response.status().is_success() {
             return Err(crate::upstream::status(
                 "ai",
@@ -1068,6 +1202,7 @@ pub(crate) async fn conversation_round(
 pub(crate) enum ConversationOutcome {
     Known(Value),
     Unsent,
+    Rejected,
     Unknown,
 }
 pub(crate) async fn conversation_outcome(
@@ -1076,7 +1211,7 @@ pub(crate) async fn conversation_outcome(
     agent: i64,
     round: usize,
 ) -> Result<ConversationOutcome> {
-    let origin = CallOrigin::conversation(turn, agent, round);
+    let (origin, previous) = conversation_attempt(s, turn, agent, round).await?;
     let call = calls::Entity::find()
         .filter(calls::Column::WorkspaceId.eq(turn.workspace_id))
         .filter(calls::Column::ConversationId.eq(turn.conversation_id))
@@ -1084,11 +1219,17 @@ pub(crate) async fn conversation_outcome(
         .filter(calls::Column::OperationKey.eq(origin.key))
         .one(&s.db)
         .await?;
-    let Some(call) = call else {
+    let Some(call) = call.or(previous) else {
         return Ok(ConversationOutcome::Unsent);
     };
     if call.state == "reserved" {
         return Ok(ConversationOutcome::Unsent);
+    }
+    if matches!(
+        call.state.as_str(),
+        "rejected_rate_limit" | "not_dispatched"
+    ) {
+        return Ok(ConversationOutcome::Rejected);
     }
     // Reconciled can also mean a human settled an uncertain sent call; it does
     // not prove that a request was never sent.
