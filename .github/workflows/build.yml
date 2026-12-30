@@ -603,7 +603,9 @@ jobs:
         if: matrix.harness == 'build-ui'
         env:
           FERRY_E2E_OUTPUT: ${{ runner.temp }}/conversation-list-e2e
-        run: python3 .github/scripts/annotate-failures.py --run node e2e/agents/test-conversation-list-status-ui.mjs
+        run: |
+          python3 .github/scripts/annotate-failures.py --run node e2e/agents/test-conversation-list-status-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/agents/test-conversation-list-status-live.mjs
       - uses: actions/upload-artifact@v4
         if: always() && matrix.harness == 'build-ui'
         with:

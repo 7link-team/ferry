@@ -57,6 +57,7 @@ export const BY_NAME = {
   'agents/test-conversation-load.mjs': 'requires an isolated machine for SQLite load measurement',
   'agents/test-conversation-drafts-ui.mjs': 'two-browser P4 draft acceptance against a real server',
   'agents/test-live-output-ui.mjs': 'real server and Runner, 60 seconds of high-throughput command output',
+  'agents/test-conversation-list-status-live.mjs': 'real Runner, SQLite and Chromium list status transitions',
   'agents/test-conversation-queue-ui.mjs': 'browser acceptance with independent Q7, Q14, Q16, Q18 and Q20 parts',
   'agents/test-conversation-continuity-ui.mjs': 'A17 browser acceptance for reading position, stream following and responsive layouts',
   'agents/test-execution-view-ui.mjs': 'browser acceptance with independent V2, V3, V5 and V7 parts',
