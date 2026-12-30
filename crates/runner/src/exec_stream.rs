@@ -126,41 +126,132 @@ pub(crate) async fn run_with_timezone(
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;
+    use std::io::Read;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use tokio::{io::AsyncWriteExt, net::TcpListener, task::JoinHandle};
+    use windows_sys::Win32::{
+        Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+    };
+
+    const GATE_PORT: &str = "FERRY_TEST_EXEC_STREAM_GATE_PORT";
+    const LAUNCHER: &str = "exec_stream::windows_tests::launcher_fixture";
+    const DESCENDANT: &str = "exec_stream::windows_tests::descendant_fixture";
+
+    #[test]
+    #[ignore = "spawned by the exec stream Job tests"]
+    fn launcher_fixture() {
+        let port = std::env::var(GATE_PORT).unwrap().parse::<u16>().unwrap();
+        let mut gate = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        gate.set_read_timeout(Some(Duration::from_secs(60)))
+            .unwrap();
+        println!("\nlauncher={}", std::process::id());
+        // The parent releases this gate after the Runner can read the launcher
+        // output. By then the command is assigned to the Job.
+        gate.read_exact(&mut [0]).unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", DESCENDANT])
+            .spawn()
+            .unwrap();
+        println!("\ndescendant={}", child.id());
+        // The descendant keeps the inherited output pipes open after this exits.
+    }
+
+    #[test]
+    #[ignore = "spawned by the exec stream launcher fixture"]
+    fn descendant_fixture() {
+        std::thread::sleep(Duration::from_secs(120));
+    }
+
+    async fn fixture_pid(
+        chunks: &mut mpsc::Receiver<Chunk>,
+        task: &mut JoinHandle<anyhow::Result<i32>>,
+        label: &str,
+    ) -> u32 {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let pid = tokio::time::timeout(Duration::from_secs(60), async {
+            while let Some((kind, bytes)) = chunks.recv().await {
+                if kind == "stderr" {
+                    stderr.extend(bytes);
+                    continue;
+                }
+                stdout.extend(bytes);
+                if let Some(pid) = String::from_utf8_lossy(&stdout)
+                    .split_inclusive('\n')
+                    .find_map(|line| {
+                        line.strip_suffix('\n')?
+                            .strip_prefix(label)?
+                            .trim()
+                            .parse()
+                            .ok()
+                    })
+                {
+                    return Some(pid);
+                }
+            }
+            None
+        })
+        .await;
+        let stdout = String::from_utf8_lossy(&stdout);
+        let stderr = String::from_utf8_lossy(&stderr);
+        match pid {
+            Ok(Some(pid)) => pid,
+            Ok(None) => panic!(
+                "fixture exited before {label}: {:?}; stdout={stdout:?}; stderr={stderr:?}",
+                task.await
+            ),
+            Err(_) => {
+                panic!("fixture did not report {label}; stdout={stdout:?}; stderr={stderr:?}")
+            }
+        }
+    }
+
+    fn process_handle(pid: u32) -> OwnedHandle {
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        assert!(!handle.is_null(), "fixture process {pid} must be alive");
+        unsafe { OwnedHandle::from_raw_handle(handle) }
+    }
 
     async fn descendants_stop(cancel_early: bool) {
         let (output, mut chunks) = mpsc::channel(8);
         let (stop, cancelled) = watch::channel(false);
-        let command = r#"powershell.exe -NoProfile -NonInteractive -Command "$p = Start-Process -FilePath ping.exe -ArgumentList '127.0.0.1','-t' -WindowStyle Hidden -PassThru; Write-Output $p.Id; Wait-Process -Id $p.Id""#;
-        let task = tokio::spawn(run(
-            command,
-            // PowerShell alone can take several seconds to start on a busy host.
-            if cancel_early { 120 } else { 15 },
-            output,
-            cancelled,
-        ));
-        let mut stdout = Vec::new();
-        while !stdout.contains(&b'\n') {
-            let (kind, bytes) = tokio::time::timeout(Duration::from_secs(60), chunks.recv())
-                .await
-                .unwrap()
-                .unwrap();
-            if kind == "stdout" {
-                stdout.extend(bytes);
-            }
-        }
-        let pid = String::from_utf8(stdout)
+        let gate = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = gate.local_addr().unwrap().port();
+        let executable = std::env::current_exe().unwrap();
+        let command = format!(
+            r#"set "{GATE_PORT}={port}" && "{}" --ignored --exact {LAUNCHER} --nocapture"#,
+            executable.display()
+        );
+        let mut task = tokio::spawn(async move {
+            run(
+                &command,
+                if cancel_early { 120 } else { 15 },
+                output,
+                cancelled,
+            )
+            .await
+        });
+        let launcher = process_handle(fixture_pid(&mut chunks, &mut task, "launcher=").await);
+        let (mut release, _) = tokio::time::timeout(Duration::from_secs(5), gate.accept())
+            .await
             .unwrap()
-            .trim()
-            .parse::<u32>()
             .unwrap();
-        use windows_sys::Win32::{
-            Foundation::CloseHandle,
-            System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
-        };
-        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
-        assert!(
-            !handle.is_null(),
-            "descendant must be alive before termination"
+        release.write_all(&[1]).await.unwrap();
+        let descendant = process_handle(fixture_pid(&mut chunks, &mut task, "descendant=").await);
+        let launcher_ended = tokio::task::spawn_blocking(move || unsafe {
+            WaitForSingleObject(launcher.as_raw_handle(), 5000)
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            launcher_ended, WAIT_OBJECT_0,
+            "launcher must exit before termination"
+        );
+        assert_eq!(
+            unsafe { WaitForSingleObject(descendant.as_raw_handle(), 0) },
+            WAIT_TIMEOUT,
+            "descendant must outlive the launcher"
         );
         if cancel_early {
             stop.send(true).unwrap();
@@ -170,13 +261,10 @@ mod windows_tests {
             .unwrap()
             .unwrap()
             .unwrap();
-        let ended = unsafe { WaitForSingleObject(handle, 5000) };
-        unsafe {
-            CloseHandle(handle);
-        }
+        let ended = unsafe { WaitForSingleObject(descendant.as_raw_handle(), 5000) };
         assert_eq!(code, if cancel_early { -130 } else { -124 });
         assert_eq!(
-            ended, 0,
+            ended, WAIT_OBJECT_0,
             "command must not report termination while its descendant is alive"
         );
     }
