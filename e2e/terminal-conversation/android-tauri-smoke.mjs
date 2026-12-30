@@ -23,8 +23,8 @@ const receiptEvidence = ({ status, reason }) => ({
 export async function androidTerminalSmoke({ serial, apk, origin, roomPath, endpoint, credentials, generation,
   api, disconnect, reconnect, report, stage }) {
   stage('preflight the selected Android device and debug APK');
-  const appOrigin = new URL(origin);
-  assert(appOrigin.protocol === 'http:' && appOrigin.hostname === '127.0.0.1' && appOrigin.port,
+  const hostOrigin = new URL(origin);
+  assert(hostOrigin.protocol === 'http:' && hostOrigin.hostname === '127.0.0.1' && hostOrigin.port,
     'Android smoke only runs against the isolated loopback fixture');
   const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
   const adbPath = process.env.ADB || (sdk ? join(sdk, 'platform-tools', 'adb.exe') : 'adb');
@@ -48,13 +48,18 @@ export async function androidTerminalSmoke({ serial, apk, origin, roomPath, endp
   const deviceAbis = (await adb('shell', 'getprop', 'ro.product.cpu.abilist')).split(',');
   const apkAbis = /^native-code: (.*)$/m.exec(apkInfo)?.[1].match(/[^'\s]+/g) ?? [];
   assert(apkAbis.length === 1 && deviceAbis.includes(apkAbis[0]), 'Supply a debug split APK for the selected device ABI');
-  const emulated = await adb('shell', 'getprop', 'ro.kernel.qemu');
-  assert(emulated === '1' || !serial.startsWith('emulator-'), 'The Android emulator could not be identified');
-  Object.assign(report, { device: emulated === '1' ? 'emulator' : 'physical', abi: apkAbis[0], packageId,
+  const emulated = await adb('shell', 'getprop', 'ro.kernel.qemu') === '1';
+  assert(emulated || !serial.startsWith('emulator-'), 'The Android emulator could not be identified');
+  // The stock emulator maps 10.0.2.2 to the host loopback. Keep app traffic
+  // independent of the ADB transport used to observe its WebView.
+  const appOrigin = new URL(hostOrigin);
+  if (emulated) appOrigin.hostname = '10.0.2.2';
+  Object.assign(report, { device: emulated ? 'emulator' : 'physical',
+    transport: emulated ? 'emulator-host-loopback' : 'adb-reverse', abi: apkAbis[0], packageId,
     apkSha256: createHash('sha256').update(await readFile(apkPath)).digest('hex'),
     apkVersion: /\bversionName='([^']+)'/.exec(apkInfo)?.[1] });
 
-  const reverse = `tcp:${appOrigin.port}`;
+  const reverse = `tcp:${hostOrigin.port}`;
   let reversed = false, installed = false, forward, browser, page, failure, appSocket;
   const streamPath = '/api' + endpoint + '/stream';
   const sockets = [];
@@ -62,16 +67,20 @@ export async function androidTerminalSmoke({ serial, apk, origin, roomPath, endp
   const marker = randomUUID();
   const staleMarker = randomUUID();
   try {
-    stage('start Ferry Tauri Android and log in through its launcher');
-    await adb('reverse', '--no-rebind', reverse, reverse);
-    reversed = true;
+    stage('install the Ferry Android fixture APK');
+    if (!emulated) {
+      await adb('reverse', '--no-rebind', reverse, reverse);
+      reversed = true;
+    }
     await adb('install', '-R', apkPath);
     installed = true;
+    stage('start the Ferry Android launcher activity');
     await adb('shell', 'am', 'start', '-W', '-n', `${packageId}/${activity}`);
     const pid = await wait('Ferry Android PID', async () => {
       const result = await adb('shell', 'pidof', packageId).catch(() => '');
       return /^\d+$/.test(result) && result;
     });
+    stage('connect to the isolated Android WebView');
     const port = await adb('forward', 'tcp:0', `localabstract:webview_devtools_remote_${pid}`);
     assert(/^\d+$/.test(port), 'ADB did not allocate a CDP port');
     forward = `tcp:${port}`;
@@ -83,12 +92,14 @@ export async function androidTerminalSmoke({ serial, apk, origin, roomPath, endp
     });
     assert.equal(pages.length, 1, 'Expected one Ferry Android WebView page');
     [page] = pages;
+    stage('select the fixture Server through the Android launcher');
     await page.waitForFunction(() => document.getElementById('url')?.placeholder === 'https://');
     const address = page.locator('#url');
     assert.equal(await address.inputValue(), '', 'Installed fixture should not have a saved server');
     await address.fill(appOrigin.origin);
     await page.locator('#open').click();
     await page.waitForURL(url => url.origin === appOrigin.origin, { timeout: 45_000 });
+    stage('log in through the Android WebView');
     const login = page.locator('form').filter({ has: page.locator('input[autocomplete=current-password]') });
     await login.locator('input[name=email]').fill(credentials.email);
     await login.locator('input[name=password]').fill(credentials.password);
@@ -98,6 +109,7 @@ export async function androidTerminalSmoke({ serial, apk, origin, roomPath, endp
     ]);
     assert(signedIn.ok(), 'Android login failed');
 
+    stage('open the real Android terminal view and wait for its subscription');
     // Retain the actual application socket only so we can test rejection of a
     // retired writer epoch on the replacement connection, without substituting a viewer.
     await page.addInitScript(path => {
@@ -117,13 +129,13 @@ export async function androidTerminalSmoke({ serial, apk, origin, roomPath, endp
     });
     page.on('websocket', socket => {
       if (new URL(socket.url()).pathname !== streamPath) return;
-      const state = { closed: false, epoch: null, writerUpdates: 0, acks: 0, acquires: 0, inputCount: 0, inputs: new Map() };
+      const state = { closed: false, epoch: null, writerUpdates: 0, acquires: 0, inputCount: 0, inputs: new Map() };
       sockets.push(state);
       socket.on('close', () => { state.closed = true; });
       socket.on('framesent', ({ payload }) => {
         if (typeof payload !== 'string') return;
         const frame = JSON.parse(payload);
-        if (frame.type === 'ack') state.acks++;
+        if (frame.type === 'ack') state.ack = frame.seq;
         if (frame.type === 'acquire') state.acquires++;
         if (frame.type === 'input') {
           state.inputCount++;
@@ -143,6 +155,10 @@ export async function androidTerminalSmoke({ serial, apk, origin, roomPath, endp
           state.occupied = frame.occupied;
           state.writerUpdates++;
         }
+        if (frame.type === 'snapshot' && frame.part === frame.parts - 1 || frame.type === 'output' || frame.type === 'resize') {
+          state.output = frame.seq;
+          state.outputAt = Date.now();
+        }
         if (frame.type === 'input_result') {
           const key = `${frame.epoch}:${frame.seq}`;
           if (state.inputs.has(key)) state.inputs.set(key, inputStatuses.has(frame.status) ? frame.status : null);
@@ -152,7 +168,15 @@ export async function androidTerminalSmoke({ serial, apk, origin, roomPath, endp
     await page.goto(appOrigin.origin + roomPath, { waitUntil: 'domcontentloaded' });
     const view = page.locator('[data-terminal-conversation]');
     await view.getByRole('button', { name: 'Terminal', exact: true }).click();
-    const first = await wait('Android terminal subscription', () => sockets.at(-1)?.connection && sockets.at(-1), 45_000);
+    const first = await wait('Android terminal subscription', () => sockets.at(-1)?.connection && sockets.at(-1), 45_000)
+      .catch(async error => {
+        report.initialSubscription = {
+          sockets: sockets.length,
+          terminalVisible: await view.locator('.xterm').isVisible(),
+          offlineNotice: await view.getByText(offlineNotice, { exact: true }).first().isVisible(),
+        };
+        throw error;
+      });
     appSocket = first;
     report.lastChatReason = first.reason;
     await view.locator('.xterm').waitFor();
@@ -214,6 +238,7 @@ export async function androidTerminalSmoke({ serial, apk, origin, roomPath, endp
     await wait('the released fixture writer connection closed', () => holder.closed);
     assert.equal(first.inputCount, 0, 'A viewer typed into Claude while another connection held the writer');
     report.readOnlyInputCount = first.inputCount;
+    const activeView = () => sockets.findLast(socket => socket !== holder && !socket.closed && socket.connection);
     const selectAction = async label => {
       const trigger = actions(page);
       if (await trigger.getAttribute('aria-expanded') !== 'true') await trigger.click({ timeout: 5000 });
@@ -239,25 +264,33 @@ export async function androidTerminalSmoke({ serial, apk, origin, roomPath, endp
         await wait(label, () => state.epoch === null);
         return null;
       }
-      await wait('Android has painted and acknowledged terminal output', () => state.acks > 0 && !state.closed);
-      if (state.epoch === null) {
+      for (let attempt = 0; state.epoch === null && attempt < 3; attempt++) {
         const before = state.acquires;
-        await selectAction(label);
         try {
-          await wait('Android writer grant from the actions menu', () => state.epoch !== null && !state.closed);
+          // The Runner grants a lease only to a viewer caught up to its last
+          // frame. An explicit null grant can race a forced redraw.
+          await wait('Android caught up to terminal output', () => !state.closed && !state.occupied &&
+            state.ack !== undefined && state.ack === state.output && Date.now() - state.outputAt >= 150, 30_000);
+          const beforeUpdate = state.writerUpdates;
+          await selectAction(label);
+          await wait('Android writer reply from the actions menu', () =>
+            !state.closed && state.acquires > before && state.writerUpdates > beforeUpdate);
         } catch (error) {
           report.writerGrantFailure = { viewerClosed: state.closed, occupied: state.occupied === true,
-            painted: state.acks > 0, acquireSent: state.acquires > before, writerUpdates: state.writerUpdates };
+            caughtUp: state.ack !== undefined && state.ack === state.output,
+            acquireSent: state.acquires > before, writerUpdates: state.writerUpdates };
           throw error;
         }
       }
+      assert.notEqual(state.epoch, null, 'Android terminal writer request was denied');
       return state.epoch;
     };
     const pressTerminalKey = async (state, epoch) => {
       const textarea = view.locator('.xterm-helper-textarea');
       const previous = new Set(state.inputs.keys());
       try {
-        await textarea.press('ArrowLeft');
+        // End sends a cursor movement without submitting or backgrounding the Claude session.
+        await textarea.press('End');
         await wait('Android writer input reached Claude', () =>
           [...state.inputs].some(([key, status]) => !previous.has(key) && key.startsWith(`${epoch}:`) && status === 'applied'));
       } catch (error) {
@@ -269,16 +302,17 @@ export async function androidTerminalSmoke({ serial, apk, origin, roomPath, endp
       }
     };
     stage('take terminal control through the Android menu');
-    await control('Take control', first, true);
+    const menuViewer = await wait('active Android terminal viewer', activeView);
+    await control('Take control', menuViewer, true);
     stage('release terminal control through the Android menu');
-    await control('Release control', first, false);
+    await control('Release control', menuViewer, false);
     await view.getByRole('button', { name: 'Chat', exact: true }).click();
 
     stage('wait for Claude to allow Android chat');
     const message = `Reply with exactly ${marker} and use no tools.`;
     const reply = view.locator('[data-message-bubble]').getByText(marker, { exact: true });
     const composer = view.locator('form').filter({ has: page.locator('#terminal-chat-message') });
-    await wait('Android chat is ready to send', () => first.reason === null, 45_000);
+    await wait('Android chat is ready to send', () => activeView()?.reason === null, 45_000);
     stage('fill and submit once through Android chat');
     await composer.locator('#terminal-chat-message').fill(message);
     const [sent] = await Promise.all([
@@ -317,18 +351,20 @@ export async function androidTerminalSmoke({ serial, apk, origin, roomPath, endp
     stage('verify the Claude reply is visible in Android chat');
     await reply.waitFor({ timeout: 20_000 });
 
-    // The terminal conservatively treats an arrow key as a possible draft or
+    // The terminal conservatively treats a cursor key as a possible draft or
     // history edit. Exercise real writable input after the chat receipt.
     stage('verify granted terminal input reaches Claude from Android');
     await view.getByRole('button', { name: 'Terminal', exact: true }).click();
-    const oldEpoch = await control('Take control', first, true);
-    await pressTerminalKey(first, oldEpoch);
+    const beforeDisconnect = await wait('active Android terminal viewer after chatting', activeView);
+    appSocket = beforeDisconnect;
+    const oldEpoch = await control('Take control', beforeDisconnect, true);
+    await pressTerminalKey(beforeDisconnect, oldEpoch);
     report.writerInputApplied = true;
 
     stage('stop or disconnect the original Server');
     await disconnect();
     stage('observe the original Android terminal viewer close');
-    await wait('old Android terminal viewer closed', () => first.closed, 15_000);
+    await wait('old Android terminal viewer closed', () => beforeDisconnect.closed, 15_000);
     stage('observe Android show the offline state');
     await view.getByText(offlineNotice, { exact: true }).first().waitFor({ timeout: 20_000 });
     stage('reconnect Android and refresh terminal history');
@@ -349,20 +385,28 @@ export async function androidTerminalSmoke({ serial, apk, origin, roomPath, endp
     } finally {
       page.off('request', observeHistory);
     }
+    stage('observe the replacement Android terminal subscription');
     const current = await wait('replacement Android terminal subscribed', () => {
-      const latest = sockets.at(-1);
-      return latest !== first && !latest.closed && latest.connection && latest;
+      const latest = activeView();
+      return latest && latest !== beforeDisconnect && latest;
     }, 45_000);
     appSocket = current;
     report.lastChatReason = current.reason;
-    assert.notEqual(current.connection, first.connection);
+    report.replacementConnectionChanged = current.connection !== beforeDisconnect.connection;
+    assert.notEqual(current.connection, beforeDisconnect.connection);
+    stage('verify the replacement Android terminal starts without writer control');
+    report.replacementStartedReadOnly = current.epoch === null;
     assert.equal(current.epoch, null, 'Android unexpectedly kept its old writer grant');
+    stage('take a new writer epoch through the Android menu');
     const newEpoch = await control('Take control', current, true);
+    report.replacementWriterEpochChanged = newEpoch !== oldEpoch;
     assert.notEqual(newEpoch, oldEpoch, 'The old writer epoch was reused');
+    stage('verify Android cannot use the retired writer epoch');
     await page.evaluate(frame => window.ferrySmokeSocket.send(JSON.stringify(frame)),
       { type: 'input', generation, epoch: oldEpoch, seq: 1, text: `stale-${staleMarker}` });
     const staleInput = await wait('rejection of the Android old writer epoch', () =>
       current.inputs.get(`${oldEpoch}:1`));
+    report.staleInput = staleInput;
     assert(['unknown', 'rejected'].includes(staleInput), 'The old Android writer epoch could still submit input');
     stage('verify Android can write with the replacement epoch');
     await pressTerminalKey(current, newEpoch);
@@ -382,7 +426,7 @@ export async function androidTerminalSmoke({ serial, apk, origin, roomPath, endp
     ]);
     assert(stopped.ok(), 'Android failed to stop the terminal');
     Object.assign(report, { receipt: 'sent', lineOffset: receipt.line_offset, posts: posts.length,
-      oldViewerClosed: first.closed, staleInput });
+      oldViewerClosed: beforeDisconnect.closed, staleInput });
     return { marker, staleMarker };
   } catch (error) {
     failure = error;

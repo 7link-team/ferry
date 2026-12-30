@@ -12,13 +12,15 @@
  * Node change also needs NATS_SERVER_BINARY or nats-server on PATH.
  * Android uses a Tauri debug split APK. Set ANDROID_HOME or ANDROID_SDK_ROOT
  * (or provide ADB and AAPT) and choose a device without the APK's package.
+ * FERRY_TERMINAL_ANDROID_PROJECT_PARENT can select an already trusted Ferry
+ * fixture parent while FERRY_E2E_OUTPUT keeps reports and process state separate.
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { access, mkdir, open, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { request } from 'playwright';
@@ -74,7 +76,9 @@ async function smoke() {
   const output = await realpath(await evidence(evidenceName));
   const state = join(output, 'run');
   const marker = 'ferry-smoke-' + randomUUID();
-  const project = join(state, marker);
+  const androidProjectParent = android && process.env.FERRY_TERMINAL_ANDROID_PROJECT_PARENT;
+  const projectParent = androidProjectParent ? await realpath(androidProjectParent) : state;
+  const project = join(projectParent, marker);
   const bind = '127.0.0.1:' + await freePort();
   const origin = 'http://' + bind;
   const nativeHome = process.env.USERPROFILE;
@@ -97,6 +101,7 @@ async function smoke() {
   let runner;
   let endpoint;
   let generation;
+  let projectCreated = false;
   let waitingConnection;
   let stage = 'initialize isolated lab';
 
@@ -109,8 +114,11 @@ async function smoke() {
   async function start(name, args, env, mode = 'w', binary = builtBinary(name)) {
     const log = await open(join(output, name + '.log'), mode);
     try {
+      // The Android smoke exercises the normal terminal API with release-style binaries.
+      const processEnv = android && name.startsWith('ferry-')
+        ? { ...env, FERRY_TERMINAL_CONVERSATIONS: 'true' } : env;
       const child = spawn(binary, args, {
-        env, cwd: root, windowsHide: true, stdio: ['ignore', log.fd, log.fd],
+        env: processEnv, cwd: root, windowsHide: true, stdio: ['ignore', log.fd, log.fd],
       });
       await once(child, 'spawn');
       return child;
@@ -173,6 +181,7 @@ async function smoke() {
       cluster = terminalHandoff({ root, bindA: bind, start, stop: destroyChild, env: logEnv, records });
     }
     await mkdir(project);
+    projectCreated = true;
     if (values['real-approval']) {
       await mkdir(join(project, '.claude'));
       await writeFile(join(project, '.claude', 'settings.local.json'),
@@ -524,6 +533,7 @@ async function smoke() {
         (report.cleanupErrors ??= []).push({
           stage: name,
           code: cleanupErrorCodes.has(error?.code) ? error.code : 'UNKNOWN',
+          fixtureProjectBusy: error?.code === 'EBUSY' ? basename(error.path ?? '') === marker : undefined,
         });
         process.exitCode = 1;
       }
@@ -543,6 +553,9 @@ async function smoke() {
           }
         }
       });
+      if (androidProjectParent && projectCreated) {
+        await cleanup('isolated terminal project', () => removeChildDirectory(projectParent, project));
+      }
       await cleanup('isolated state', () => removeChildDirectory(output, state));
     }
     await writeFile(join(output, 'report.json'), JSON.stringify(report, null, 2) + '\n');
