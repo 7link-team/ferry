@@ -303,7 +303,10 @@ try {
   await until(() => expectRows(replacement, acknowledgedRows, true), 'the chosen disaster copy contains the fixture', 45);
   const isolated = await recover(replacement, local, [replacementPrimary, third]);
   await replacement.ok('POST', '/api/restore/release', { old_installation_off: true, resume: [] }, isolated.cookies);
-  await until(async () => (await ready(replacement)).restoring === false, 'release follows isolated validation', 120);
+  await until(async () => {
+    const status = await ready(replacement);
+    return status.ready && !status.restoring && !status.restore_released;
+  }, 'normal server after release', 120);
   await expectRows(replacement, acknowledgedRows);
   await expectAssets(replacement, acknowledgedFiles, await login(replacement));
   passed('one surviving protected copy is recovered under a new cluster identity');
