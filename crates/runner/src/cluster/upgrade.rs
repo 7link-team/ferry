@@ -1824,7 +1824,7 @@ pub(super) async fn run(
                 json!({"version":reply.value["version"], "image":reply.value["image"]}),
             );
         }
-        let _mutation = mutation(dir)?;
+        let _mutation = maintenance_action(dir).await?;
         {
             let _controller = current_controller(dir, &record.progress.fence)?;
             ensure!(
@@ -1851,7 +1851,7 @@ pub(super) async fn run(
     }
     if !record.recovery_published {
         require_quorum(&peers, &node).await?;
-        let _mutation = mutation(dir)?;
+        let _mutation = maintenance_action(dir).await?;
         {
             let _controller = current_controller(dir, &record.progress.fence)?;
             let backup = record.backup.as_ref().context(message("upgradeNotReady"))?;
@@ -1866,7 +1866,7 @@ pub(super) async fn run(
         checkpoint(dir, &record)?;
     }
     if record.progress.protected {
-        let _serial = mutation(dir)?;
+        let _serial = maintenance_action(dir).await?;
         let _controller = current_controller(dir, &record.progress.fence)?;
         begin_maintenance(dir, &record).await?;
     } else {
@@ -1904,7 +1904,7 @@ pub(super) async fn run(
             return Err(error);
         }
         if step == Step::Migrate && record.baseline_schema.is_none() {
-            let _mutation = mutation(dir)?;
+            let _mutation = maintenance_action(dir).await?;
             drop(current_controller(dir, &record.progress.fence)?);
             let report = target_schema(dir, &node, &release).await?;
             record.baseline_schema = Some(serde_json::from_value(report)?);
@@ -1963,7 +1963,7 @@ async fn choose_return(
     }
     record.abort_requested = true;
     checkpoint(dir, record)?;
-    let _mutation = mutation(dir)?;
+    let _mutation = maintenance_action(dir).await?;
     let mut restore = record.progress.migration_intended;
     if restore {
         {
@@ -2035,18 +2035,18 @@ async fn execute(
             for member in &record.hosts {
                 ask_host(peers, node, member, fence, HostAction::SealSql).await?;
             }
-            let _mutation = mutation(dir)?;
+            let _mutation = maintenance_action(dir).await?;
             let _controller = current_controller(dir, fence)?;
             backup::make_upgrade(dir, backup).await?;
             None
         }
         Step::Migrate => {
-            let _mutation = mutation(dir)?;
+            let _mutation = maintenance_action(dir).await?;
             return Ok((!migrate(dir, node, release, peers, record).await?)
                 .then(|| message("upgradeSchema").into()));
         }
         Step::Restore => {
-            let _mutation = mutation(dir)?;
+            let _mutation = maintenance_action(dir).await?;
             ensure!(
                 !record.progress.writes_allowed,
                 "{}",
@@ -2120,7 +2120,7 @@ async fn execute(
                 }
             }
             if !returning {
-                let _mutation = mutation(dir)?;
+                let _mutation = maintenance_action(dir).await?;
                 let _controller = current_controller(dir, fence)?;
                 remove_migrator(dir, &release.cluster.server_image, fence).await?;
             }
@@ -2285,6 +2285,21 @@ mod tests {
         drop(launcher);
         let _restore = restore.await.unwrap();
         assert!(database_mutation(dir.path()).is_err());
+    }
+
+    #[tokio::test]
+    async fn maintenance_waits_for_an_ordinary_action_to_release_its_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let action = ordinary(dir.path()).unwrap();
+        let mut maintenance = std::pin::pin!(maintenance_action(dir.path()));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), maintenance.as_mut())
+                .await
+                .is_err()
+        );
+        drop(action);
+        let _maintenance = maintenance.await.unwrap();
+        assert!(ordinary(dir.path()).is_err());
     }
 
     #[test]
