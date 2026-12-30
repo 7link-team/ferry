@@ -239,7 +239,8 @@ try {
   const plannedRows = [...acknowledgedRows];
   const plannedFiles = [...acknowledgedFiles];
   active = await protectedOn(two, two, 3);
-  const standbys = [one, three].map(machine => active.listed[memberId(machine)].replica_id);
+  // PostgreSQL reports the replication login as the application name.
+  const standbys = [one, three].map(machine => `r_${active.listed[memberId(machine)].replica_id}`);
   await until(async () => {
     const database = await databaseOn(two, false);
     if (!database) return false;
