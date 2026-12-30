@@ -432,6 +432,7 @@ async function mixedRaft(registryPort, next, oldImage, targetImage, targetNode) 
   const network = 'ferry-upgrade-' + suffix;
   const inner = image => image.replace(/^127\.0\.0\.1:\d+\//, 'registry:5000/');
   const offline = await bundle('signed-three-hosts', next, inner(targetImage), inner(targetNode));
+  const offlineOnHost = '/var/lib/ferry-upgrade-offline';
   const recipe = [
     'FROM ' + mirror + '/docker:28-dind AS docker',
     'FROM ' + mirror + '/ubuntu:24.04',
@@ -458,7 +459,6 @@ async function mixedRaft(registryPort, next, oldImage, targetImage, targetNode) 
       docker('run', '--detach', '--name', name, '--hostname', name, '--init', '--privileged',
         '--network', network, '--volume', '/var/lib/docker',
         '--mount', 'type=bind,src=' + state + ',dst=' + state,
-        '--mount', 'type=bind,src=' + offline + ',dst=' + offline + ',readonly',
         '--env', 'FERRY_CLUSTER_UPDATE_PUBLIC_KEY=' + testPublicKey,
         '--env', 'FERRY_UPGRADE_TEST_ARM=' + arm,
         '--env', 'FERRY_SERVER_IMAGE=' + inner(oldImage), machineImage);
@@ -521,6 +521,9 @@ async function mixedRaft(registryPort, next, oldImage, targetImage, targetNode) 
     for (const host of machines) {
       await until(() => host.status().node?.activation?.state === 'ready', host.name + ' serves Ferry', 180);
       for (const image of [targetImage, targetNode]) host.call('docker', 'pull', inner(image));
+      docker('cp', offline, `${host.name}:${offlineOnHost}`);
+      host.call('sh', '-ec', 'for f in cluster-update.json cluster-update.json.sig ferry-runner; do test -s "$1/$f"; done',
+        'sh', offlineOnHost);
     }
     // The offline disk check runs the PostgreSQL image with --pull never on every host.
     await waitForReplicas(primary, followers, 180);
@@ -530,7 +533,7 @@ async function mixedRaft(registryPort, next, oldImage, targetImage, targetNode) 
     }, 'original three-voter Raft group', 180);
     const progress = () => JSON.parse(readState(primary, 'cluster', 'upgrade.json')).progress;
     primary.call('sh', '-ec', 'printf migrate > "$1"', 'sh', primary.arm);
-    const upgrade = primary.start('upgrade', version, '--offline', offline, '--confirm-local-backup');
+    const upgrade = primary.start('upgrade', version, '--offline', offlineOnHost, '--confirm-local-backup');
     try {
       const reached = await until(() => {
         const { code, signal, spawnError } = upgrade.diagnostics();
