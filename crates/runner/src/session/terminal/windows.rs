@@ -882,7 +882,23 @@ mod tests {
         .unwrap();
         assert!(job.root_exited(Duration::from_secs(10)).unwrap());
         assert_eq!(job.root_exit_code().unwrap(), 0);
-        assert_eq!(job.active_processes().unwrap(), 1);
+        // The process handle can signal before the Job's accounting drops the root.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let active = job.active_processes().unwrap();
+            if active == 1 {
+                break;
+            }
+            assert_eq!(
+                active, 2,
+                "expected the detached grandchild to remain in the Job"
+            );
+            assert!(
+                Instant::now() < deadline,
+                "Job accounting did not retire the root"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
         let proof = job.stop_and_drain(Duration::from_secs(5)).unwrap();
         assert_eq!(proof.exit_code(), 0);
         assert_eq!(job.active_processes().unwrap(), 0);
