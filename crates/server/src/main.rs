@@ -647,6 +647,7 @@ async fn serve(
     if cfg.standby {
         // Before anything below, which takes what is unfinished in the
         // database for this server's own.
+        started();
         lifecycle::stand_by(&s, &worker, listener, &maintenance_fence).await?;
         let _ = metrics_stop.send(true);
         metrics_task.await?;

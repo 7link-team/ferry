@@ -1307,7 +1307,14 @@ async fn postgres(
     let sockets = control.join("pg-socket");
     fs::create_dir(&sockets)?;
     fs::set_permissions(&sockets, fs::Permissions::from_mode(0o777))?;
-    private_file(control, "pg-password", node.superuser_password.as_bytes())?;
+    // A promoted replica can restore into a fresh volume without the initial
+    // primary's bootstrap password.
+    let password = if node.superuser_password.is_empty() {
+        super::certificates::secret()?
+    } else {
+        node.superuser_password.clone()
+    };
+    private_file(control, "pg-password", password.as_bytes())?;
     private_file(
         control,
         "pg-init",

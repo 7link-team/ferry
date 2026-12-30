@@ -828,8 +828,9 @@ impl Node {
         let mut plan = Plan {
             cluster_id: self.cluster_id.clone(),
             generation,
-            // The first start creates the whole schema.
-            ready_timeout_seconds: if !first && active { 60 } else { 900 },
+            // The first start creates the whole schema. Activation allows one
+            // restart from the Server's 60-second startup watchdog.
+            ready_timeout_seconds: if !first && active { 130 } else { 900 },
             roles: vec![Role {
                 name: SERVER.into(),
                 image: image.pinned.clone(),
