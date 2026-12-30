@@ -238,14 +238,18 @@ try {
   await waitForWrites([one, two, three], 'writes through every entry after the planned switch');
   const plannedRows = [...acknowledgedRows];
   const plannedFiles = [...acknowledgedFiles];
-  await Promise.all([one, three].map(machine => machine.working()));
+  active = await protectedOn(two, two, 3);
+  await waitForReplicas(two, [one, three], 180);
+  await Promise.all([one, two, three].map(async machine => {
+    await machine.ready(120);
+    await machine.working(120);
+  }));
   await until(async () => (await ready(three)).ready,
     'the file-reading entry is ready after the planned switch', 120);
   await expectRows(two, plannedRows);
   await expectAssets(three, plannedFiles, cookies);
   passed('planned switch retains acknowledged rows and files and every entry resumes writes');
 
-  active = await protectedOn(two, two, 3);
   const poweredOffId = memberId(two);
   docker('kill', two.name);
   await sleep(16000);
