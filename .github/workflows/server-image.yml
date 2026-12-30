@@ -55,7 +55,7 @@ jobs:
       IMAGE: ghcr.io/${{ github.repository }}-server
       NODE_IMAGE: ghcr.io/${{ github.repository }}-node
       CANDIDATE_PREFIX: candidate-${{ github.run_id }}-${{ github.run_attempt }}
-      FERRY_IMAGE_BUILD_JOBS: ${{ matrix.arch == 'arm64' && '1' || '2' }}
+      FERRY_IMAGE_BUILD_JOBS: '1'
     permissions:
       contents: read
       packages: write
@@ -78,17 +78,16 @@ jobs:
           fi
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then [[ "$tag" == "$GITHUB_REF_NAME" ]]; fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-      - name: Add bounded swap for the ARM64 release build
-        if: matrix.arch == 'arm64'
+      - name: Add bounded swap for the release image build
         shell: bash
         run: |
-          swap_file="$RUNNER_TEMP/ferry-arm64-image.swap"
+          swap_file="$RUNNER_TEMP/ferry-release-image.swap"
           swap_bytes=$((8 * 1024 * 1024 * 1024))
           available=$(df -B1 --output=avail "$RUNNER_TEMP" | tail -1)
           free -h
           df -h "$RUNNER_TEMP"
           if (( available < swap_bytes )); then
-            echo "::error::The ARM64 runner lacks 8 GiB for image build swap"
+            echo "::error::The release image runner lacks 8 GiB for build swap"
             exit 1
           fi
           sudo install -m 600 /dev/null "$swap_file"
