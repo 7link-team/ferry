@@ -84,6 +84,8 @@ let command = '';
 let reloaded = false;
 const delay = (ms) => new Promise((done) => setTimeout(done, ms));
 const nativeBuildTimeout = 600000;
+// Hosted simulators can finish installation and launch after the usual command timeout.
+const simulatorAppTimeout = 180000;
 function run(binary, argv, allowFailure = false, timeout = 60000) {
   const result = spawnSync(binary, argv, { encoding: 'utf8', windowsHide: true, timeout, maxBuffer: 8 * 1024 * 1024 });
   commands.push({ at: Date.now(), binary, argv, status: result.status,
@@ -105,10 +107,10 @@ function applicationInventory(recoverBootTimeout = false) {
   // listapps emits a property list, unlike `list devices -j`.
   const inventory = join(scratch, 'applications.plist');
   const argv = ['simctl', 'listapps', args.udid];
-  let result = run('xcrun', argv, recoverBootTimeout);
+  let result = run('xcrun', argv, recoverBootTimeout, simulatorAppTimeout);
   if (recoverBootTimeout && result.error?.code === 'ETIMEDOUT') {
     restartSimulator('initial application inventory');
-    result = run('xcrun', argv);
+    result = run('xcrun', argv, false, simulatorAppTimeout);
   }
   assert.equal(result.status, 0, `Cannot list installed applications: ${result.stderr || result.error}`);
   writeFileSync(inventory, result.stdout);
@@ -146,7 +148,8 @@ const isSettings = (text) => /Server address/i.test(text) && /Open workspace/i.t
 const isFailure = (text) => isSettings(text) && /Cannot open the server page/i.test(text);
 function verifyOwnedContainer() {
   assert.ok(installed && container, 'No mutation without installation ownership');
-  const live = realpathSync(sim('get_app_container', args.udid, bundle, 'data').stdout.trim());
+  const result = run('xcrun', ['simctl', 'get_app_container', args.udid, bundle, 'data'], false, simulatorAppTimeout);
+  const live = realpathSync(result.stdout.trim());
   assert.equal(live, container, 'Application container changed unexpectedly');
   assert.match(live, new RegExp(`[\\/]${args.udid}[\\/]data[\\/]Containers[\\/]Data[\\/]Application[\\/][A-Fa-f0-9-]+$`, 'i'));
   const relativePrefs = relative(live, prefs);
@@ -163,12 +166,12 @@ function stop() {
   if (result.status !== 0) assert.match(`${result.stderr}\n${result.stdout}`, /not running|found nothing to terminate|No such process/i);
 }
 const launchArguments = ['simctl', 'launch', args.udid, bundle, '-AppleLanguages', '(en)', '-AppleLocale', 'en_US'];
-function launch() { run('xcrun', launchArguments); }
+function launch() { run('xcrun', launchArguments, false, simulatorAppTimeout); }
 // Hosted simulators sometimes never act on the first launch request: simctl hangs and no
 // application process exists. Restart the simulator once for that case only; an application
 // that started and then hung or crashed still fails.
 function firstLaunch() {
-  const result = run('xcrun', launchArguments, true);
+  const result = run('xcrun', launchArguments, true, simulatorAppTimeout);
   if (result.status === 0) return;
   const processes = run('/bin/ps', ['-axo', 'comm'], false, 5000).stdout;
   const started = processes.split('\n').some((line) => line.includes(`/${basename(app)}/`));
@@ -190,10 +193,10 @@ function restartSimulator(operation) {
 }
 function installedContainer() {
   const argv = ['simctl', 'get_app_container', args.udid, bundle, 'data'];
-  const result = run('xcrun', argv, true);
+  const result = run('xcrun', argv, true, simulatorAppTimeout);
   if (result.error?.code === 'ETIMEDOUT') {
     restartSimulator('post-install container lookup');
-    return realpathSync(run('xcrun', argv).stdout.trim());
+    return realpathSync(run('xcrun', argv, false, simulatorAppTimeout).stdout.trim());
   }
   assert.equal(result.status, 0, `Cannot locate the installed application container: ${result.stderr || result.error}`);
   return realpathSync(result.stdout.trim());
@@ -345,7 +348,8 @@ try {
   base = `http://127.0.0.1:${await listen(http)}`;
   const secondHttp = createServer(handleRequest);
   const secondURL = `http://127.0.0.1:${await listen(secondHttp)}`;
-  sim('install', args.udid, app); installed = true;
+  run('xcrun', ['simctl', 'install', args.udid, app], false, simulatorAppTimeout);
+  installed = true;
   container = installedContainer();
   prefs = join(container, preferencesRelative);
   verifyOwnedContainer();
