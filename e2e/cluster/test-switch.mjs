@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import deployment from '../../crates/server/src/i18n/deployment-en-US.json' with { type: 'json' };
+import execution from '../../crates/server/src/i18n/execution-en-US.json' with { type: 'json' };
 import {
   docker, joinTokenFile, machineLab, primaryDatabase, readDatabase, replicaName,
   sleep, until, waitForReplicas,
@@ -102,6 +103,34 @@ async function expectAssets(machine, files, cookies) {
       throw new Error(`File ${name} acknowledged by ${uploadedTo} is unreadable from ${machine.name}`, { cause });
     }
   }
+}
+
+function recoveryFileInventory(machine, database, workspace, files) {
+  assert.match(String(workspace), /^\d+$/);
+  const objects = readDatabase(machine, database, `
+    SELECT id, convert_from(object_key, 'UTF8'), sha256 FROM file_objects
+    WHERE state = 'ready' AND head_key IS NOT NULL
+      AND convert_from(object_key, 'UTF8') LIKE 'assets/${workspace}/%'
+  `).split('\n').map(row => row.split('|'));
+  const localObjects = new Map();
+  const checksums = machine.must('docker', 'exec', 'ferry-cluster-ferry', 'find',
+    '/data/cluster-files', '-mindepth', '2', '-maxdepth', '2', '-type', 'f',
+    '-exec', 'sha256sum', '{}', '+');
+  for (const line of checksums.split('\n')) {
+    const match = /^([a-f0-9]{64})  \/data\/cluster-files\/([a-f0-9]{32})\/[a-f0-9]{32}$/.exec(line);
+    if (!match) continue;
+    const [, checksum, object] = match;
+    if (!localObjects.has(object)) localObjects.set(object, new Set());
+    localObjects.get(object).add(checksum);
+  }
+  return files.map(file => {
+    const prefix = `assets/${workspace}/${file.digest}/`;
+    const published = objects.filter(([, key]) => key?.startsWith(prefix));
+    assert(published.length > 0, `${file.name} is published in the surviving database`);
+    const missing = published.filter(([object, , checksum]) => !localObjects.get(object)?.has(checksum))
+      .map(([object]) => object);
+    return { ...file, objects: published.map(([object]) => object), missing };
+  });
 }
 
 async function expectRows(machine, slugs, standby = false) {
@@ -300,15 +329,46 @@ try {
   const third = [one, two, three].find(machine => machine !== current && machine !== replacementPrimary);
   const beforeDisaster = await protectedOn(replacement, replacementPrimary, 3);
   const local = beforeDisaster.listed[memberId(replacement)].replica_id;
-  await until(() => expectRows(replacement, acknowledgedRows, true), 'the chosen disaster copy contains the fixture', 45);
+  await Promise.all([replacement, replacementPrimary, third].map(machine => machine.working()));
+  const localFile = await upload(replacement, assets, 'disaster-local', cookies);
+  const remoteFile = await upload(replacementPrimary, assets, 'disaster-remote', cookies);
+  const database = await databaseOn(replacementPrimary, false);
+  assert(database, 'the primary database serves the file catalogue');
+  const fileWal = readDatabase(replacementPrimary, database, 'SELECT pg_current_wal_flush_lsn()');
+  assert.match(fileWal, /^[0-9A-F]+\/[0-9A-F]+$/i);
+  const standby = await until(async () => {
+    const name = await databaseOn(replacement, true);
+    return name && readDatabase(replacement, name, `SELECT pg_last_wal_replay_lsn() >= '${fileWal}'`) === 't' && name;
+  }, 'the chosen disaster copy replays the file catalogue', 45);
+  await expectRows(replacement, acknowledgedRows, true);
+  const disasterFiles = recoveryFileInventory(replacement, standby, workspace,
+    [...acknowledgedFiles, localFile, remoteFile]);
+  assert.deepEqual(disasterFiles.find(file => file.name === localFile.name).missing, [],
+    'the replacement holds the complete local fixture');
+  assert(disasterFiles.find(file => file.name === remoteFile.name).missing.length > 0,
+    'the remote fixture has objects on powered-off members only');
   const isolated = await recover(replacement, local, [replacementPrimary, third]);
+  const report = new Set(JSON.parse(replacement.must('cat', '/var/lib/ferry-cluster/cluster/recover-missing.json')));
+  for (const file of disasterFiles) {
+    for (const object of file.objects) {
+      assert.equal(report.has(object), file.missing.includes(object),
+        `${file.name} object ${object} is reported missing only when absent from the survivor`);
+    }
+  }
   await replacement.ok('POST', '/api/restore/release', { old_installation_off: true, resume: [] }, isolated.cookies);
   await until(async () => {
     const status = await ready(replacement);
     return status.ready && !status.restoring && !status.restore_released;
   }, 'normal server after release', 120);
   await expectRows(replacement, acknowledgedRows);
-  await expectAssets(replacement, acknowledgedFiles, await login(replacement));
+  const recoveredCookies = await login(replacement);
+  await expectAssets(replacement, disasterFiles.filter(file => file.missing.length === 0), recoveredCookies);
+  for (const { path, name, missing } of disasterFiles) {
+    if (missing.length === 0) continue;
+    const result = await replacement.send('GET', path, undefined, recoveredCookies);
+    assert.equal(result.status, 503, `${name} reports unavailable data after recovery`);
+    assert.equal(result.json?.error, execution['storage.unavailable'], `${name} fails in file storage`);
+  }
   passed('one surviving protected copy is recovered under a new cluster identity');
 
   const freshToken = await install(recoveryPrimary);
