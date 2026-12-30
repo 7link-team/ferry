@@ -38,16 +38,6 @@ final class ClientAcceptanceTests: XCTestCase {
         let secondURL = try XCTUnwrap(env["CLIENT_ACCEPTANCE_URL_B"])
         // The simctl smoke check already launched the installed client into fresh settings.
         let app = XCUIApplication(bundleIdentifier: identifier)
-        defer {
-            let screenshot = XCTAttachment(screenshot: app.screenshot())
-            screenshot.name = "final-native-ui"
-            screenshot.lifetime = .keepAlways
-            add(screenshot)
-            let tree = XCTAttachment(string: app.debugDescription)
-            tree.name = "final-accessibility-tree"
-            tree.lifetime = .keepAlways
-            add(tree)
-        }
         app.activate()
         let address = app.webViews.textFields["Server address"].firstMatch
         let open = app.webViews.buttons["Open workspace"].firstMatch
@@ -71,6 +61,11 @@ final class ClientAcceptanceTests: XCTestCase {
         attach(app, "changed-address-keyboard")
         open.tap()
         waitForFixture(app)
+        attach(app, "final-native-ui")
+        let tree = XCTAttachment(string: app.debugDescription)
+        tree.name = "final-accessibility-tree"
+        tree.lifetime = .keepAlways
+        add(tree)
         app.terminate()
     }
 
