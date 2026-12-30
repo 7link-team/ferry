@@ -37,9 +37,23 @@ async function start(machine, initial) {
   machine.args = ['--private-ip', at('private', machine.n), '--public-ip', at('public', machine.n)];
 }
 
+async function joinToken(machine) {
+  const deadline = Date.now() + 90_000;
+  let result = await machine.cluster(['token']);
+  // The initial plan can replace the Server after its first ready response.
+  // A refused connection does not reach the endpoint that creates the token.
+  while (result.status === 1 && !result.stdout.trim() &&
+         result.stderr.trim() === 'Error: Connection refused (os error 111)' && Date.now() < deadline) {
+    await sleep(300);
+    result = await machine.cluster(['token']);
+  }
+  assert.equal(result.status, 0, `${machine.name} token: ${result.stderr}\n${result.stdout}`);
+  return result.stdout.trim();
+}
+
 async function join(machine, via) {
   await start(machine, false);
-  const token = (await mustCluster(via, ['token'])).stdout.trim();
+  const token = await joinToken(via);
   machine.writeJoinToken(token);
   machine.start([...machine.args, '--join', at('public', via.n), '--token', joinTokenFile]);
   await machine.ready();
