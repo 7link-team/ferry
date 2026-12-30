@@ -239,7 +239,14 @@ try {
   const plannedRows = [...acknowledgedRows];
   const plannedFiles = [...acknowledgedFiles];
   active = await protectedOn(two, two, 3);
-  await waitForReplicas(two, [one, three], 180);
+  const standbys = [one, three].map(machine => active.listed[memberId(machine)].replica_id);
+  await until(async () => {
+    const database = await databaseOn(two, false);
+    if (!database) return false;
+    const streaming = readDatabase(two, database,
+      "select application_name from pg_stat_replication where state = 'streaming'").split('\n');
+    return standbys.every(replica => streaming.includes(replica));
+  }, 'both protected standbys stream from the new primary', 180);
   await Promise.all([one, two, three].map(async machine => {
     await machine.ready(120);
     await machine.working(120);

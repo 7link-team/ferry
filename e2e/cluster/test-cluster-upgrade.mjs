@@ -598,6 +598,11 @@ async function protectedUpgrade(next, targetImage, unreadyImage, targetNode) {
   const machines = [11, 12, 13].map(n => new Machine(n, ['private', 'public']));
   const [first, primary, third] = machines;
   const state = '/var/lib/ferry-cluster';
+  const continueBundle = '/var/lib/ferry-protected-continue';
+  const restoreBundle = '/var/lib/ferry-protected-restore';
+  const verifyBundle = (machine, path) => machine.must('sh', '-ec',
+    'for f in cluster-update.json cluster-update.json.sig ferry-runner; do test -s "$1/$f"; done',
+    'sh', path);
   const cluster = async (machine, ...args) => {
     const result = await machine.cluster(args);
     assert.equal(result.status, 0, `${machine.name} ${args.join(' ')}: ${result.stderr}\n${result.stdout}`);
@@ -661,8 +666,9 @@ async function protectedUpgrade(next, targetImage, unreadyImage, targetNode) {
         machine.start(args);
       }
       for (const image of [goodImage, badImage, nodeImage]) machine.must('docker', 'pull', image);
-      for (const [source, into] of [[good, '/tmp/protected-continue'], [bad, '/tmp/protected-restore']]) {
+      for (const [source, into] of [[good, continueBundle], [bad, restoreBundle]]) {
         docker('cp', source, `${machine.name}:${into}`);
+        verifyBundle(machine, into);
       }
     }
     await Promise.all(machines.map(machine => machine.working()));
@@ -681,9 +687,11 @@ async function protectedUpgrade(next, targetImage, unreadyImage, targetNode) {
     const originalVolume = mountedVolume(primaryContainer());
     assert(originalVolume, 'the switched primary uses an identifiable volume');
 
-    const wrongHost = await first.cluster(['upgrade', version, '--offline', '/tmp/protected-restore', '--confirm-local-backup']);
+    verifyBundle(first, restoreBundle);
+    verifyBundle(primary, restoreBundle);
+    const wrongHost = await first.cluster(['upgrade', version, '--offline', restoreBundle, '--confirm-local-backup']);
     assert(wrongHost.status > 0 && wrongHost.status !== 124, 'the original database host cannot drive the upgrade');
-    operation = upgrade(primary, '/tmp/protected-restore');
+    operation = upgrade(primary, restoreBundle);
     const migrated = await until(() => {
       const { code, signal, spawnError } = operation.diagnostics();
       if (code !== null || signal !== null || spawnError) return 'exited';
@@ -716,7 +724,8 @@ async function protectedUpgrade(next, targetImage, unreadyImage, targetNode) {
       assert.equal(readDatabase(machine, name, `select slug from workspaces where slug = '${slug}'`), slug);
     }
 
-    operation = upgrade(primary, '/tmp/protected-continue');
+    verifyBundle(primary, continueBundle);
+    operation = upgrade(primary, continueBundle);
     await until(() => outcome() === 'continued', 'the healthy target completes the protected upgrade', 540);
     const result = await operation.done;
     assert.equal(result.code, 0, result.output);
