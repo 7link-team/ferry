@@ -58,9 +58,12 @@ async function sample({ room, pageFor, origin, db, send, api }, kind, slow) {
       // The text shows while the turn still runs; it is finished when nothing says "Running" any more.
       if (!node || (kind === 'finish' && (!node.textContent.includes('complete-marker')
         || /\bRunning\b/.test(document.querySelector('.conversation-feed').innerText)))) return false;
-      const box = node.getBoundingClientRect();
+      // A tall question card can extend under the fixed filters while its answer is reachable.
+      const target = kind === 'question' ? node.querySelector('textarea') : node;
+      if (!target) return false;
+      const box = target.getBoundingClientRect();
       const top = document.elementFromPoint(box.left + box.width / 2, box.top + Math.min(12, box.height / 2));
-      return top && node.contains(top) && Date.now();
+      return top && target.contains(top) && Date.now();
     }, [selector, kind], { timeout: 10000 });
     const visible = await painted.jsonValue();
     const events = rows(db, path);
