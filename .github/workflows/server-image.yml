@@ -280,6 +280,11 @@ jobs:
         with:
           name: release-runner-verified-${{ inputs.promote_artifact }}
           path: release-verification
+      - uses: actions/download-artifact@v4
+        if: github.event_name != 'workflow_dispatch'
+        with:
+          name: release-worktree-arm64-verified-${{ inputs.promote_artifact }}
+          path: release-verification
       - name: Fetch the published signed cluster catalog for manual restoration
         if: github.event_name == 'workflow_dispatch'
         env:
@@ -329,7 +334,12 @@ jobs:
         run: |
           readonly catalog=release-assets/cluster-update.json
           release_sha=$(git rev-parse HEAD)
-          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then [[ "$release_sha" == "$GITHUB_SHA" ]]; fi
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+            [[ "$release_sha" == "$GITHUB_SHA" ]]
+            bash .github/scripts/worktree-arm64-release.sh verify \
+              release-assets release-verification/worktree-arm64-acceptance.json \
+              "$release_sha" "$RELEASE_TAG" "$SIGNED_ARTIFACT" "$PREVIOUS_RELEASE"
+          fi
 
           digest_of() {
             docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' | jq -er .digest

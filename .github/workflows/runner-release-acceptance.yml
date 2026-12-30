@@ -11,6 +11,10 @@ on:
         description: Published baseline tag for upgrade and reinstall rollback
         required: true
         type: string
+      require_default_enabled:
+        description: Exercise Worktrees on the standard ARM64 release binaries
+        type: boolean
+        default: false
     outputs:
       receipt_artifact:
         description: Native test receipt bound to the exact signed asset set
@@ -25,7 +29,7 @@ jobs:
   native:
     name: Signed native Runner (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: ${{ matrix.target == 'aarch64-unknown-linux-gnu' && (inputs.require_default_enabled || github.ref_type == 'tag') && 40 || 25 }}
     outputs:
       checksums_sha256: ${{ steps.verify.outputs.checksums_sha256 }}
     strategy:
@@ -225,6 +229,25 @@ jobs:
         env:
           RUNNER_TEST_USER_SERVICE: "1"
         run: python -B e2e/hosts/test-runner-upgrade.py
+      - uses: docker/setup-buildx-action@v3
+        if: matrix.target == 'aarch64-unknown-linux-gnu' && (inputs.require_default_enabled || github.ref_type == 'tag')
+      - uses: sigstore/cosign-installer@v3
+        if: matrix.target == 'aarch64-unknown-linux-gnu' && (inputs.require_default_enabled || github.ref_type == 'tag')
+      - name: Exercise default Worktrees on signed ARM64 release binaries
+        if: matrix.target == 'aarch64-unknown-linux-gnu' && (inputs.require_default_enabled || github.ref_type == 'tag')
+        env:
+          FERRY_E2E_OUTPUT: ${{ runner.temp }}/worktree-arm64
+        run: |
+          bash .github/scripts/worktree-arm64-release.sh accept \
+            "$RUNNER_TEMP/ferry-native-release/candidate" "$FERRY_E2E_OUTPUT/worktree-arm64-acceptance.json" \
+            "$GITHUB_SHA" "$RELEASE_TAG" "$SIGNED_ARTIFACT" "$BASELINE_TAG"
+      - uses: actions/upload-artifact@v4
+        if: matrix.target == 'aarch64-unknown-linux-gnu' && (inputs.require_default_enabled || github.ref_type == 'tag')
+        with:
+          name: release-worktree-arm64-verified-${{ inputs.signed_release_artifact }}
+          path: ${{ runner.temp }}/worktree-arm64/
+          overwrite: ${{ github.event_name == 'workflow_dispatch' }}
+          if-no-files-found: error
 
   receipt:
     name: Record exact signed native Runner acceptance
