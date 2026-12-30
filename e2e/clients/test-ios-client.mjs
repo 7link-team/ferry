@@ -6,7 +6,7 @@
  * --source-check is portable and DOES NOT claim native acceptance.
  *
  * Only an installation created by this invocation is seeded/terminated/uninstalled.
- * Simulator itself, unrelated applications and user certificates are never modified.
+ * A simulator startup timeout can trigger one reboot. Other apps and user certificates are untouched.
  * A disposable XcodeGen/XCTest host tests real typing and keyboard reachability.
  * --skip-ui is an explicit diagnostic fallback, never full native acceptance.
  */
@@ -101,10 +101,17 @@ function captureNativeFailure() {
   run('xcrun', ['simctl', 'io', args.udid, 'screenshot', join(output, 'failure-native.png')], true, 10000);
 }
 const sim = (...argv) => run('xcrun', ['simctl', ...argv]);
-function applicationInventory() {
+function applicationInventory(recoverBootTimeout = false) {
   // listapps emits a property list, unlike `list devices -j`.
   const inventory = join(scratch, 'applications.plist');
-  writeFileSync(inventory, sim('listapps', args.udid).stdout);
+  const argv = ['simctl', 'listapps', args.udid];
+  let result = run('xcrun', argv, recoverBootTimeout);
+  if (recoverBootTimeout && result.error?.code === 'ETIMEDOUT') {
+    restartSimulator('initial application inventory');
+    result = run('xcrun', argv);
+  }
+  assert.equal(result.status, 0, `Cannot list installed applications: ${result.stderr || result.error}`);
+  writeFileSync(inventory, result.stdout);
   return JSON.parse(run('/usr/bin/plutil', ['-convert', 'json', '-o', '-', inventory]).stdout);
 }
 const saveReport = () => {
@@ -284,7 +291,7 @@ try {
   const devices = JSON.parse(sim('list', 'devices', 'available', '-j').stdout);
   const device = Object.values(devices.devices).flat().find((device) => device.udid === args.udid);
   assert.equal(device?.state, 'Booted', 'Explicit simulator must already be booted');
-  const applications = applicationInventory();
+  const applications = applicationInventory(process.env.GITHUB_ACTIONS === 'true');
   assert.ok(!Object.hasOwn(applications, bundle), 'Refusing an existing application from the installed-app inventory');
   const existing = run('xcrun', ['simctl', 'get_app_container', args.udid, bundle, 'data'], true);
   assert.ifError(existing.error);
