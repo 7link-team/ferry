@@ -145,8 +145,13 @@ ENTRYPOINT ["/usr/local/bin/ferry-server"]
   const before = await node();
   const browser = new Session(before.certificates.ca);
   await browser.ok('POST', '/api/setup', { ...person, token: installed.match(/#setup=(\w{64})/)[1] });
-  await until(async () => (await browser.ok('GET', '/api/ready')).ready === true,
-    'initial cluster accepts writes after setup');
+  // Registration can replace the bootstrap server even after it has served setup.
+  await until(async () => {
+    const { phase, node: member } = JSON.parse(ferry('status', '--json'));
+    if (phase !== 'committed' || member?.activation.state !== 'ready') return false;
+    const runningMember = docker('exec', server, 'printenv', 'FERRY_CLUSTER_MEMBER');
+    return runningMember === member.id && (await browser.ok('GET', '/api/ready')).ready === true;
+  }, 'the registered cluster server accepts writes after setup');
   const workspace = (await browser.ok('POST', '/api/workspaces', { name: 'Backup workspace', slug: 'backup-workspace' })).id;
   const root = `/api/workspaces/${workspace}`;
   const graph = { engine: 'ferry-graph', schema: 1, nodes: [{ id: 'start', name: 'Start', type: 'core.trigger.manual', type_version: 1, params: { input_schema: { type: 'object', properties: {} } }, position: [0, 0] }], connections: [] };
