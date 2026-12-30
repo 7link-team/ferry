@@ -50,7 +50,7 @@ const given = 'needs arguments or prepared files, see its header';
 export const BY_NAME = {
   'agents/test-conversation-worktree-release.mjs': 'requires exact previous and candidate Linux release binaries',
   'terminal-conversation/measure-send.mjs': 'requires a Windows terminal test build and a signed-in Claude',
-  'terminal-conversation/test-terminal-claude-smoke.mjs': 'requires Windows x64 terminal test builds and a signed-in native Claude',
+  'terminal-conversation/test-terminal-claude-smoke.mjs': 'requires Windows x64 terminal test builds and a signed-in native Claude; optional Tauri Android smoke needs a debug split APK and ADB device',
   'terminal-conversation/test-terminal-conversation-ui.mjs': 'browser acceptance with stubbed terminal traffic at 1440, 900, 390 and 320 pixels',
   'agents/test-conversation-backpressure.mjs': 'requires an isolated machine for RSS and latency measurement',
   'agents/test-conversation-compat.mjs': given,

@@ -97,20 +97,30 @@ pub(super) fn prompt_echo(screen: &vt100::Screen, sent: &str) -> bool {
     let prompt = prompt_input(&prefix);
     let input = prompt.unwrap_or(&prefix);
     let after = cells(row, col, cols.get());
+    let quoted_hint = after.trim_end().ends_with('"');
+    // On a narrow terminal Claude can truncate the hint at the screen edge.
+    let truncated_hint = screen
+        .cell(row, cols.get() - 1)
+        .is_some_and(|cell| cell.contents() == "…")
+        && after.bytes().filter(|&byte| byte == b'"').count() == 1;
     // Claude's empty composer can contain a muted welcome hint to the right
     // of its cursor. Ordinary unstyled input at that position is still a draft.
     let welcome_hint = sent.is_empty()
         && prompt == Some("")
-        && after.trim_end().starts_with("Try \"")
-        && after.trim_end().ends_with('"')
+        && after.starts_with("Try \"")
         && cells(row + 1, 0, cols.get()).trim_end().starts_with("────")
         && screen.cell(row, col).is_some_and(|first| {
-            first.fgcolor() != vt100::Color::Default
+            ((quoted_hint && (first.fgcolor() != vt100::Color::Default || first.dim()))
+                || (truncated_hint && first.dim()))
                 && (col..cols.get())
                     .filter_map(|column| screen.cell(row, column))
-                    .filter(|cell| cell.has_contents() && !cell.contents().trim().is_empty())
+                    .filter(|cell| {
+                        cell.has_contents()
+                            && (truncated_hint || !cell.contents().trim().is_empty())
+                    })
                     .all(|cell| {
                         cell.fgcolor() == first.fgcolor()
+                            && cell.dim() == first.dim()
                             && cell.bgcolor() == vt100::Color::Default
                             && !cell.inverse()
                     })
@@ -880,6 +890,112 @@ mod tests {
                 allowed,
                 "{pane:?}"
             );
+        }
+    }
+
+    #[test]
+    fn terminal_chat_accepts_a_uniform_dim_welcome_hint_only() {
+        for (pane, allowed) in [
+            (
+                ">\u{a0}\x1b[2mTry \"fix lint errors\"\x1b[0m\r\n────\x1b[1;3H",
+                true,
+            ),
+            (
+                ">\u{a0}\x1b[2;44mTry \"fix lint errors\"\x1b[0m\r\n────\x1b[1;3H",
+                false,
+            ),
+            (
+                ">\u{a0}\x1b[2mTry \"fix\x1b[22m lint errors\"\r\n────\x1b[1;3H",
+                false,
+            ),
+            (
+                ">\u{a0}\x1b[2;7mTry \"fix lint errors\"\x1b[0m\r\n────\x1b[1;3H",
+                false,
+            ),
+            (
+                ">\u{a0}\x1b[2mTry \"fix lint errors\"\x1b[0m\r\n────\r\n\x1b[7mAllow\x1b[0m\x1b[1;3H",
+                false,
+            ),
+            (">\u{a0}Try \"fix lint errors\"\r\n────\x1b[1;3H", false),
+            (">\u{a0}existing draft\r\n────\x1b[1;3H", false),
+        ] {
+            assert_eq!(prompt_echo(screen(pane).screen(), ""), allowed, "{pane:?}");
+        }
+    }
+
+    #[test]
+    fn terminal_chat_accepts_a_dim_welcome_hint_truncated_at_the_right_edge() {
+        let columns = 34;
+        let divider = "─".repeat(usize::from(columns));
+        for (name, hint, below, allowed) in [
+            (
+                "dim hint at the edge",
+                "\x1b[2mTry \"abcdefghijklmnopqrstuvwxyz…",
+                divider.as_str(),
+                true,
+            ),
+            (
+                "one empty cell at the edge",
+                "\x1b[2mTry \"abcdefghijklmnopqrstuvwxy…",
+                divider.as_str(),
+                false,
+            ),
+            (
+                "ASCII punctuation at the edge",
+                "\x1b[2mTry \"abcdefghijklmnopqrstuvwxyz.",
+                divider.as_str(),
+                false,
+            ),
+            (
+                "additional quote",
+                "\x1b[2mTry \"abcdefghijklmnopqrstuvwxy\"…",
+                divider.as_str(),
+                false,
+            ),
+            (
+                "dim style resets mid-hint",
+                "\x1b[2mTry \"abcdefghijk\x1b[22mlmnopqrstuvwxyz…",
+                divider.as_str(),
+                false,
+            ),
+            (
+                "space with a different style",
+                "\x1b[2mTry\x1b[22m \x1b[2m\"abcdefghijklmnopqrstuvwxyz…",
+                divider.as_str(),
+                false,
+            ),
+            (
+                "colored hint without dim style",
+                "\x1b[90mTry \"abcdefghijklmnopqrstuvwxyz…",
+                divider.as_str(),
+                false,
+            ),
+            (
+                "unstyled draft",
+                "Try \"abcdefghijklmnopqrstuvwxyz…",
+                divider.as_str(),
+                false,
+            ),
+            (
+                "missing divider",
+                "\x1b[2mTry \"abcdefghijklmnopqrstuvwxyz…",
+                "",
+                false,
+            ),
+        ] {
+            let mut parser = vt100::Parser::new(
+                NonZeroU16::new(30).unwrap(),
+                NonZeroU16::new(columns).unwrap(),
+                0,
+            );
+            let pane = format!(">\u{a0}{hint}\x1b[0m\r\n{below}\x1b[1;3H");
+            parser.process(pane.as_bytes());
+            assert_eq!(prompt_echo(parser.screen(), ""), allowed, "{name}");
+
+            if allowed {
+                parser.process(b"\x1b[3;1H\x1b[7mAllow\x1b[0m\x1b[1;3H");
+                assert!(!prompt_echo(parser.screen(), ""), "highlighted approval");
+            }
         }
     }
 

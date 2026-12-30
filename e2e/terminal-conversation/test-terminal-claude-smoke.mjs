@@ -4,11 +4,14 @@
  * npm run e2e -- terminal-claude-smoke -- --measure N [--case NAME]
  * npm run e2e -- terminal-claude-smoke -- --node-change --measure 1
  * npm run e2e -- terminal-claude-smoke -- --node-change --measure 20
+ * npm run e2e -- terminal-claude-smoke -- --android-device SERIAL --android-apk DEBUG_SPLIT_APK [--node-change]
  *
  * Uses a signed-in native Windows x64 Claude Code, one prompt, and the
  * prebuilt terminal-conversation-test Server and Runner. FERRY_BINARY,
  * FERRY_RUNNER_BINARY and FERRY_E2E_OUTPUT select the fixed binaries and lab.
  * Node change also needs NATS_SERVER_BINARY or nats-server on PATH.
+ * Android uses a Tauri debug split APK. Set ANDROID_HOME or ANDROID_SDK_ROOT
+ * (or provide ADB and AAPT) and choose a device without the APK's package.
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -38,26 +41,37 @@ async function destroyChild(child) {
 async function removeChildDirectory(parent, path) {
   const target = await realpath(path);
   assert.equal(dirname(target), parent, 'cleanup target escaped its parent');
-  await rm(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+  await rm(target, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
 }
+
+const cleanupErrorCodes = new Set([
+  'EBUSY', 'EMFILE', 'ENFILE', 'ENOTEMPTY', 'EPERM', 'ENOENT', 'EACCES', 'ERR_ASSERTION',
+]);
 
 async function smoke() {
   const { values } = parseArgs({ options: {
     'real-approval': { type: 'boolean' },
     'node-change': { type: 'boolean' },
+    'android-device': { type: 'string' },
+    'android-apk': { type: 'string' },
     measure: { type: 'string' },
     case: { type: 'string', multiple: true },
   } });
+  const android = Boolean(values['android-device']);
+  assert(android === Boolean(values['android-apk']), '--android-device and --android-apk must be supplied together');
+  assert(!android || (/^[A-Za-z0-9._:-]+$/.test(values['android-device']) && !values['real-approval'] && !values.measure),
+    'Android smoke needs an explicit serial and runs separately from measurements and approvals');
   assert(!values.case?.length || values.measure, '--case requires --measure');
-  assert(!values['node-change'] || (values.measure && !values['real-approval'] &&
+  assert(!values['node-change'] || android || (values.measure && !values['real-approval'] &&
     (values.case ?? []).every(name => name.startsWith('node-change/'))),
-  '--node-change requires --measure with node-change cases only');
+  '--node-change requires Android smoke or --measure with node-change cases only');
   if (values.measure !== undefined) {
     assert(Number.isSafeInteger(Number(values.measure)) && Number(values.measure) > 0,
       '--measure requires a positive trial count');
   }
   assert(process.platform === 'win32' && process.arch === 'x64', 'Windows x64 is required');
-  const output = await realpath(await evidence('terminal-claude-smoke'));
+  const evidenceName = android ? `terminal-claude-android-${values['node-change'] ? 'handoff' : 'restart'}` : 'terminal-claude-smoke';
+  const output = await realpath(await evidence(evidenceName));
   const state = join(output, 'run');
   const marker = 'ferry-smoke-' + randomUUID();
   const project = join(state, marker);
@@ -212,7 +226,7 @@ async function smoke() {
     }, cluster ? 75_000 : 20_000);
     pass('terminal_v1 advertised for the selected Runner and Claude Agent');
 
-    stage = 'start real Claude and send through Web chat';
+    stage = 'start real Claude';
     const id = (await api(terminal, {
       request_id: requestId(), host_id: host.id, agent_id: agent.id,
       revision_id: agentDetail.revision_id, cwd: await realpath(project), title: 'Real Claude smoke',
@@ -226,6 +240,65 @@ async function smoke() {
       return detail.phase === 'running' && detail;
     }, 45_000);
     generation = detail.generation;
+
+    if (android) {
+      const { androidTerminalSmoke } = await import('./android-tauri-smoke.mjs');
+      const { terminalJournal, countNative } = await import('./node-handoff.mjs');
+      const androidReport = report.android = { runnerPid: runner.pid, generation };
+      const observe = (node, previous) => cluster.observeOwner(node, String(host.id), previous,
+        api, workspacePath, agent.id);
+      const lane = ended => cluster ? cluster.lane(String(id), generation, ended)
+        : terminalJournal({ root, records, id: String(id), generation, ended });
+      stage = 'record initial Android terminal ownership and Claude Job';
+      if (cluster) androidReport.before = await observe('A');
+      let original;
+      const { marker: androidMarker, staleMarker } = await androidTerminalSmoke({
+        serial: values['android-device'], apk: values['android-apk'], origin: cluster?.runnerOrigin ?? origin,
+        roomPath: '/en-US' + workspacePath + '/conversations/terminal/' + id, credentials,
+        endpoint, generation, api, report: androidReport, stage: next => { stage = next; },
+        disconnect: async () => {
+          original = await wait('original Android Claude Job', () => lane(false), 25_000);
+          androidReport.identity = original.identity;
+          await destroyChild(server);
+        },
+        reconnect: async () => {
+          if (cluster) {
+            cluster.routeB();
+            nodeUnderTest = cluster.originB;
+            androidReport.after = await observe('B', androidReport.before);
+            assert.notEqual(androidReport.after.instance, androidReport.before.instance);
+          } else {
+            await startServerA('a');
+            await wait('same Runner reconnects to Server A', async () => {
+              const node = await api(workspacePath + '/nodes/' + host.id);
+              const current = await api(endpoint, undefined, { transient: true });
+              return node.state === 'online' && current?.generation === generation && current.phase === 'running';
+            }, 45_000);
+          }
+          assert.equal(runner.pid, androidReport.runnerPid, 'Runner changed during the Android reconnect');
+          assert.equal(runner.exitCode, null, 'Runner exited during the Android reconnect');
+          const stayed = await wait('same live Claude Job after Android reconnect', () => lane(false));
+          assert.deepEqual(stayed.identity, original.identity);
+        },
+      });
+      stage = 'verify Android Job exit and count native transcript prompts';
+      const stopped = await wait('Android terminal to stop', async () => {
+        const current = await api(endpoint, undefined, { transient: true });
+        return current?.phase === 'ended' && current;
+      }, 35_000);
+      assert.equal(stopped.exit_proof, 'job_empty');
+      const ended = await wait('Android exit proof in the Runner journal', () => lane(true));
+      assert.deepEqual(ended.identity, original.identity);
+      androidReport.nativeCount = await countNative(ended.path, androidMarker, staleMarker);
+      assert.equal(androidReport.nativeCount, 1);
+      androidReport.exit = 'job_empty';
+      endpoint = undefined;
+      pass(cluster ? 'Tauri Android sent once and rejoined the same Claude Job on Server B'
+        : 'Tauri Android sent once and rejoined the same Claude Job after Server restart');
+      report.result = 'PASS';
+      return;
+    }
+
     browser = await launchBrowser();
     const browserContext = await browser.newContext({ storageState: await owner.storageState(), locale: 'en-US' });
     await browserContext.addInitScript(() => localStorage.setItem('terminal-conversation-view', 'chat'));
@@ -445,9 +518,13 @@ async function smoke() {
   } finally {
     const cleanup = async (name, action) => {
       try { await action(); }
-      catch {
+      catch (error) {
         report.result = 'FAIL';
         (report.cleanupFailures ??= []).push(name);
+        (report.cleanupErrors ??= []).push({
+          stage: name,
+          code: cleanupErrorCodes.has(error?.code) ? error.code : 'UNKNOWN',
+        });
         process.exitCode = 1;
       }
     };

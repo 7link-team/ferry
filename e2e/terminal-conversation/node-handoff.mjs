@@ -90,43 +90,13 @@ export function terminalHandoff({ root, bindA, start, stop, env, records }) {
     const row = db.prepare(`SELECT installation_id, native_id, generation, phase, file_key, exit_proof
       FROM terminal_conversations WHERE id = CAST(? AS INTEGER)`).get(id);
     if (row?.generation !== generation || row.phase !== (ended ? 'ended' : 'running') || !row.file_key) return null;
-    const journal = JSON.parse(await readFile(join(root, 'runner', 'terminal-conversations', `${id}.json`), 'utf8'));
-    if (journal.stage.phase !== (ended ? 'proven' : 'bound')) return null;
-    assert.equal(journal.binding.key.installation_id, row.installation_id);
-    assert.equal(journal.binding.key.generation, generation);
-    assert.equal(journal.binding.native_id, row.native_id);
-    assert.match(row.native_id, /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/);
-    assert.equal(journal.stage.file_key, row.file_key);
-    assert(journal.stage.pid > 0, 'Claude Job root PID was unavailable');
-    if (!ended) process.kill(journal.stage.pid, 0);
-    if (ended) {
-      assert.equal(row.exit_proof, 'job_empty');
-      assert.equal(journal.stage.proof?.kind, 'job_empty');
-    }
-    const path = await realpath(journal.record_path);
-    const below = relative(records, path);
-    assert(below && !isAbsolute(below) && !below.startsWith('..') && basename(path) === `${row.native_id}.jsonl`,
-      'native test record escaped its Claude projects directory');
-    return { identity: { installation: row.installation_id, native: row.native_id, generation, pid: journal.stage.pid,
-      file: row.file_key, boot: journal.boot }, path };
-  }
-
-  async function countNative(path, marker, staleMarker) {
-    assert.match(marker, /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/);
-    if (staleMarker !== undefined) assert.match(staleMarker, /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/);
-    let count = 0;
-    for (const line of (await readFile(path, 'utf8')).trim().split(/\r?\n/)) {
-      const row = JSON.parse(line);
-      if (row.type !== 'user' || row.isSidechain || row.message?.role !== 'user') continue;
-      const { content } = row.message;
-      const texts = typeof content === 'string' ? [content]
-        : (content ?? []).filter(item => item.type === 'text').map(item => item.text);
-      if (staleMarker !== undefined) {
-        assert(!texts.some(text => text.includes(staleMarker)), 'old writer input appeared in the native transcript');
-      }
-      if (texts.some(text => text.includes(marker))) count++;
-    }
-    return count;
+    const proof = await terminalJournal({ root, records, id, generation, ended });
+    if (!proof) return null;
+    assert.equal(proof.identity.installation, row.installation_id);
+    assert.equal(proof.identity.native, row.native_id);
+    assert.equal(proof.identity.file, row.file_key);
+    if (ended) assert.equal(row.exit_proof, 'job_empty');
+    return proof;
   }
 
   async function close() {
@@ -145,4 +115,41 @@ export function terminalHandoff({ root, bindA, start, stop, env, records }) {
     routeA: () => route(bindA), routeB: () => route(bindB), get runnerOrigin() { return runnerOrigin; },
     get originB() { return `http://${bindB}`; },
   };
+}
+
+export async function terminalJournal({ root, records, id, generation, ended }) {
+  assert.match(id, /^\d+$/);
+  const journal = JSON.parse(await readFile(join(root, 'runner', 'terminal-conversations', `${id}.json`), 'utf8')
+    .catch(error => { if (error.code === 'ENOENT') return 'null'; throw error; }));
+  if (journal?.stage.phase !== (ended ? 'proven' : 'bound')) return null;
+  const native = journal.binding.native_id;
+  assert.equal(journal.binding.key.generation, generation);
+  assert.match(native, /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/);
+  assert(journal.stage.pid > 0, 'Claude Job root PID was unavailable');
+  if (ended) assert.equal(journal.stage.proof?.kind, 'job_empty');
+  else process.kill(journal.stage.pid, 0);
+  const path = await realpath(journal.record_path);
+  const below = relative(records, path);
+  assert(below && !isAbsolute(below) && !below.startsWith('..') && basename(path) === `${native}.jsonl`,
+    'native test record escaped its Claude projects directory');
+  return { identity: { installation: journal.binding.key.installation_id, native, generation,
+    pid: journal.stage.pid, file: journal.stage.file_key, boot: journal.boot }, path };
+}
+
+export async function countNative(path, marker, staleMarker) {
+  assert.match(marker, /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/);
+  if (staleMarker !== undefined) assert.match(staleMarker, /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/);
+  let count = 0;
+  for (const line of (await readFile(path, 'utf8')).trim().split(/\r?\n/)) {
+    const row = JSON.parse(line);
+    if (row.type !== 'user' || row.isSidechain || row.message?.role !== 'user') continue;
+    const { content } = row.message;
+    const texts = typeof content === 'string' ? [content]
+      : (content ?? []).filter(item => item.type === 'text').map(item => item.text);
+    if (staleMarker !== undefined) {
+      assert(!texts.some(text => text.includes(staleMarker)), 'old writer input appeared in the native transcript');
+    }
+    if (texts.some(text => text.includes(marker))) count++;
+  }
+  return count;
 }

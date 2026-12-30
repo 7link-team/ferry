@@ -20,6 +20,8 @@ const adb = (...args) => {
   if (result.status !== 0) throw new Error(result.stderr || result.stdout);
   return result.stdout.trim();
 };
+assert(!adb('shell', 'pm', 'list', 'packages', packageId).split(/\r?\n/).includes(`package:${packageId}`),
+  'Use an emulator without an existing app; the acceptance script will not clear someone else\'s data.');
 const delay = (ms) => new Promise((done) => setTimeout(done, ms));
 async function waitForNativeSettings(page, timeout = 45000) {
   const deadline = Date.now() + timeout;
@@ -39,6 +41,7 @@ function nativeScreenshot(name) {
   writeFileSync(`${artifactDir}/${name}.png`, result.stdout);
 }
 let browser;
+const devtoolsPorts = new Map();
 const results = [];
 const record = (name, evidence) => { results.push({ name, evidence }); console.log(`PASS ${name}`); };
 function pickerNodes() {
@@ -75,19 +78,29 @@ async function connect() {
     try {
       const pid = adb('shell', 'pidof', packageId).split(' ')[0];
       if (!pid) throw new Error('app has not started');
-      adb('forward', 'tcp:9224', `localabstract:webview_devtools_remote_${pid}`);
+      if (!devtoolsPorts.has(pid)) {
+        const port = adb('forward', 'tcp:0', `localabstract:webview_devtools_remote_${pid}`);
+        assert.match(port, /^\d+$/, 'ADB did not allocate a WebView debug port');
+        devtoolsPorts.set(pid, port);
+      }
       // Android WebView has no browser context/download manager. Keep its native
       // defaults; applying Chromium's browser-wide download override is unsupported.
-      browser = await chromium.connectOverCDP('http://127.0.0.1:9224', { noDefaults: true });
+      browser = await chromium.connectOverCDP(`http://127.0.0.1:${devtoolsPorts.get(pid)}`, { noDefaults: true });
       const pages = browser.contexts().flatMap((context) => context.pages());
       assert.equal(pages.length, 1);
       return pages[0];
-    } catch (error) { last = error; await delay(300); }
+    } catch (error) {
+      if (browser) await browser.close().catch(() => {});
+      browser = undefined;
+      last = error;
+      await delay(300);
+    }
   }
   throw last;
 }
 async function restart() {
   if (browser) await browser.close().catch(() => {});
+  browser = undefined;
   adb('shell', 'am', 'force-stop', packageId);
   adb('shell', 'am', 'start', '-n', `${packageId}/.MainActivity`);
   return connect();
@@ -103,10 +116,9 @@ const second = await fixture('Disposable server two');
 let firstClosed = false;
 let completed = false;
 try {
-  assert.equal(adb('shell', 'pm', 'list', 'packages', packageId), '', 'Use an emulator without an existing app; the acceptance script will not clear someone else\'s data.');
   adb('shell', 'wm', 'size', '640x1280');
   adb('shell', 'wm', 'density', '320');
-  adb('install', resolve(apk));
+  adb('install', '-R', resolve(apk));
   let page = await restart();
   await page.locator('#url').waitFor();
   await page.waitForFunction(() => document.getElementById('url')?.getAttribute('placeholder') === 'https://');
@@ -257,7 +269,7 @@ try {
   for (const args of [
     ['shell', 'wm', 'size', originalSize || 'reset'],
     ['shell', 'wm', 'density', originalDensity || 'reset'],
-    ['forward', '--remove', 'tcp:9224'],
+    ...Array.from(devtoolsPorts.values(), (port) => ['forward', '--remove', `tcp:${port}`]),
     ['shell', 'rm', '-f', '/sdcard/client-shell-picker.xml'],
   ]) {
     try { adb(...args); } catch (error) { console.error(`Cleanup: ${String(error)}`); }
