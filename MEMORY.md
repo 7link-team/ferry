@@ -92,6 +92,10 @@
 
 ### 2026-12-30 — 0.30.0-alpha 验收（TESTING）
 
+- 未提交范围 / 优先级 5、复杂度 5：主工作树 27 项已逐组核对。Windows Tauri 原生脚本、Web 投递回执、会话标签和 Webhook 附件已合并到候选，主工作树保留原始修改。候选 `e1a7bf27` 的 [组合浏览器 CI 52786275970](https://github.com/7link-team/ferry/actions/runs/52786275970) 已派发。回执 Vitest 20/20，独立会话标签 Vitest 31/31、生产构建和模拟 API 四尺寸 Chromium 通过。真实会话列表旧候选 CI 双项通过。Web 反馈刷新已修正可点击自填框的探针，本机 question 的 p95 为 583ms，门槛为 500ms，待 Linux 复验。
+- Cluster / 优先级 5、复杂度 3：旧 f3dda4d6 完整 Switch 第七项为迁移动作锁忙，独立 Switch 七项均通过。收紧取消确认并仅重试写入之前的锁忙。1d23bac6 的 [Cluster 52784516402](https://github.com/7link-team/ferry/actions/runs/52784516402) 已派发。旧 SHA 独立 Upgrade 五项通过、NATS 通过，Join 429 已另修。旧签名 ARM64 OCI 链接缺内存，评审通过 ARM 托管 runner 单编译任务与 8 GiB swap 方案，保留完整签名和测试。
+- 持久化重试 / 优先级 5、复杂度 5：按双审修复计划，在独立工作树整合；发布前冻结、排空、备份、停止并隔离旧写端，复用 schema floor 和预升级快照回滚。备份恢复让每个待重试任务默认不勾选，在同一事务结算未选任务。人工重试核对前次调用 ID，按原消息发送人判定替换，调度跳过被阻塞兄弟轮次，并保留未落盘的响应记录。需用 SQLite、PostgreSQL、MySQL 和实际旧版签名包验证。未打发版标签。完整进度见本地 `.tmp/release-acceptance-checklist.md`。
+
 - 用户要求所有已完成或正在验收的发版改动进入同一个候选；发布树按功能提交，签名候选在包含会话、Android E2E 和 ARM 工作树门槛的同一新 SHA 统一验收。构建产物、临时日志和示例保留在忽略目录。
 - 179cd83d 已提交真实 Runner/SQLite/HTTP/Chromium 会话列表 E2E，排队、运行、下线等待、同一回合恢复及完成，群成员权限和跨空间隔离均本机通过。独立 Linux CI 52778587283，示例在主工作树的忽略目录 v030-conversation-list-status。Tauri 列表待验。
 - 19e0f38b 已提交签名 ARM64 Worktree 及发布回执验证，actionlint、Bash、12 项回执正反例与模拟编排通过。签名真 ARM64 要与默认候选一起跑。独立模拟器已切至专用 ADB，避免影响其他设备；Android 首发与单次回执有证据，完整重连及 A→B 仍在复验。D 盘递归删除另批 Ferry 历史编译缓存被执行策略拒绝，未删除。
