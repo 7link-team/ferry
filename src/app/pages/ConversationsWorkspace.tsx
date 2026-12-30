@@ -10,6 +10,7 @@ import {
   Search,
   Terminal as TerminalIcon,
   Users,
+  X,
 } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { href, navigate, useQueryValue, useRoute } from "../router";
@@ -60,12 +61,20 @@ function previewTime(at: number) {
     ? date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
     : date.toLocaleDateString(undefined, { month: "numeric", day: "numeric" });
 }
+interface ConversationTab {
+  id: string;
+  title: string;
+  terminal: boolean;
+}
 /** Navigation and display state owned by the authenticated shell. */
 export interface ConversationsSession {
   list?: { rows: Summary[]; total: number; query: string; pages: number } | undefined;
   selected?: string | undefined;
   selectedTerminal?: boolean | undefined;
   snapshot?: ConversationSnapshot | undefined;
+  tabs?: ConversationTab[];
+  tabSnapshots?: Map<string, ConversationSnapshot>;
+  hideAutoSelection?: boolean;
   drafts: Map<string, ConversationDraft>;
 }
 export function ConversationsWorkspace({
@@ -93,6 +102,10 @@ export function ConversationsWorkspace({
   const sharedEndpoint = base(workspace, "shared-channels");
   const [localSession] = useState<ConversationsSession>(() => ({ drafts: new Map() }));
   const session = storedSession ?? localSession;
+  const tabs = session.tabs ?? (session.tabs = []);
+  const snapshots = session.tabSnapshots ?? (session.tabSnapshots = new Map());
+  const [, setTabRevision] = useState(0);
+  const refreshTabs = useCallback(() => setTabRevision(value => value + 1), []);
   const [rows, setRows] = useState<Summary[]>(session.list?.rows ?? []);
   const [loaded, setLoaded] = useState(!!session.list);
   const [error, setError] = useState("");
@@ -128,10 +141,11 @@ export function ConversationsWorkspace({
   const terminalEnabled = terminalCheck?.workspace === workspace ? terminalCheck.allowed : undefined;
   const showTerminal = terminalReadable && terminalEnabled === true;
   const visibleRows = showTerminal ? rows : rows.filter(row => row.kind !== "terminal");
+  const visibleTabs = showTerminal ? tabs : tabs.filter(tab => !tab.terminal);
   const editing = route.mode === "new" || route.mode === "edit";
   useEffect(() => { if (route.mode !== "new") setNewTerminal(false); }, [route.mode]);
   const selected = route.mode === "new" || sharedId ? undefined : route.id ?? (route.mode === "list" && loaded
-    && !phone ? (!session.selectedTerminal || showTerminal ? session.selected : undefined)
+    && !phone && !session.hideAutoSelection ? (!session.selectedTerminal || showTerminal ? session.selected : undefined)
       ?? (!query ? visibleRows[0]?.id : undefined) : undefined);
   const selectedTerminal = route.terminal ?? (visibleRows.some(row => row.id === selected && row.kind === "terminal") ||
     (session.selected === selected && session.selectedTerminal === true));
@@ -167,14 +181,41 @@ export function ConversationsWorkspace({
     </div>
   ) : undefined;
   const saveSnapshot = useCallback((snapshot: ConversationSnapshot | undefined) => {
-    session.snapshot = snapshot;
-  }, [session]);
-  useEffect(() => {
-    if (selected) {
-      session.selected = selected;
-      session.selectedTerminal = selectedTerminal;
+    if (!selected) return;
+    if (snapshot) {
+      snapshots.set(selected, snapshot);
+      const tab = tabs.find(item => item.id === selected);
+      if (tab && tab.title !== snapshot.data.title) {
+        tab.title = snapshot.data.title;
+        refreshTabs();
+      }
+    } else {
+      snapshots.delete(selected);
     }
-  }, [selected, selectedTerminal, session]);
+  }, [selected, snapshots, tabs, refreshTabs]);
+  const selectedRow = visibleRows.find(row => row.id === selected);
+  const selectedTitle = selectedRow?.title || snapshots.get(selected ?? "")?.data.title;
+  useEffect(() => {
+    if (!selected || !readable || denied || editing) return;
+    session.selected = selected;
+    session.selectedTerminal = selectedTerminal;
+    session.hideAutoSelection = false;
+    const tab = tabs.find(item => item.id === selected);
+    if (!tab) {
+      tabs.push({ id: selected, title: selectedTitle ?? "", terminal: selectedTerminal });
+      refreshTabs();
+    } else if ((selectedTitle && tab.title !== selectedTitle) || tab.terminal !== selectedTerminal) {
+      tab.title = selectedTitle || tab.title;
+      tab.terminal = selectedTerminal;
+      refreshTabs();
+    }
+  }, [selected, selectedTerminal, selectedTitle, readable, denied, editing, refreshTabs, session, tabs]);
+  const clearTabs = useCallback(() => {
+    tabs.length = 0;
+    snapshots.clear();
+    session.hideAutoSelection = false;
+    refreshTabs();
+  }, [tabs, snapshots, session, refreshTabs]);
   const saveDraft = useCallback(
     (draft: ConversationDraft) => {
       if (selected) drafts.current.set(selected, draft);
@@ -193,6 +234,7 @@ export function ConversationsWorkspace({
       setRows([]);
       session.list = undefined;
       session.snapshot = undefined;
+      clearTabs();
       session.selected = undefined;
       session.selectedTerminal = undefined;
       session.drafts.clear();
@@ -255,6 +297,7 @@ export function ConversationsWorkspace({
           setRows([]);
           session.list = undefined;
           session.snapshot = undefined;
+          clearTabs();
           session.selected = undefined;
           session.selectedTerminal = undefined;
           session.drafts.clear();
@@ -280,7 +323,7 @@ export function ConversationsWorkspace({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [workspace, readable, query, pages, revision, session, sharedEndpoint, account, showTerminal]);
+  }, [workspace, readable, query, pages, revision, session, sharedEndpoint, account, showTerminal, clearTabs]);
   useEffect(() => {
     if (route.mode === "list" && loaded && !error && selected)
       navigate(
@@ -309,6 +352,22 @@ export function ConversationsWorkspace({
       },
       {},
     );
+  };
+  const closeTab = (id: string) => {
+    const index = tabs.findIndex(tab => tab.id === id);
+    if (index === -1) return;
+    const position = visibleTabs.findIndex(tab => tab.id === id);
+    tabs.splice(index, 1);
+    snapshots.delete(id);
+    if (id === selected) {
+      const remaining = visibleTabs.filter(tab => tab.id !== id);
+      const next = remaining[Math.min(position, remaining.length - 1)];
+      session.selected = next?.id;
+      session.selectedTerminal = next?.terminal;
+      session.hideAutoSelection = !next;
+      go(next?.id, next ? "view" : "list", next?.terminal);
+    }
+    refreshTabs();
   };
   const closeForm = () => go(selected, selected ? "view" : "list", selectedTerminal);
   const sharedRoute = { workspace, group: "conversations", item: "conversations", mode: "list" } as const;
@@ -515,6 +574,20 @@ export function ConversationsWorkspace({
         {sidebar}
       </aside>
       <main className="relative flex min-h-0 min-w-0 flex-col">
+        {readable && !denied && visibleTabs.length > 0 && <nav aria-label={t("conversationTabs")} className="flex shrink-0 gap-1 overflow-x-auto border-b px-2 py-1">
+          {visibleTabs.map(tab => {
+            const title = tab.title || t("conversationTabs");
+            const active = selected === tab.id;
+            return <div key={tab.id} className={cn("flex min-w-0 max-w-[min(75vw,18rem)] shrink-0 items-center rounded-md border", active && "border-primary/40 bg-muted")}>
+              <Button variant="ghost" className="min-h-11 min-w-0 justify-start px-2" title={title}
+                aria-current={active ? "page" : undefined} onClick={() => go(tab.id, "view", tab.terminal)}>
+                <span className="truncate">{title}</span>
+              </Button>
+              <Button variant="ghost" size="icon" className="size-11 shrink-0"
+                aria-label={`${commonText("common.close")} ${title}`} onClick={() => closeTab(tab.id)}><X /></Button>
+            </div>;
+          })}
+        </nav>}
         {((!selected && !sharedId) || !readable) && <div className="flex shrink-0 items-center gap-2 border-b px-2 py-1 pt-[max(.25rem,env(safe-area-inset-top))] md:hidden"><div data-header-bar data-compact="" className="ml-auto flex min-w-0 flex-nowrap items-center gap-1">{appActions}</div></div>}
         {!readable || denied ? (
           <p role="alert">{error || commonText("shell.forbidden")}</p>
@@ -542,7 +615,7 @@ export function ConversationsWorkspace({
             initialDraft={drafts.current.get(selected)}
             draftSync={key ? draftSync : undefined}
             draftNotice={draftNotice}
-            initialSnapshot={session.snapshot}
+            initialSnapshot={snapshots.get(selected) ?? session.snapshot}
             onSnapshotChange={saveSnapshot}
             onRead={refreshAfterRead}
             onDraftChange={saveDraft}
@@ -552,11 +625,10 @@ export function ConversationsWorkspace({
               draftSync.revoke();
               drafts.current.delete(selected);
               session.snapshot = undefined;
-              session.selected = undefined;
+              closeTab(selected);
               if (session.list) session.list.rows = session.list.rows.filter(row => row.id !== selected);
               setRows((old) => old.filter((row) => row.id !== selected));
               setRevision((value) => value + 1);
-              go(undefined, "list");
             }}
             headerActions={
               permissions.has("conversations.update") && (
