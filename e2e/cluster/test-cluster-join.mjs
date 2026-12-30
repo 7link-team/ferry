@@ -278,6 +278,11 @@ try {
   } finally {
     stoppedLeader.start(stoppedLeader.args);
   }
+  // The Raft leader can also host the primary's database tunnel. Wait for the
+  // restarted node and confirm the third server can read through that tunnel.
+  await stoppedLeader.ready();
+  await until(() => three.ok('GET', `/api/workspaces/${workspace}/nodes`, undefined, cookies),
+    'the third server can read from the database after the Raft leader restarts', 60);
 
   // Pause the runner so its reconciler leaves the copy stopped during the next write.
   two.stop();
