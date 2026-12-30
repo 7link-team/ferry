@@ -114,6 +114,7 @@ type OutgoingMessage = {
   mentions: string[];
   receipt?: string | undefined;
   draftVersion?: number | undefined;
+  uncertain?: boolean | undefined;
   error?: string | undefined;
 };
 interface Turn {
@@ -1344,24 +1345,39 @@ export function Conversation({
     ));
     setError("");
     setBusy(true);
+    const signal = sessionGeneration();
     let sentDraft: DraftSend | undefined;
     let attempted = false;
     try {
+      if (message.uncertain) {
+        const prior = await api<{ id: string | null; client_id: string }>(
+          endpoint + "/send-receipts/" + encodeURIComponent(message.client_id), { signal },
+        );
+        signal.throwIfAborted();
+        if (prior.client_id !== message.client_id || (prior.id !== null && !prior.id)) throw new Error(t("messageSendFailed"));
+        if (prior.id) {
+          update({ receipt: prior.id, uncertain: false });
+          if (draftSync?.awaitingReceipt) void draftSync.refresh();
+          const latest = await fetchConversation(endpoint).catch(() => undefined);
+          if (latest && !signal.aborted) setData(latest);
+          return true;
+        }
+      }
       sentDraft = await begin?.(message.client_id);
       const draftVersion = message.draftVersion ?? sentDraft?.version;
       if (draftVersion != null) update({ draftVersion });
-      await recoverInterruptedConversation(sentDraft?.signal);
+      await recoverInterruptedConversation(sentDraft?.signal ?? signal);
       attempted = true;
       const { client_id, prompt, attachments, reply_to, agents, mentions } = message;
       const { receipt, legacy } = await withDraftCompatibility(draftVersion != null, legacy =>
         api<{ id: string; draft_version?: number | null }>(endpoint + (data?.kind === "group" ? "/messages" : "/turns"), {
-          method: "POST", ...(sentDraft?.signal ? { signal: sentDraft.signal } : {}),
+          method: "POST", signal: sentDraft?.signal ?? signal,
           body: JSON.stringify({ client_id, prompt, attachments, reply_to,
             draft_version: legacy ? undefined : draftVersion,
             ...(data?.kind === "group" ? { agents, mentions } : {}) }),
         }), sentDraft?.markLegacy);
       sentDraft?.finish(true, receipt.draft_version, true, legacy);
-      update({ receipt: receipt.id });
+      update({ receipt: receipt.id, uncertain: false });
       if (!sentDraft && draftSync?.awaitingReceipt) void draftSync.refresh();
       const latest = await fetchConversation(endpoint).catch(() => undefined);
       if (latest) setData(latest);
@@ -1375,7 +1391,7 @@ export function Conversation({
         }
       }
       sentDraft?.finish(false, null, false);
-      update({ error: errorText(cause) });
+      update({ error: errorText(cause), uncertain: attempted ? !refused(cause) : message.uncertain });
       const latest = await fetchConversation(endpoint).catch(() => undefined);
       if (latest) setData(latest);
       return false;
@@ -2362,7 +2378,7 @@ export function Conversation({
               </div>
               {message.error ? <div className="flex max-w-full flex-wrap items-center gap-2 text-xs text-destructive">
                 <span role="alert">{t("messageSendFailed")} {message.error}</span>
-                <Button type="button" size="sm" variant="ghost" className="min-h-11" disabled={busy || !runnable || (!!current && data.kind !== "group")} onClick={() => void deliver(message, draftSync && (() => draftSync.begin(true)))}>{t("resendMessage")}</Button>
+                <Button type="button" size="sm" variant="ghost" className="min-h-11" disabled={busy || !runnable || (!!current && data.kind !== "group")} onClick={() => void deliver(message)}>{t("resendMessage")}</Button>
               </div> : !message.receipt && <span role="status" className="text-xs text-muted-foreground">{t("messageSending")}</span>}
             </article>
           ))}

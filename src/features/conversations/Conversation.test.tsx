@@ -70,7 +70,7 @@ it.each(["private", "group"])("shows server execution for an API Agent in a %s c
   }
 });
 
-it("shows the outgoing reply during send and retries failures with the same request ID", async () => {
+it.each(["missing", "arrived", "unavailable"])("checks the original reply receipt before resending (%s)", async outcome => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   const messages = [message("11", "user"), message("12", "assistant")];
@@ -89,6 +89,11 @@ it("shows the outgoing reply during send and retries failures with the same requ
     if (path.includes("/send-receipts/")) {
       const client_id = path.split("/").at(-1);
       receiptQueries.push(String(client_id));
+      if (outcome === "unavailable" && !fail) throw new apiModule.ApiError("Receipt unavailable", 404);
+      if (outcome === "arrived" && !fail) {
+        messages.push(message("13", "user", "11"));
+        return { id: "13", client_id } as never;
+      }
       return { id: null, client_id } as never;
     }
     if (String(path).endsWith("/messages") && options?.method === "POST") {
@@ -126,11 +131,12 @@ it("shows the outgoing reply during send and retries failures with the same requ
     fail = false;
     const resend = [...host.querySelectorAll("button")].find(button => button.textContent === conversationText("resendMessage"))!;
     await act(async () => resend.click());
-    expect(sent[1]?.reply_to).toBe("11");
-    expect(sent[1]?.client_id).toBe(sent[0]?.client_id);
+    expect(receiptQueries).toEqual([sent[0]?.client_id, sent[0]?.client_id]);
+    expect(sent).toHaveLength(outcome === "missing" ? 2 : 1);
+    if (outcome === "missing") expect(sent[1]).toEqual(sent[0]);
     expect(host.querySelector("[data-conversation-reply]")).toBeNull();
     expect(input.value).toBe("Next draft");
-    expect(host.textContent).not.toContain(conversationText("messageSendFailed"));
+    expect(host.textContent?.includes(conversationText("messageSendFailed"))).toBe(outcome === "unavailable");
   } finally {
     await act(async () => root.unmount()); host.remove(); mocked.mockRestore(); vi.unstubAllGlobals();
   }
