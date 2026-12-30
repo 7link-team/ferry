@@ -2334,6 +2334,46 @@ async fn conversations_and_their_files_delete_while_file_storage_is_unavailable(
 }
 
 #[tokio::test]
+async fn conversation_list_reports_live_work_only_to_readers() {
+    let (_dir, s, id) = seeded().await;
+    async fn summary(s: &AppState, scope: Scope) -> Value {
+        let Json(page) = list(
+            State(s.clone()),
+            scope,
+            Query(HashMap::from([("page_size".into(), "1".into())])),
+        )
+        .await
+        .unwrap();
+        page["items"][0].clone()
+    }
+
+    let empty = summary(&s, admin(1)).await;
+    assert_eq!(empty["id"], json!(id));
+    assert!(empty.get("work_status").is_none());
+    let turn = sent(&s, id, "list-work-status").await;
+    assert_eq!(summary(&s, admin(1)).await["work_status"], "queued");
+
+    for state in ["running", "waiting", "held", "stopping", "completed"] {
+        turns::Entity::update_many()
+            .col_expr(turns::Column::State, sea_orm::sea_query::Expr::value(state))
+            .filter(turns::Column::Id.eq(turn))
+            .exec(&s.db)
+            .await
+            .unwrap();
+        let owner = summary(&s, admin(1)).await;
+        assert_eq!(owner["state"], "active");
+        if state == "completed" {
+            assert!(owner.get("work_status").is_none());
+        } else {
+            assert_eq!(owner["work_status"], state);
+        }
+        let mut other = admin(1);
+        other.user.id = 2.into();
+        assert!(summary(&s, other).await.is_null());
+    }
+}
+
+#[tokio::test]
 async fn an_approval_left_undecided_when_its_turn_ends_stays_pending_until_resolved() {
     let (_dir, s, id) = seeded().await;
     let turn = sent(&s, id, "request-approval").await;

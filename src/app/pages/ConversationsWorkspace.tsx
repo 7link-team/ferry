@@ -45,6 +45,7 @@ interface Summary {
   state: string;
   kind?: string;
   updated_at?: number;
+  work_status?: "held" | "waiting" | "queued" | "stopping" | "running";
   unread?: number;
   mentions?: number;
   /** Approvals waiting for the viewer, including ones left when a reply ended. */
@@ -382,6 +383,7 @@ export function ConversationsWorkspace({
           // The selected conversation's detail is authoritative; a slow list poll
           // must not put back the badge that was just cleared by its owner.
           const row = activePending && activePending.id === selected && listed.id === selected ? { ...listed, pending: activePending.count } : listed;
+          const time = row.last_message?.created_at ?? row.updated_at;
           return (
           <a
             key={row.id}
@@ -427,9 +429,14 @@ export function ConversationsWorkspace({
             <span className="min-w-0 flex-1">
               <span className="flex min-w-0 items-baseline gap-2">
                 <span className="min-w-0 flex-1 truncate font-medium">{row.title}</span>
-                {row.last_message && <time data-conversation-time className="shrink-0 text-xs opacity-60">{previewTime(row.last_message.created_at)}</time>}
+                {time != null && <time data-conversation-time dateTime={new Date(time).toISOString()} className="shrink-0 text-xs opacity-60">{previewTime(time)}</time>}
               </span>
               <span className="mt-1 flex min-w-0 gap-2 text-xs opacity-70">
+                {row.work_status && <span data-conversation-work-status={row.work_status}
+                  className="flex shrink-0 items-center gap-1 font-medium">
+                  {row.work_status === "running" && <span aria-hidden className="size-1.5 rounded-full bg-current motion-safe:animate-pulse" />}
+                  {t(row.work_status === "stopping" ? "listStopping" : row.work_status)}
+                </span>}
                 <span data-conversation-preview className="truncate">
                   {row.last_message
                     ? `${row.kind === "group" && row.last_message.sender_name ? `${row.last_message.sender_name}: ` : ""}${row.last_message.text}`

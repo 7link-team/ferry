@@ -923,6 +923,7 @@
     "실행 중",
     "Sedang berjalan"
   ],
+  "listStopping": ["Stopping", "停止中", "停止中", "停止中", "중지 중", "Menghentikan"],
   "stopping": [
     "Stopping; waiting for Runner receipt…",
     "停止中，等待 Runner 回执…",

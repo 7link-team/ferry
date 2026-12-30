@@ -863,25 +863,57 @@ pub(super) fn pending_in(turn: &turns::Model) -> usize {
         .count()
 }
 
-/// Pending items in conversations already visible to the viewer, including
-/// group turns whose approval belongs to another member.
-async fn pending_counts(
+// Prefer a running turn when several agents in one conversation have work.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum WorkStatus {
+    Held,
+    Waiting,
+    Queued,
+    Stopping,
+    Running,
+}
+
+impl WorkStatus {
+    fn from_turn(state: &str) -> Option<Self> {
+        match state {
+            "held" => Some(Self::Held),
+            "waiting" => Some(Self::Waiting),
+            "queued" => Some(Self::Queued),
+            "stopping" => Some(Self::Stopping),
+            "running" => Some(Self::Running),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct ListActivity {
+    pending: usize,
+    work_status: Option<WorkStatus>,
+}
+
+/// Work and pending items in conversations already visible to the viewer.
+async fn list_activity(
     db: &impl ConnectionTrait,
     scope: &Scope,
     rows: &[conversations::Model],
-) -> Result<HashMap<i64, usize>> {
-    let mut counts = HashMap::new();
+) -> Result<HashMap<i64, ListActivity>> {
+    let mut activity = HashMap::<i64, ListActivity>::new();
     if rows.is_empty() {
-        return Ok(counts);
+        return Ok(activity);
     }
     let turns = turns::Entity::find()
         .filter(turns::Column::ConversationId.is_in(rows.iter().map(|r| r.id)))
         .all(db)
         .await?;
     for turn in turns {
-        let count = pending_in(&turn);
-        if count > 0 {
-            *counts.entry(turn.conversation_id).or_default() += count;
+        let pending = pending_in(&turn);
+        let work_status = WorkStatus::from_turn(&turn.state);
+        if pending > 0 || work_status.is_some() {
+            let row = activity.entry(turn.conversation_id).or_default();
+            row.pending += pending;
+            row.work_status = row.work_status.max(work_status);
         }
     }
     use crate::entities::ai_chat_actions as cards;
@@ -895,7 +927,7 @@ async fn pending_counts(
         .all(db)
         .await?;
     for room in cards {
-        *counts.entry(room).or_default() += 1;
+        activity.entry(room).or_default().pending += 1;
     }
     use crate::entities::ai_chat_reminders as reminders;
     let due = reminders::Entity::find()
@@ -908,9 +940,9 @@ async fn pending_counts(
         .all(db)
         .await?;
     for room in due {
-        *counts.entry(room).or_default() += 1;
+        activity.entry(room).or_default().pending += 1;
     }
-    Ok(counts)
+    Ok(activity)
 }
 
 /// The list as every caller gets it; with `terminal_v=1` an entitled browser
@@ -1044,7 +1076,7 @@ async fn list_rows(
         .all(db)
         .await?;
     let counts = interactions::counts(db, scope, &rows).await?;
-    let pending = pending_counts(db, scope, &rows).await?;
+    let activity = list_activity(db, scope, &rows).await?;
     let last = last_messages(db, &rows).await?;
     use crate::entities::ai_chat_worktrees as trees;
     let protected = trees::Entity::find()
@@ -1066,7 +1098,11 @@ async fn list_rows(
             let (unread, mentions) = counts.get(&r.id).copied().unwrap_or_default();
             value["unread"] = json!(unread);
             value["mentions"] = json!(mentions);
-            value["pending"] = json!(pending.get(&r.id).copied().unwrap_or(0));
+            let activity = activity.get(&r.id);
+            value["pending"] = json!(activity.map_or(0, |row| row.pending));
+            if let Some(status) = activity.and_then(|row| row.work_status) {
+                value["work_status"] = json!(status);
+            }
             value["last_message"] = last.get(&r.id).cloned().unwrap_or(Value::Null);
             value["kind"] = json!(if grouped.contains(&r.id) {
                 "group"

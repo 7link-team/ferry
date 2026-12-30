@@ -599,6 +599,17 @@ jobs:
           python3 .github/scripts/annotate-failures.py --run node e2e/pipelines/test-pipeline-run-detail-ui.mjs
           python3 .github/scripts/annotate-failures.py --run node e2e/shell/test-select-refresh-ui.mjs
           python3 .github/scripts/annotate-failures.py --run node e2e/shell/test-crud-layout-ui.mjs
+      - name: Conversation list work status across viewport sizes
+        if: matrix.harness == 'build-ui'
+        env:
+          FERRY_E2E_OUTPUT: ${{ runner.temp }}/conversation-list-e2e
+        run: python3 .github/scripts/annotate-failures.py --run node e2e/agents/test-conversation-list-status-ui.mjs
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.harness == 'build-ui'
+        with:
+          name: conversation-list-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/conversation-list-e2e
+          if-no-files-found: ignore
       - name: Pipeline environments and classification acceptance
         if: matrix.harness == 'pipelines'
         run: python3 e2e/pipelines/test-pipeline-classification.py
