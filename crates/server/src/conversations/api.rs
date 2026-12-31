@@ -2283,7 +2283,8 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(original.prompt, "rollback-retry");
+        assert_eq!(original.client_id, "rollback-retry");
+        assert_eq!(original.prompt, "hello");
         server.abort();
     }
 

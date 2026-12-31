@@ -2976,7 +2976,21 @@ fn p2_claude_recorded_partials_match_whole_frames() {
                 .collect::<Vec<_>>(),
             expected
         );
-        assert_eq!(streamed, whole);
+        // The two replays measure elapsed wall time independently. Compare every
+        // other field exactly and keep checking the type and presence of timing.
+        let normalize_timing = |mut events: Vec<serde_json::Value>| {
+            for event in &mut events {
+                if let Some(duration) = event
+                    .as_object_mut()
+                    .and_then(|object| object.get_mut("duration_ms"))
+                {
+                    assert!(duration.as_u64().is_some(), "invalid duration: {duration}");
+                    *duration = json!(0);
+                }
+            }
+            events
+        };
+        assert_eq!(normalize_timing(streamed), normalize_timing(whole));
     }
 }
 
