@@ -214,7 +214,11 @@ mod disk {
             .await;
             assert_eq!(results.len(), 4);
             assert_eq!(results[&Filesystem::Docker], results[&Filesystem::Database]);
-            assert_eq!(results[&Filesystem::State], results[&Filesystem::Backup]);
+            // State and the backup path's existing ancestor share a filesystem,
+            // but other processes can allocate blocks between these real reads.
+            let (state, backup) = (results[&Filesystem::State], results[&Filesystem::Backup]);
+            assert!(state.valid() && backup.valid());
+            assert_eq!(state.total, backup.total);
         }
 
         #[test]

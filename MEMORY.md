@@ -126,9 +126,9 @@
 - [x] D 盘 Ferry 专属清理（复杂度 3，优先级 5）。按项目归属清理可重建项，保留项目数据及历史验收证据；清理后实测 69.14 GiB 可用。
 - [x] Flutter 清理（复杂度 2，优先级 5）。清掉 Ferry 专用包缓存，保留其他项目依赖的共享 Flutter SDK、PATH 及 Android 工具链。
 - [ ] 近期已提交功能（复杂度 5，优先级 5）。以远端 main 的 47412d19 为当前基线，核对 v0.20.0-alpha 后变更和之前的验收记录；重点验证会话详情和流式渲染、集群恢复/下线、Tauri 移动构建、原生安装升级回退和工作树操作。单独保留本地未提交的会话重试改动。以实际脚本、日志和 GitHub 运行结果为准。
-- REL-030｜受阻｜候选 c020ad58 的 CI 52864925327：Server 重试回滚测试（常规 checks、双架构镜像和 Compose 导入均复现）、macOS Runner 流式分片测试、Android Maven 依赖解析、iOS 首配截图超时（工件 18290206090）失败。先复现和修正测试/实现问题，再重验最终 SHA；不清理 main 原副本、不提前打标签。
-- REL-030-RETRY｜待验证｜全部 27 个来源文件已纳入发布候选 c020ad58（6 个由发布分支覆盖），已推送并派发 52864925327；本机 Web 39/39、类型、格式、API 目录及 Server 测试目标 cargo check 通过（未执行 Rust 测试），Chromium 重试专项桌面、平板、手机通过（工件 18291886569，所在 e2e-build-ui 后续被取消）；数据库、回退及签名验收仍待补。主工作树业务改动保留：main 仍显示 24 修改及 3 新文件，发布工作树 c020ad58 干净；未清理原副本。
-- REL-030-MAIN｜待验证｜全量整合到 main 后执行完整签名 CI｜两项测试修正 dc5ec17e 均在本机定向通过；旧 CI 52864925327 最终 36 通过、7 失败、1 取消、8 跳过；复验双端、回退和签名回执，最终 SHA 全绿后才发布。
+- REL-030｜受阻｜v0.30.0-alpha 发布｜main 18eefb32 常规 52879581051 结果 35 通过、3 失败、8 跳过：Ubuntu Runner 实时磁盘断言、Compose 导入托管 Runner 失联、Stack 测试夹具 APT 下载耗尽 600 秒；移动 52879580950 Android 通过、iOS 冷首连未在 40 秒内可见（工件 18295737465）。52879584232 签名矩阵运行中，最终 main SHA 通过全门禁才打标签。
+- REL-030-RETRY｜待验证｜全量改动已纳入 main｜原 27 文件经 c020ad58 合入，原副本在本地 stash 8940148e；main 18eefb32 的 52879581051 Rust checks 和 Chromium 整项通过，含重试专项；最终签名与回退待验证。
+- REL-030-MAIN｜待验证｜只从 main 集成和验收｜Ubuntu 测试仍验证命名配对与实际容量，修正两次可用字节相等的假设；iOS 只扩大冷启动就绪等待，仍验证键盘、Cookie 和两地址。Linux Runner 测试目标交叉编译检查通过（未本机执行）；Compose 导入与栈不改门禁，下一轮主分支复验。
 - 阶段 TESTING。D 盘初始可用 11,256,578,048 bytes。`cargo clean --target-dir D:\Projects\github\ferry\target --profile dev` 删除 31,493 项，前后实测释放 62,259,752,960 bytes，清理后 73,665,703,936 bytes 可用。原生批量递归删除被执行策略拒绝。发现独立 POS、KDS、OCR 项目依赖 Flutter，保留共享 SDK 和 Android 工具链。Ferry Flutter 专用包缓存已调用 Dart 官方清理命令。
 - 验收基线为远端 `47412d196e9de5b647dd462f0fb56e3400517428`，独立工作树 `D:\Projects\github\ferry-release-0.30.0-alpha`。主工作树未提交代码保留。已提交版本的集群重跑为 GitHub Actions 52574768817，主分支构建与 Tauri 移动为 52573366192 / 52573366087。Flutter 移除后的打包测试本机 8/8。
 - 上一失败证据：52500419795 的 Switch 无法晋升恢复副本，Upgrade 在迁移挂起前以 os error 2 退出，另有 build-ui 失败；52494411437 的 AMD64 OCI 编译 release Server 时被 SIGKILL，Docker 报内存不足。远端无 v0.30.0 标签。下一步本机校验放在隔离工作树的版本文件和 Web 构建，并核对最新 Linux 集群和平台结果。

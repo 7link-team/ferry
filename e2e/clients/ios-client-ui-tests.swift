@@ -53,7 +53,9 @@ final class ClientAcceptanceTests: XCTestCase {
         assertKeyboardReachability(app, address: address, open: open)
         attach(app, "first-address-keyboard")
         open.tap()
-        waitForFixture(app)
+        // A cold WebKit process on the hosted simulator can receive the fixture
+        // page before it is ready to run its script or expose its content to XCTest.
+        waitForFixture(app, pageTimeout: 60)
         settings(app)
         XCTAssertEqual(normalize(address.value as? String ?? ""), normalize(firstURL))
         replaceAddress(app, address: address, with: secondURL)
@@ -108,8 +110,9 @@ final class ClientAcceptanceTests: XCTestCase {
     }
 
     @MainActor
-    private func waitForFixture(_ app: XCUIApplication) {
-        XCTAssertTrue(app.webViews.staticTexts["NATIVE FIXTURE READY"].firstMatch.waitForExistence(timeout: 40))
+    private func waitForFixture(_ app: XCUIApplication, pageTimeout: TimeInterval = 40) {
+        XCTAssertTrue(app.webViews.staticTexts["NATIVE FIXTURE READY"].firstMatch.waitForExistence(timeout: pageTimeout),
+                      "The workspace page was not exposed to XCTest within \(pageTimeout) seconds")
         XCTAssertTrue(app.webViews.staticTexts["COOKIE VERIFIED"].firstMatch.waitForExistence(timeout: 15))
     }
 
