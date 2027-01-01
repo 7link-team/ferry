@@ -7,5 +7,11 @@ export async function startBlank(page) {
   await chooser.first().waitFor();
   const scope = (await source.count()) ? source : (await dialog.count()) ? dialog : page.locator('section[data-template-selection]');
   await scope.getByRole('button', { name: /^(空白创建|Start blank)$/ }).click();
+  if (await source.count()) {
+    const wizard = page.locator('[data-workflow-creation-dialog]');
+    await wizard.getByRole('button', { name: /^(下一步|Next)$/ }).click();
+    await wizard.locator('[data-workflow-name-step] input').fill('New draft');
+    await wizard.getByRole('button', { name: /^(进入画布|Enter canvas)$/ }).click();
+  }
   await scope.waitFor({ state: 'hidden' });
 }

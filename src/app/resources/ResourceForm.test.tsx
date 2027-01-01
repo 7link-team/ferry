@@ -176,7 +176,16 @@ const wizardClick = async (text: string) => {
   expect(button).toBeDefined();
   await act(async () => button!.click());
 };
-const startBlankWorkflow = async () => { await wizardClick("空白创建"); };
+const startBlankWorkflow = async () => {
+  await wizardClick("空白创建");
+  await wizardClick("下一步");
+  const name = document.querySelector<HTMLInputElement>('[data-workflow-name-step] input')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "New draft");
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await wizardClick("进入画布");
+};
 beforeEach(() => {
   void i18n.changeLanguage("zh-CN");
   localStorage.setItem("ui.locale", "zh-CN");
@@ -658,6 +667,22 @@ it("clones into an unsaved draft without the secret and creates a new record on 
 });
 
 
+it("requires a name and disables the import step for blank creation", async () => {
+  history.replaceState({}, "", "/zh-CN/workspaces/ops/pipelines/new");
+  const permissions = new Set(["pipelines.create", "pipelines.read"]);
+  await act(async () => root.render(<ResourceForm config={formConfigs("ops", permissions).pipelines!} workspace="ops" permissions={permissions} pipelineWorkspace />));
+  const dialog = document.querySelector('[data-workflow-creation-dialog]')!;
+  await wizardClick("空白创建");
+  expect(dialog.querySelector('[aria-label="导入配置"][disabled]')).not.toBeNull();
+  expect(dialog.querySelector('[data-workflow-source-step]')?.textContent).toContain("使用现有默认配置开始编辑");
+  expect(host.querySelector('.react-flow')).toBeNull();
+  await wizardClick("下一步");
+  expect(dialog.querySelector('[data-workflow-name-step] input')).not.toBeNull();
+  expect([...dialog.querySelectorAll("button")].find(button => button.textContent === "进入画布")?.disabled).toBe(true);
+  await wizardClick("上一步");
+  expect(dialog.querySelector('[data-workflow-source-step] [aria-pressed="true"]')?.textContent).toBe("空白创建");
+});
+
 it("locks the pipeline type before choosing its source and mounting the canvas", async () => {
   history.replaceState({}, "", "/zh-CN/workspaces/ops/pipelines/new");
   stored = { items: [], total: 0 };
@@ -670,7 +695,7 @@ it("locks the pipeline type before choosing its source and mounting the canvas",
   expect(host.querySelector('.react-flow')).toBeNull();
   await wizardClick("编排类型");
   expect(wizard.querySelector('[data-workflow-kind-step] [aria-pressed="true"]')?.textContent).toContain("流水线");
-  await wizardClick("确认");
+  await wizardClick("下一步");
   const source = wizard.querySelector('[data-workflow-source-step]')!;
   const imports = source.querySelector("[data-workflow-import-options]")!;
   expect(imports).not.toBeNull();
@@ -705,11 +730,11 @@ it("opens a linked pipeline template before the canvas and keeps cancellation in
   const dialog = document.querySelector('[role="dialog"][data-workflow-creation-dialog]')!;
   expect(dialog).not.toBeNull();
   expect(dialog.textContent).toContain("Pinned template");
-  expect(dialog.querySelector('nav [aria-current="step"]')?.getAttribute('aria-label')).toBe("选择创建方式");
+  expect(dialog.querySelector('nav [aria-current="step"]')?.getAttribute('aria-label')).toBe("导入配置");
   expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
   expect(dialog.closest('[aria-hidden="true"]')).toBeNull();
   expect(host.querySelector('.react-flow')).toBeNull();
-  await act(async () => [...dialog.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "返回")!.click());
+  await act(async () => [...dialog.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "上一步")!.click());
   expect(document.querySelector('[data-workflow-creation-dialog]')).toBe(dialog);
   expect(dialog.querySelector('[data-workflow-import-options]')).not.toBeNull();
   expect(host.querySelector('.react-flow')).toBeNull();

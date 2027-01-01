@@ -3,6 +3,7 @@ import { Dialog } from "radix-ui";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { errorText } from "../../shared/api/api";
 import { AutoForm } from "../../shared/forms/auto-form";
+import { createPortal } from "react-dom";
 import { commonText } from "../../shared/i18n/i18n";
 import type { FormConfig, FormField } from "../../shared/resources/types";
 import { Button } from "../../shared/ui/button";
@@ -14,7 +15,7 @@ const PAGE_SIZE = 12;
 type TemplateRow = { id: string; name: string; description?: string; version: number };
 
 /** One creation/import chooser for applications, Actions and node workflows. */
-export function TemplateChooserDialog<T>({ config, allowBlank, onBlank, onCancel, onGenerated, renderParameter, validate, presentation = "dialog", onSelectTemplate, initialTemplateId, onBusyChange }: {
+export function TemplateChooserDialog<T>({ config, allowBlank, onBlank, onCancel, onGenerated, renderParameter, validate, presentation = "dialog", onSelectTemplate, initialTemplateId, onBusyChange, wizardFooter }: {
   config: NonNullable<FormConfig<T>["generator"]>;
   allowBlank: boolean;
   onBlank: () => void;
@@ -25,9 +26,11 @@ export function TemplateChooserDialog<T>({ config, allowBlank, onBlank, onCancel
   presentation?: "dialog" | "page" | "embedded";
   initialTemplateId?: string;
   onBusyChange?: (busy: boolean) => void;
+  wizardFooter?: HTMLElement | null;
   onSelectTemplate?: (id: string) => Promise<boolean>;
 }) {
   const radioName = useId();
+  const formId = useId();
   const [selected, setSelected] = useState(() => initialTemplateId ?? new URLSearchParams(location.search).get("template") ?? "");
   const [step, setStep] = useState<"catalog" | "parameters">(() => selected ? "parameters" : "catalog");
   const [page, setPage] = useState(1);
@@ -96,6 +99,9 @@ export function TemplateChooserDialog<T>({ config, allowBlank, onBlank, onCancel
     } catch (cause) { if (alive.current) setError(errorText(cause)); }
     finally { if (alive.current) setBusy(false); }
   };
+  const canSubmit = !busy && (selected ? step === "catalog" || !!current && !loadingTemplate && validate(current.fields, values) : allowBlank);
+  const changeTemplate = () => { setStep("catalog"); if (body.current) body.current.scrollTop = 0; };
+  const isWizard = wizardFooter !== undefined;
   const content = <>
       <div className="space-y-2 pb-4">
         {presentation === "dialog" ? <Dialog.Title ref={title} tabIndex={-1} className="text-lg font-semibold">{commonText(step === "parameters" ? "form.templateParametersStep" : allowBlank ? "form.startTitle" : "form.importTemplate")}</Dialog.Title>
@@ -108,7 +114,7 @@ export function TemplateChooserDialog<T>({ config, allowBlank, onBlank, onCancel
         </ol>
         {step === "catalog" && <Input aria-label={commonText("common.search")} placeholder={commonText("common.search")} value={search} disabled={busy} onChange={event => { setSearch(event.target.value); setPage(1); }} />}
       </div>
-      <AutoForm className="dialog-form" onSubmit={event => {
+      <AutoForm id={formId} className="dialog-form" onSubmit={event => {
         event.preventDefault(); event.stopPropagation();
         if (busy) return;
         if (!selected) { if (allowBlank) onBlank(); return; }
@@ -146,12 +152,17 @@ export function TemplateChooserDialog<T>({ config, allowBlank, onBlank, onCancel
           <span>{commonText("table.totalSummary", { count: catalog.total, start: catalog.total ? (page - 1) * PAGE_SIZE + 1 : 0, end: Math.min(page * PAGE_SIZE, catalog.total) })}</span>
           <div className="flex items-center gap-2"><Button type="button" variant="outline" className="min-h-11" disabled={loading || busy || page <= 1} onClick={() => setPage(n => n - 1)}>{commonText("table.previous")}</Button><span className="tabular-nums">{page} / {pages}</span><Button type="button" variant="outline" className="min-h-11" disabled={loading || busy || !!listError || page >= pages} onClick={() => setPage(n => n + 1)}>{commonText("table.next")}</Button></div>
         </nav>}
-        <div className="dialog-footer grid grid-cols-2 pb-[env(safe-area-inset-bottom)] [&>button]:h-auto [&>button]:min-w-0 [&>button]:whitespace-normal [&>button]:py-2 sm:flex sm:flex-wrap sm:[&>button]:flex-1">
+        {isWizard && step === "parameters" && <Button type="button" variant="outline" className="min-h-11 self-start" disabled={busy} onClick={changeTemplate}>{commonText("form.changeTemplate")}</Button>}
+        {!isWizard && <div className="dialog-footer grid grid-cols-2 pb-[env(safe-area-inset-bottom)] [&>button]:h-auto [&>button]:min-w-0 [&>button]:whitespace-normal [&>button]:py-2 sm:flex sm:flex-wrap sm:[&>button]:flex-1">
           <Button type="button" variant="outline" className="min-h-11" disabled={busy} onClick={cancel}>{commonText(presentation === "embedded" ? "account.back" : "common.cancel")}</Button>
-          {step === "parameters" && <Button type="button" variant="outline" className="min-h-11" disabled={busy} onClick={() => { setStep("catalog"); if (body.current) body.current.scrollTop = 0; }}>{commonText("form.changeTemplate")}</Button>}
+          {step === "parameters" && <Button type="button" variant="outline" className="min-h-11" disabled={busy} onClick={changeTemplate}>{commonText("form.changeTemplate")}</Button>}
           <Button type="submit" className={`min-h-11 ${step === "parameters" ? "col-span-2 sm:col-auto" : ""}`} disabled={busy || (selected ? step === "parameters" && (!current || loadingTemplate || !validate(current.fields, values)) : !allowBlank)}>{busy ? commonText("common.processing") : commonText(selected ? step === "catalog" ? "form.configureTemplate" : "form.useTemplate" : "form.startBlank")}</Button>
-        </div>
+        </div>}
       </AutoForm>
+      {wizardFooter && createPortal(<>
+        <Button type="button" variant="outline" className="min-h-11" disabled={busy} onClick={cancel}>{commonText("form.createPrevious")}</Button>
+        <Button type="submit" form={formId} className="min-h-11" disabled={!canSubmit}>{commonText(busy ? "common.processing" : "form.createNext")}</Button>
+      </>, wizardFooter)}
   </>;
   if (presentation === "embedded") return <div data-template-import-panel className="flex min-w-0 flex-col">{content}</div>;
   if (presentation === "page") return <section data-template-selection className="flex min-h-0 min-w-0 flex-col">{content}</section>;

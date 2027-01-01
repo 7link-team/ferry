@@ -1,6 +1,7 @@
 import { Copy, Download, FileUp } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { useDeferredValue, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { toast } from "sonner";
 import { CodeEditor } from "../../shared/editor/CodeEditor";
 import { commonText, pipelineConvertText as text, useCommonTranslation } from "../../shared/i18n/i18n";
@@ -99,7 +100,7 @@ function Preview({ result, format }: { result: ConvertResult | undefined; format
 }
 
 /** Convert a file of another platform; the editor changes only after a confirmation. */
-export function PipelineImportDialog({ onApply, onClose, renderNotification, forCreation = false, presentation = "dialog" }: { forCreation?: boolean; presentation?: "dialog" | "embedded"; renderNotification?: RenderNotification | undefined; onApply: (definition: string) => void; onClose: () => void }) {
+export function PipelineImportDialog({ onApply, onClose, renderNotification, forCreation = false, presentation = "dialog", wizardFooter }: { forCreation?: boolean; presentation?: "dialog" | "embedded"; wizardFooter?: HTMLElement | null; renderNotification?: RenderNotification | undefined; onApply: (definition: string) => void; onClose: () => void }) {
   useCommonTranslation();
   const id = useId(), input = useRef<HTMLInputElement>(null);
   const [source, setSource] = useState(""), [fileName, setFileName] = useState(""), [chosen, setChosen] = useState<SourceFormat | "auto">("auto"), [tooLarge, setTooLarge] = useState(false), [confirming, setConfirming] = useState(false);
@@ -161,6 +162,16 @@ export function PipelineImportDialog({ onApply, onClose, renderNotification, for
       {Object.keys(includes).length > 0 && <ul aria-label={text("includes")} className="mt-4 space-y-2">{Object.keys(includes).map(name => <li key={name} className="flex flex-wrap items-center gap-2 text-sm"><span className="min-w-0 flex-1 break-all">{text("included", { name })}</span><Button type="button" variant="ghost" className="min-h-11" onClick={() => setIncludes(({ [name]: _old, ...rest }) => rest)}>{text("removeInclude")}</Button></li>)}</ul>}
       {result && <div className="mt-4"><Notes notes={result.notes} {...(guide ? { guide } : {})} /></div>}
   </>;
+  if (wizardFooter !== undefined) return <div data-platform-import-panel className="min-w-0 space-y-4">
+    <h3 className="text-base font-semibold">{text("import")}</h3>
+    <p className="text-sm text-muted-foreground">{text("importHelp")}</p>
+    {content}
+    {result?.text && <p className="text-sm text-muted-foreground">{description}</p>}
+    {wizardFooter && createPortal(<>
+      <Button type="button" variant="outline" className="min-h-11" onClick={onClose}>{commonText("form.createPrevious")}</Button>
+      <Button type="button" className="min-h-11" disabled={!result?.text || deferred !== source} onClick={() => { if (result?.text && deferred === source) onApply(resolved?.text ?? result.text); }}>{commonText("form.createNext")}</Button>
+    </>, wizardFooter)}
+  </div>;
   if (embedded) return <div data-platform-import-panel className="min-w-0 space-y-4">
     {confirming ? <>
       <h2 ref={confirmationHeading} tabIndex={-1} className="text-lg font-semibold">{target}</h2>

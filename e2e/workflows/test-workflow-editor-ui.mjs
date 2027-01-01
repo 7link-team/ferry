@@ -208,11 +208,11 @@ try {
   assert.equal(await kindChoice('工作流').getAttribute('aria-pressed'), 'true');
   assert.equal(await nodes.count(), 0);
   await kindChoice('流水线').click();
-  await kindStep.getByRole('button', { name: '确认', exact: true }).click();
+  await wizard.getByRole('button', { name: '下一步', exact: true }).click();
   await page.waitForURL(url => url.pathname.endsWith('/pipelines/new'));
   await wizard.getByRole('button', { name: '编排类型', exact: true }).click();
   await kindChoice('工作流').click();
-  await kindStep.getByRole('button', { name: '确认', exact: true }).click();
+  await wizard.getByRole('button', { name: '下一步', exact: true }).click();
   await page.waitForURL(url => url.pathname.endsWith('/workflows/new'));
   await startBlank(page);
   assert.equal(await nodes.count(), 0, 'new workflow must start with an empty canvas');

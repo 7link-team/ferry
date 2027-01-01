@@ -679,7 +679,15 @@ it("blocks an editor with an unavailable node catalog and retries without creati
   expect(document.querySelector('[data-workflow-kind-step]')).toBeNull();
   const sourceStep = document.querySelector('[role="dialog"][data-workflow-creation-dialog] [data-workflow-source-step]')!;
   expect(sourceStep).not.toBeNull();
-  await act(async () => [...sourceStep.querySelectorAll("button")].find(button => button.textContent === "空白创建")!.click());
+  const wizard = sourceStep.closest('[role="dialog"]')!;
+  const next = (label: string) => act(async () => [...wizard.querySelectorAll<HTMLButtonElement>("footer button")].find(button => button.textContent === label)!.click());
+  await next("下一步");
+  const name = wizard.querySelector<HTMLInputElement>("[data-workflow-name-step] input")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "Sample draft");
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await next("进入画布");
   expect(host.querySelector(".react-flow")).not.toBeNull();
   // Pageview telemetry is allowed; opening/retrying the editor must not mutate business data.
   expect(vi.mocked(fetch).mock.calls.filter(([, options]) => options?.method === "POST").map(([url]) => String(url))).toEqual(["/api/monitor/pageview"]);
@@ -735,7 +743,15 @@ it("gives pipeline creation a full-page editor with its own action bar", async (
   expect(document.querySelector('[data-workflow-kind-step]')).toBeNull();
   const sourceStep = document.querySelector('[role="dialog"][data-workflow-creation-dialog] [data-workflow-source-step]')!;
   expect(sourceStep).not.toBeNull();
-  await act(async () => [...sourceStep.querySelectorAll("button")].find(button => button.textContent === "空白创建")!.click());
+  const wizard = sourceStep.closest('[role="dialog"]')!;
+  const next = (label: string) => act(async () => [...wizard.querySelectorAll<HTMLButtonElement>("footer button")].find(button => button.textContent === label)!.click());
+  await next("下一步");
+  const name = wizard.querySelector<HTMLInputElement>("[data-workflow-name-step] input")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "Sample draft");
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await next("进入画布");
   expect(host.querySelector('input[aria-label="流水线名称"]')).not.toBeNull();
   expect(host.querySelector('button[value="save-run"]')?.textContent).toContain("保存并执行");
   expect(host.querySelector('[aria-label="流水线画布"]')).not.toBeNull();
@@ -746,7 +762,7 @@ it("gives pipeline creation a full-page editor with its own action bar", async (
   const settings = [...host.querySelectorAll("button")].find(button => button.textContent === "流水线设置")!;
   expect(settings.parentElement?.querySelector('[role="tablist"]')).not.toBeNull();
   expect(host.querySelectorAll('.react-flow__node')).toHaveLength(0);
-  expect((host.querySelector('input[aria-label="流水线名称"]') as HTMLInputElement).value).toMatch(/^工作流-\d{8}-\d{6}-[a-f0-9]{6}$/);
+  expect((host.querySelector('input[aria-label="流水线名称"]') as HTMLInputElement).value).toBe("Sample draft");
   await act(async () => [...host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === "添加第一个任务")!.click());
   await act(async () => host.querySelector<HTMLButtonElement>('button[title="在此任务后添加串行任务"]')!.click());
   await act(async () => host.querySelector<HTMLButtonElement>('button[title="添加并行任务"]')!.click());

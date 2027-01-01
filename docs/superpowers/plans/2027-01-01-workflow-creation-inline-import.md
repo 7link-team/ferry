@@ -28,4 +28,4 @@
 
 - [x] Add and run a regression for the persistent modal and same-dialog import confirmation.
 - [x] Add embedded panels while preserving standalone behavior and existing navigation.
-- [ ] Verify unit tests and Chromium across widths; package and verify 4297 with the same database copy.
+- [x] Verify unit tests and Chromium across widths; package and verify 4297 with the same database copy.
