@@ -46,7 +46,7 @@ case "${STORAGE_TEST_FAILURE:-}:$*" in
     interrupt-pull:*' pull') kill -TERM "$PPID"; exit 143 ;;
     copy:*'/backup'*' sh nats') echo 'Injected copy failure' >&2; exit 77 ;;
     cutover:*' up -d --wait'*)
-        if grep -q '^FERRY_STORAGE_LAYOUT=directory$' .env.production; then exit 77; fi ;;
+        if grep -q '^FERRY_STORAGE_LAYOUT=directory$' .env.production; then echo 'Injected cutover restart failure' >&2; exit 77; fi ;;
 esac
 exec "$STORAGE_TEST_DOCKER" "$@"
 ''')
@@ -251,7 +251,11 @@ exec "$STORAGE_TEST_DOCKER" "$@"
             print('PASS failed copy restores original service and leaves source volumes intact', flush=True)
             # New backup directory must have a unique name even on quick reruns.
             failure = quick('--migrate-storage', failure='cutover', check=False)
-            assert failure.returncode and settings()['FERRY_STORAGE_LAYOUT'] == 'directory'
+            layout = settings().get('FERRY_STORAGE_LAYOUT')
+            assert failure.returncode and 'Injected cutover restart failure' in failure.stdout, (
+                f'Expected the injected restart failure after cutover; exit={failure.returncode}, '
+                f'layout={layout!r}\n{failure.stdout[-2800:]}')
+            assert layout == 'directory', 'A committed cutover must retain directory storage'
             assert 'Do NOT restore stale volumes' in failure.stdout
             quick()
             verify()

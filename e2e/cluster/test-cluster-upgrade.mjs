@@ -722,9 +722,15 @@ async function protectedUpgrade(next, targetImage, unreadyImage, targetNode) {
       if (machine === first) {
         machine.start(args);
         await machine.ready(400);
-        setCa(machine.state().certificates.ca);
+        const { certificates, cluster_id: clusterId } = machine.state();
+        setCa(certificates.ca);
         const token = await until(() => machine.must('cat', `${state}/setup-link`).match(/#setup=(\w{64})/)?.[1],
           `${machine.name} writes the setup link`, 60);
+        // The local journal can report ready before the HTTPS entry restores its upstream.
+        await until(async () => {
+          const reply = await machine.send('GET', '/api/ready');
+          return reply.status === 200 && reply.json?.ready === true && reply.json.cluster_id === clusterId;
+        }, `${machine.name} serves the intended cluster through its HTTPS entry`, 45);
         await machine.ok('POST', '/api/setup', { ...person, token });
       } else {
         machine.writeJoinToken(await cluster(first, 'token'));
