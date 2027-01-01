@@ -884,16 +884,24 @@ pub(crate) async fn servers_advertise_terminal(s: &AppState) -> Result<bool> {
 }
 
 pub(crate) async fn servers_advertise(s: &AppState, flag: &str) -> Result<bool> {
+    servers_advertise_on(s, &s.db, flag).await
+}
+
+pub(crate) async fn servers_advertise_on(
+    s: &AppState,
+    db: &impl sea_orm::ConnectionTrait,
+    flag: &str,
+) -> Result<bool> {
     use crate::entities::worker_ids;
     use sea_orm::{
-        ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter,
+        ColumnTrait, EntityTrait, QueryFilter,
         sea_query::{Expr, ExprTrait},
     };
-    let freshness = crate::db::now_expr(s.db.get_database_backend())
+    let freshness = crate::db::now_expr(db.get_database_backend())
         .sub(crate::snowflake::TTL.as_millis() as i64);
     let live = worker_ids::Entity::find()
         .filter(Expr::col(worker_ids::Column::HeartbeatAt).gt(freshness))
-        .all(&s.db)
+        .all(db)
         .await?;
     Ok(live
         .iter()
@@ -1254,6 +1262,39 @@ pub async fn bridge(mut left: Socket, mut right: Socket) {
 mod tests {
     use super::*;
     use crate::state::WakeKind::{Event, State};
+
+    #[tokio::test]
+    async fn capability_check_uses_the_only_sqlite_connection_held_by_the_transaction() {
+        use crate::entities::worker_ids;
+        use sea_orm::{ActiveModelTrait, Database, Set, TransactionTrait};
+
+        let (dir, mut s) = crate::agents::tests::setup().await;
+        let mut options = sea_orm::ConnectOptions::new(format!(
+            "sqlite://{}?mode=rw",
+            dir.path().join("test.sqlite").display(),
+        ));
+        options.max_connections(1);
+        std::sync::Arc::get_mut(&mut s).unwrap().db = Database::connect(options).await.unwrap();
+        worker_ids::ActiveModel {
+            worker_id: Set(1),
+            instance_id: Set(s.instance_id.clone()),
+            heartbeat_at: Set(crate::db::now()),
+            info: Set(Some(r#"{"worktree_index_v1":true}"#.into())),
+        }
+        .insert(&s.db)
+        .await
+        .unwrap();
+        let tx = s.db.begin().await.unwrap();
+        let supported = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            servers_advertise_on(&s, &tx, "worktree_index_v1"),
+        )
+        .await
+        .expect("capability lookup waited for the transaction's connection")
+        .unwrap();
+        assert!(supported);
+        tx.rollback().await.unwrap();
+    }
 
     #[tokio::test]
     async fn terminal_requires_explicit_support_from_each_fresh_worker() {

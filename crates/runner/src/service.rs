@@ -448,8 +448,13 @@ fn secure_directory(root: &Path) -> anyhow::Result<()> {
 #[cfg(unix)]
 fn check_registration(path: &Path, content: &str) -> anyhow::Result<bool> {
     if regular_file(path)? {
+        let existing = std::fs::read(path)?;
+        #[cfg(target_os = "macos")]
+        let matches = matches_launchd_registration(&existing, content);
+        #[cfg(not(target_os = "macos"))]
+        let matches = existing == content.as_bytes();
         anyhow::ensure!(
-            std::fs::read(path)? == content.as_bytes(),
+            matches,
             "已有同名系统服务使用不同配置，拒绝覆盖：{}",
             path.display()
         );
@@ -670,6 +675,11 @@ impl Identity {
             let (path, unit) = self.registration(&binary, &config, cluster_node)?;
             check_registration(&path, &unit)?;
         }
+        #[cfg(target_os = "macos")]
+        check_registration(
+            &self.plist_path()?,
+            &self.registration_plist(&binary, &config)?,
+        )?;
         if !rebinding {
             settings.store(&config)?;
         }
@@ -823,6 +833,26 @@ impl Identity {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn matches_launchd_registration(existing: &[u8], expected: &str) -> bool {
+    if existing == expected.as_bytes() {
+        return true;
+    }
+    // v0.20.0-alpha emitted exactly this extra key. Keep a matching legacy
+    // file untouched so the previous binary can still register on rollback.
+    const MARKER: &str = "<key>ThrottleInterval</key><integer>5</integer>";
+    const LEGACY: &[u8] = b"<key>ExitTimeOut</key><integer>0</integer>";
+    let Some((prefix, suffix)) = expected.split_once(MARKER) else {
+        return false;
+    };
+    suffix.starts_with("<key>StandardOutPath</key>")
+        && existing
+            .strip_prefix(prefix.as_bytes())
+            .and_then(|bytes| bytes.strip_prefix(MARKER.as_bytes()))
+            .and_then(|bytes| bytes.strip_prefix(LEGACY))
+            == Some(suffix.as_bytes())
+}
+
 #[cfg(target_os = "macos")]
 impl Identity {
     fn domain(&self) -> String {
@@ -841,7 +871,7 @@ impl Identity {
         }
         .join(format!("{}.plist", self.name)))
     }
-    fn register(&self, binary: &Path, config: &Path) -> anyhow::Result<()> {
+    fn registration_plist(&self, binary: &Path, config: &Path) -> anyhow::Result<String> {
         fn xml(text: &str) -> String {
             text.replace('&', "&amp;")
                 .replace('<', "&lt;")
@@ -859,7 +889,7 @@ impl Identity {
             &self.name,
         ];
         let log = config.parent().unwrap().join("service.log");
-        let plist = format!(
+        Ok(format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict><key>Label</key><string>{}</string><key>ProgramArguments</key><array>{}</array><key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>ThrottleInterval</key><integer>5</integer><key>StandardOutPath</key><string>{}</string><key>StandardErrorPath</key><string>{}</string></dict></plist>",
             xml(&self.name),
             args.iter()
@@ -867,10 +897,11 @@ impl Identity {
                 .collect::<String>(),
             xml(&log.to_string_lossy()),
             xml(&log.to_string_lossy())
-        );
+        ))
+    }
+    fn register(&self, binary: &Path, config: &Path) -> anyhow::Result<()> {
         let path = self.plist_path()?;
-        std::fs::create_dir_all(path.parent().unwrap())?;
-        write_registration(&path, &plist)?;
+        write_registration(&path, &self.registration_plist(binary, config)?)?;
         command(Command::new("plutil").arg("-lint").arg(&path))?;
         let target = format!("{}/{}", self.domain(), self.name);
         if !Command::new("launchctl")
@@ -1187,6 +1218,29 @@ mod tests {
         assert!(check_registration(&path, "ExecStart=/first").unwrap());
         assert!(check_registration(&path, "ExecStart=/other").is_err());
         assert_eq!(std::fs::read_to_string(path).unwrap(), "ExecStart=/first");
+    }
+
+    #[test]
+    fn launchd_accepts_only_the_same_current_or_shipped_legacy_registration() {
+        let current = concat!(
+            "<dict><key>Label</key><string>ferry-runner</string>",
+            "<key>ProgramArguments</key><array><string>/var/lib/ferry/runner</string></array>",
+            "<key>ThrottleInterval</key><integer>5</integer>",
+            "<key>StandardOutPath</key><string>/var/lib/ferry/service.log</string></dict>",
+        );
+        let legacy = current.replace(
+            "<key>StandardOutPath</key>",
+            "<key>ExitTimeOut</key><integer>0</integer><key>StandardOutPath</key>",
+        );
+        assert!(matches_launchd_registration(current.as_bytes(), current));
+        assert!(matches_launchd_registration(legacy.as_bytes(), current));
+        for different in [
+            legacy.replace("/var/lib/ferry/runner", "/opt/other-runner"),
+            legacy.replace("<integer>0</integer>", "<integer>1</integer>"),
+            current.replace("/var/lib/ferry/service.log", "/tmp/other.log"),
+        ] {
+            assert!(!matches_launchd_registration(different.as_bytes(), current));
+        }
     }
 
     #[test]

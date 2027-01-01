@@ -1,7 +1,7 @@
+import { ExpressionInput } from "./ActionsVariableHelper";
 import { useState, type ReactNode } from "react";
 import { AutoField } from "../../shared/forms/auto-form";
 import { workflowText as t } from "../../shared/i18n/i18n";
-import { Input } from "../../shared/ui/input";
 import { actionShells } from "./action-inputs";
 
 const selectClass = "h-10 w-full rounded-md border border-input bg-background px-3";
@@ -38,7 +38,7 @@ export function ActionsConditionField({ value, readOnly, change, job = false }: 
     </select>
     <p className="text-xs text-muted-foreground">{t(job ? "actions.conditionJobHelp" : "actions.conditionStepHelp")}</p>
     {mode === "custom" && <>
-      <Input data-action-expression aria-label={t("actions.conditionCustom")} value={text} disabled={readOnly} placeholder="github.ref == 'refs/heads/main'" onChange={event => change(event.target.value || null)} />
+      <ExpressionInput aria-label={t("actions.conditionCustom")} value={text} disabled={readOnly} placeholder="github.ref == 'refs/heads/main'" onChange={event => change(event.target.value || null)} />
       <p className="text-xs text-muted-foreground">{t("actions.conditionCustomHelp")}</p>
     </>}
   </AutoField>;
@@ -59,7 +59,7 @@ export function ActionsShellField({ value, readOnly, change }: {
       {actionShells.map(shell => <option key={shell} value={shell}>{labels[shell]}</option>)}
       <option value="custom">{t("actions.shellCustom")}</option>
     </select>
-    {mode === "custom" && <Input data-action-expression aria-label={t("actions.shellCustom")} value={value} disabled={readOnly} placeholder="bash --noprofile --norc -eo pipefail {0}" onChange={event => change(event.target.value)} />}
+    {mode === "custom" && <ExpressionInput aria-label={t("actions.shellCustom")} value={value} disabled={readOnly} placeholder="bash --noprofile --norc -eo pipefail {0}" onChange={event => change(event.target.value)} />}
     <p className="text-xs text-muted-foreground">{t("actions.shellHelp")}</p>
   </AutoField>;
 }

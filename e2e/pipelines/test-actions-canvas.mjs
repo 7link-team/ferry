@@ -16,7 +16,7 @@ const bundle = await build({
  resolve: { alias: { '@': fileURLToPath(new URL('../../src', import.meta.url)) } },
  plugins: [react(), tailwindcss(), { name: 'canvas-test',
   resolveId(id) { if(id === entryId) return id; },
-  load(id) { if(id === entryId) return `import React, {useState} from 'react';import {createRoot} from 'react-dom/client';import {ActionsEditor} from '/src/features/pipelines/ActionsEditor.tsx';import {DEFAULT_ACTIONS,editActionStep} from '/src/features/pipelines/actions-workflow.ts';import '/src/style.css';function App(){const [draft,setDraft]=useState(JSON.parse(localStorage.getItem('canvas-draft')||'null')||{definition:DEFAULT_ACTIONS});window.canvasDraft=draft;window.setCanvasDraft=setDraft;window.canvasSubmits??=0;return <main style={{padding:16,maxWidth:'100%',height:'100vh',display:'flex',flexDirection:'column'}}><form style={{display:'flex',flexDirection:'column',minHeight:0,flex:1}} onSubmit={event=>{event.preventDefault();window.canvasSubmits++;}}><ActionsEditor draft={draft} options={[{value:'host:local',label:'Local host'},{value:'host-group:group',label:'Local group'}]} readOnly={false} fillHeight onChange={patch=>setDraft(d=>{const next={...d,...patch};localStorage.setItem('canvas-draft',JSON.stringify(next));return next})} onValidityChange={invalid=>{window.canvasInvalid=invalid;}} renderCheckout={(job,index)=> <button type="button" onClick={()=>setDraft(d=>({...d,definition:editActionStep(d.definition,job,index,{id:'source'}),checkout_bindings:[{job_id:job,step_id:'source',repository_id:'repo'}]}))}>Repository selector</button>}/></form></main>};createRoot(document.getElementById('root')).render(<App/>);`; }
+  load(id) { if(id === entryId) return `import React, {useState} from 'react';import {createRoot} from 'react-dom/client';import {ActionsEditor} from '/src/features/pipelines/ActionsEditor.tsx';import {DEFAULT_ACTIONS,editActionStep} from '/src/features/pipelines/actions-workflow.ts';import '/src/style.css';function App(){const [settings,setSettings]=useState(null);const [show,setShow]=useState(false);const [draft,setDraft]=useState(JSON.parse(localStorage.getItem('canvas-draft')||'null')||{definition:DEFAULT_ACTIONS});window.canvasDraft=draft;window.setCanvasDraft=setDraft;window.canvasSubmits??=0;return <main style={{padding:16,maxWidth:'100%',height:'100vh',display:'flex',flexDirection:'column'}}><form style={{display:'flex',flexDirection:'column',minHeight:0,flex:1}} onSubmit={event=>{event.preventDefault();window.canvasSubmits++;}}><button type="button" onClick={()=>setShow(value=>!value)}>流水线设置</button>{show && <div ref={setSettings}/>}<ActionsEditor globalSettingsTarget={settings} draft={draft} options={[{value:'host:local',label:'Local host'},{value:'host-group:group',label:'Local group'}]} readOnly={false} fillHeight onChange={patch=>setDraft(d=>{const next={...d,...patch};localStorage.setItem('canvas-draft',JSON.stringify(next));return next})} onValidityChange={invalid=>{window.canvasInvalid=invalid;}} renderCheckout={(job,index)=> <button type="button" onClick={()=>setDraft(d=>({...d,definition:editActionStep(d.definition,job,index,{id:'source'}),checkout_bindings:[{job_id:job,step_id:'source',repository_id:'repo'}]}))}>Repository selector</button>}/></form></main>};createRoot(document.getElementById('root')).render(<App/>);`; }
  }],
  build: { write: false, rollupOptions: { input: entryId } },
 });
@@ -269,16 +269,16 @@ try {
  await condition.selectOption('');
  assert(!Object.hasOwn(parseDocument(await page.evaluate(()=>window.canvasDraft.definition)).toJS().jobs.consume.steps[1],'if'));
  const command=page.getByLabel('执行命令',{exact:true});await command.focus();await command.press('End');
- await page.getByRole('button',{name:'变量助手',exact:true}).click();
- const helper=page.getByRole('region',{name:'变量助手',exact:true});
+ await page.getByRole('button',{name:'变量助手 · 执行命令',exact:true}).click();
+ const helper=page.getByRole('dialog',{name:'变量助手 · 执行命令',exact:true});
  await helper.getByRole('button').filter({hasText:'steps.fetch.download-path'}).click();
  let rendered=parseDocument(await page.evaluate(()=>window.canvasDraft.definition)).toJS();
  assert.equal(rendered.jobs.consume.steps[1].shell,'bash -e {0}');
  assert(rendered.jobs.consume.steps[1].run.includes("${{ steps.fetch.outputs['download-path'] }}"));
  assert.equal(rendered.jobs.build['runs-on'],customRunner);
- await helper.getByRole('button',{name:'关闭',exact:true}).click();
- await page.getByRole('button',{name:'工作流设置',exact:true}).click();
- const defaultShell=page.getByRole('combobox',{name:'命令解释器（Shell）',exact:true});
+ await helper.waitFor({state:'hidden'});
+ await page.getByRole('button',{name:'流水线设置',exact:true}).click();
+ const defaultShell=page.locator('[data-pipeline-global-settings]').getByRole('combobox',{name:'命令解释器（Shell）',exact:true});
  await defaultShell.selectOption('bash');
  rendered=parseDocument(await page.evaluate(()=>window.canvasDraft.definition)).toJS();
  assert.equal(rendered.defaults.run.shell,'bash');

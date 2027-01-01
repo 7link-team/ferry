@@ -1155,7 +1155,9 @@ async fn diff(
             let supports_index = answer.worktree_status.is_none()
                 && runner::worktree_index_capability(&s, &host, &now.installation_id).await?
                     == Some(true)
-                && require_index(&s).await.is_ok();
+                // Still holding the authorized workspace transaction. SQLite's
+                // default pool has no spare connection for a separate lookup.
+                && require_index_on(&s, &tx).await.is_ok();
             let Json(mut result) = apply_diff(tx, now, answer).await?;
             if supports_index {
                 result["supports_index"] = json!(true);
@@ -1657,7 +1659,11 @@ pub(crate) async fn verify_index_drained(db: &impl ConnectionTrait) -> anyhow::R
 }
 
 async fn require_index(s: &AppState) -> Result<()> {
-    if !enabled() || !crate::cluster::servers_advertise(s, "worktree_index_v1").await? {
+    require_index_on(s, &s.db).await
+}
+
+async fn require_index_on(s: &AppState, db: &impl ConnectionTrait) -> Result<()> {
+    if !enabled() || !crate::cluster::servers_advertise_on(s, db, "worktree_index_v1").await? {
         return Err(unsupported());
     }
     Ok(())

@@ -94,11 +94,16 @@ async function worktreeAt(stage, source) {
   const foreign = await api('/workspaces', { name: 'Different workspace', slug: 'different-workspace' });
   let noPaths = pathCheck(work, source);
   async function request(path, { actor = sponsor, method = 'GET', body } = {}) {
-    const response = await fetch(origin + '/api' + path, { method,
-      headers: { ...actor.headers, 'X-Ferry-Request': '1', 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(10000) });
-    const raw = await response.text();
+    let response, raw;
+    try {
+      response = await fetch(origin + '/api' + path, { method,
+        headers: { ...actor.headers, 'X-Ferry-Request': '1', 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(10000) });
+      raw = await response.text();
+    } catch (error) {
+      throw new Error(`Worktree acceptance: ${method} ${path} failed (${error.name})`, { cause: error });
+    }
     const data = response.headers.get('content-type')?.startsWith('application/json') ? JSON.parse(raw) : raw;
     return { status: response.status, data: noPaths(data, method + ' ' + path) };
   }

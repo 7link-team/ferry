@@ -1,6 +1,5 @@
 import { builtBinary, launchBrowser } from '../lib/env.mjs';
 import { rowAction } from '../lib/row-actions.mjs';
-import { startBlank } from '../lib/ui-template-chooser.mjs';
 /** Real Chromium acceptance for template management and generated resources. */
 import assert from 'node:assert/strict';
 import { parseDocument } from 'yaml';
@@ -127,12 +126,11 @@ try {
       assert.equal(objects.total,1);
       assert(objects.items[0].executor_bindings.some(binding=>binding.job_id==='build' && binding.target_ref===host.id));
       await p.goto(`${origin}/zh-CN/workspaces/${workspace_tenant}/pipelines/new`);
-      await startBlank(p);
-      await p.getByRole('button',{name:'从模板导入',exact:true}).click();
+      await p.locator('[data-workflow-source-step]').getByRole('button',{name:'从模板导入',exact:true}).click();
       await p.getByRole('dialog').getByRole('radio',{name:new RegExp(name)}).click();
       await p.getByRole('dialog').getByRole('button',{name:'下一步：填写参数',exact:true}).click();
       await p.getByRole('dialog').getByRole('heading',{level:3,name:/版本 2/}).waitFor();
-      assert(await p.getByRole('button',{name:'保存',exact:true,includeHidden:true}).isDisabled(),'pending template generation blocks saving');
+      assert.equal(await p.locator('.react-flow').count(),0,'pending template generation does not mount an editor');
       console.log('PASS pipeline-templates: CRUD confirmation, modal template list, typed parameters, stale conflict/reload, generated values and real pipeline creation');
       continue;
     }

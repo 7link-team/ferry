@@ -49,41 +49,28 @@ vi.mock("../../shared/api/resource", async (importOriginal) => ({
   })),
 }));
 
-it("keeps multiple conversation tabs and closes one without clearing its draft", async () => {
+it("switches conversations from the list without a tab bar and retains the previous draft", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const { ConversationsWorkspace } = await import("./ConversationsWorkspace");
-  const session: ConversationsSession = {
-    drafts: new Map([["1", { prompt: "Keep this draft", attachments: [] }]]),
-    tabs: [{ id: "terminal", title: "Private terminal", terminal: true }],
-  };
+  const session: ConversationsSession = { drafts: new Map([["1", { prompt: "Keep this draft", attachments: [] }]]) };
   const props = { workspace: "1", permissions: new Set(["conversations.read"]), form: undefined, session };
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
+  const render = () => root.render(<ConversationsWorkspace {...props} />);
+  vi.mocked(navigate).mockImplementation(next => { route.id = next.id; render(); });
   try {
-    await act(async () => root.render(<ConversationsWorkspace {...props} />));
-    route.id = "2";
-    await act(async () => root.render(<ConversationsWorkspace {...props} />));
-    const tabs = host.querySelector(`nav[aria-label="${conversationText("conversationTabs")}"]`)!;
-    expect(tabs.querySelector('[aria-current="page"]')?.textContent).toBe("Team room");
-    expect(tabs.textContent).toContain("Private chat");
-    expect(tabs.textContent).not.toContain("Private terminal");
-    expect(host.querySelector('[data-conversation-work-status="running"]')?.textContent).toBe(conversationText("running"));
-    const close = [...tabs.querySelectorAll("button")].find(button =>
-      button.getAttribute("aria-label")?.endsWith("Private chat"))!;
-    await act(async () => close.click());
-    expect(tabs.textContent).not.toContain("Private chat");
-    expect(session.drafts.get("1")?.prompt).toBe("Keep this draft");
+    await act(async () => render());
+    const list = host.querySelector(`nav[aria-label="${conversationText("conversationList")}"]`)!;
+    const room = [...list.querySelectorAll("a")].find(link => link.title === "Team room")!;
+    await act(async () => room.click());
     expect(activeConversation.id).toBe("2");
-    const closeActive = [...tabs.querySelectorAll("button")].find(button =>
-      button.getAttribute("aria-label")?.endsWith("Team room"))!;
-    vi.mocked(navigate).mockClear();
-    await act(async () => closeActive.click());
-    expect(vi.mocked(navigate).mock.lastCall?.[0].mode).toBe("list");
-    expect(vi.mocked(navigate).mock.lastCall?.[0].id).toBeUndefined();
-    expect(session.hideAutoSelection).toBe(true);
-    expect(host.querySelector(`nav[aria-label="${conversationText("conversationTabs")}"]`)).toBeNull();
+    expect(room.getAttribute("aria-current")).toBe("page");
+    expect(host.querySelector('main nav[aria-label="Conversation tabs"], main nav[aria-label="会话标签页"]')).toBeNull();
+    expect(session.drafts.get("1")?.prompt).toBe("Keep this draft");
+    expect(room.querySelector('[data-conversation-work-status="running"]')?.textContent).toBe(conversationText("running"));
   } finally {
+    vi.mocked(navigate).mockReset();
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
     host.remove();
@@ -121,7 +108,7 @@ it("restores the visible message and paused follow when switching between conver
   const panel = () => host.querySelector<HTMLDivElement>(feedSelector)!;
   const latest = () => [...host.querySelectorAll("button")].find(button =>
     button.textContent === conversationText("latestMessages"));
-  const tabs = () => host.querySelector(`nav[aria-label="${conversationText("conversationTabs")}"]`)!;
+  const list = () => host.querySelector(`nav[aria-label="${conversationText("conversationList")}"]`)!;
   let account = "1", workspace = "1";
   let session: ConversationsSession = { drafts: new Map() };
   const render = () => root.render(<ConversationsWorkspace key={`${account}/${workspace}`} account={account}
@@ -143,9 +130,9 @@ it("restores the visible message and paused follow when switching between conver
     expect(latest()).toBeDefined();
   }
   async function select(title: string) {
-    const tab = [...tabs().querySelectorAll("button")].find(button => button.textContent === title)!;
-    await act(async () => tab.click());
-    expect(tabs().querySelector('[aria-current="page"]')?.textContent).toBe(title);
+    const link = [...list().querySelectorAll("a")].find(link => link.title === title)!;
+    await act(async () => link.click());
+    expect(list().querySelector('[aria-current="page"]')?.getAttribute("title")).toBe(title);
   }
   realConversation.enabled = true;
   forgetPlaces(() => true);
@@ -153,9 +140,7 @@ it("restores the visible message and paused follow when switching between conver
     await act(async () => render());
     expect(panel().scrollTop).toBe(750);
     await scrollTo(320);
-    // Open B from the conversation list, then switch between the now-open tabs.
-    route.id = "2";
-    await act(async () => render());
+    await select("Team room");
     expect(panel().scrollTop).toBe(750);
     expect(latest()).toBeUndefined();
     await scrollTo(570);
@@ -219,7 +204,6 @@ it.each(["2", "older-unlisted-room"])("restores last conversation %s immediately
 it("removes cached room content and drafts when list access is revoked", async () => {
   route.mode = "list"; route.id = undefined;
   const session: ConversationsSession = { drafts:new Map([["2",{prompt:"private draft",attachments:[],targets:[],mentions:[],reply_to:""}]]), selected:"2", list:{rows:[{id:"2",title:"Private room",agent_name:"Agent",state:"active"}],total:1,query:"",pages:1} };
-  session.tabs = [{ id: "2", title: "Private room", terminal: false }];
   vi.mocked(listResource).mockRejectedValueOnce(new ApiError("Access denied",403));
   const { ConversationsWorkspace } = await import("./ConversationsWorkspace");
   const host=document.createElement("div");document.body.append(host);const root=createRoot(host);
@@ -227,8 +211,7 @@ it("removes cached room content and drafts when list access is revoked", async (
     await act(async()=>root.render(<ConversationsWorkspace workspace="1" permissions={new Set(["conversations.read"])} form={undefined} session={session} />));
     expect(host.querySelector('[data-conversation-content]')).toBeNull();
     expect(host.textContent).not.toContain("Private room");
-    expect(session.list).toBeUndefined();expect(session.snapshot).toBeUndefined();expect(session.drafts.size).toBe(0);
-    expect(session.tabs).toEqual([]);
+    expect(session.list).toBeUndefined();expect(session.snapshots?.size).toBe(0);expect(session.drafts.size).toBe(0);
   } finally { await act(async()=>root.unmount());host.remove(); }
 });
 

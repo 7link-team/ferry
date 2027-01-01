@@ -1,6 +1,6 @@
-import { Bot, Plus, Sparkles, Trash2, X } from "lucide-react";
+import { Bot, ListChecks, ListOrdered, Plus, Sparkles, Trash2, X } from "lucide-react";
 import { Dialog } from "radix-ui";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import { toast } from "sonner";
 import { errorText } from "../../shared/api/api";
 import { commonText } from "../../shared/i18n/i18n";
@@ -15,6 +15,10 @@ import { RefreshControl } from "../../shared/ui/refresh-control";
 import { InlineAlert, RetryButton } from "../../shared/ui/inline-alert";
 import { Input } from "../../shared/ui/input";
 import { Switch } from "../../shared/ui/switch";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../shared/ui/tabs";
+import { announce, useQueryValue } from "../../shared/routing/url-state";
+import { LoadingSkeleton } from "../../shared/ui/loading-skeleton";
+import { AgentWritingPopover, WritingPopover } from "./AgentWritingPopover";
 import { AssigneePicker } from "./AssigneePicker";
 import { ACTIONS, actionComplete, automationApi, blankAction, blankTrigger, TRIGGERS, type Action, type ActionType, type Conditions, type Rule, type RuleDraft, type RuleInput, type RuleRun, type Trigger, type TriggerType } from "./automation-api";
 import { ct, KINDS, PRIORITIES, STATUSES, type Assignee, type Iteration, type Milestone } from "./types";
@@ -276,7 +280,17 @@ export function AutomationView({ workspace, permissions, assignees, iterations, 
   const [asking, setAsking] = useState(false);
   const [rules, setRules] = useState<Rule[] | null>(null);
   const [runs, setRuns] = useState<RuleRun[]>([]);
-  const [runFilter, setRunFilter] = useState("");
+  const [tab, setTab] = useQueryValue("automation_tab", "rules");
+  const activeTab = tab === "logs" ? "logs" : "rules";
+  const [ruleId] = useQueryValue("rule", "");
+  const [filter, setFilter] = useQueryValue("run_rule", ruleId);
+  const [runsFor, setRunsFor] = useState<string>();
+  const [ruleError, setRuleError] = useState("");
+  const [logError, setLogError] = useState<{ filter: string; message: string }>();
+  const logRequest = useRef(0);
+  const [showDraft, setShowDraft] = useState(false);
+  const [draftError, setDraftError] = useState("");
+  const [agentError, setAgentError] = useState("");
   const [channels, setChannels] = useState<{ id: string; name: string }[]>([]);
   const [error, setError] = useState("");
   const [sentence, setSentence] = useState("");
@@ -286,15 +300,41 @@ export function AutomationView({ workspace, permissions, assignees, iterations, 
   const names: Names = { assignees, iterations, milestones, channels };
 
   const load = useCallback(async () => {
+    try { setRules((await automationApi.list(workspace)).items); setRuleError(""); }
+    catch (failure) { setRuleError(errorText(failure)); }
+  }, [workspace]);
+  const loadRuns = useCallback(async () => {
+    const request = ++logRequest.current;
     try {
-      const [list, log] = await Promise.all([automationApi.list(workspace), automationApi.runs(workspace, runFilter)]);
-      setRules(list.items); setRuns(log.items); setError("");
-    } catch (failure) { setError(errorText(failure)); }
-  }, [workspace, runFilter]);
+      const log = await automationApi.runs(workspace, filter);
+      if (request === logRequest.current) { setRuns(log.items); setRunsFor(filter); setLogError(undefined); }
+    } catch (failure) {
+      if (request === logRequest.current) setLogError({ filter, message: errorText(failure) });
+    }
+  }, [workspace, filter]);
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    if (activeTab !== "logs") return;
+    void loadRuns();
+    return () => { logRequest.current++; };
+  }, [activeTab, loadRuns]);
   const [interval, setIntervalSeconds] = useState(30);
   const [loading, setLoading] = useState(false);
-  const refresh = useCallback(async () => { setLoading(true); try { await load(); } finally { setLoading(false); } }, [load]);
+  const refresh = useCallback(async () => { setLoading(true); try { await Promise.all([load(), ...(activeTab === "logs" ? [loadRuns()] : [])]); } finally { setLoading(false); } }, [activeTab, load, loadRuns]);
+  const ruleHref = (id: string) => {
+    const query = new URLSearchParams(location.search);
+    query.delete("at");
+    query.delete("run_rule");
+    if (id) query.set("rule", id); else query.delete("rule");
+    return `${location.pathname}?${query}`;
+  };
+  const openRule = (event: MouseEvent<HTMLAnchorElement>, id: string) => {
+    if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    history.pushState({}, "", ruleHref(id));
+    announce();
+  };
+  const selectedRule = rules?.find(rule => rule.id === ruleId);
   const remaining = useAutoRefresh(interval, refresh);
   useEffect(() => {
     if (!permissions.has("notifications.read")) return;
@@ -304,61 +344,83 @@ export function AutomationView({ workspace, permissions, assignees, iterations, 
   const draft = async () => {
     const text = sentence.trim();
     if (!text) return;
-    setDrafting(true); setError("");
+    setDrafting(true); setDraftError("");
     try {
       const result = await automationApi.draft(workspace, text);
+      setShowDraft(false);
       setEditing({ id: null, draft: result, value: { name: result.name, enabled: true, trigger: result.trigger ?? { type: "created" }, conditions: result.conditions, actions: result.actions, source_text: text } });
-    } catch (failure) { setError(errorText(failure)); } finally { setDrafting(false); }
+    } catch (failure) { setDraftError(errorText(failure)); } finally { setDrafting(false); }
   };
   const askAgent = async () => {
     const text = sentence.trim(), id = agent.split(":")[1];
     if (!text || !id) return;
-    setAsking(true); setError("");
+    setAsking(true); setAgentError("");
     try {
       await automationApi.draftByAgent(workspace, id, text);
       toast.success(at("agentStarted", { name: agents.find(a => a.id === id)?.name ?? "" }));
       setSentence("");
-    } catch (failure) { setError(errorText(failure)); } finally { setAsking(false); }
+    } catch (failure) { setAgentError(errorText(failure)); } finally { setAsking(false); }
   };
   const enable = async (rule: Rule, enabled: boolean) => {
     try { await automationApi.update(workspace, rule.id, { enabled }); await load(); } catch (failure) { setError(errorText(failure)); }
   };
 
-  return <div data-automation className="flex min-w-0 flex-col gap-4 pb-4">
+  return <Tabs value={activeTab} onValueChange={value => { setShowDraft(false); setTab(value); }} data-automation className="min-w-0 gap-4 pb-4">
+    <TabsList variant="line" aria-label={ct("nav.automation")} className="h-auto w-full justify-start border-b px-0 py-0">
+      <TabsTrigger value="rules" data-automation-tab="rules" className="min-h-11 flex-none px-3"><ListChecks aria-hidden="true" />{at("rules")}</TabsTrigger>
+      <TabsTrigger value="logs" data-automation-tab="logs" className="min-h-11 flex-none px-3"><ListOrdered aria-hidden="true" />{at("log")}</TabsTrigger>
+    </TabsList>
+    <TabsContent value="rules" className="min-w-0 space-y-4">
     <p className="text-sm text-muted-foreground">{at("intro")}</p>
     {error && <InlineAlert action={<RetryButton onClick={() => void load()} />} onDismiss={() => setError("")}>{error}</InlineAlert>}
-    {canEdit && <section aria-label={at("describe")} className="flex min-w-0 flex-col gap-2 rounded-md border p-3">
-      <label htmlFor="rule-sentence" className="text-sm font-medium">{at("describe")}</label>
-      <div className="flex min-w-0 flex-wrap gap-2">
-        <Input id="rule-sentence" placeholder={at("describePlaceholder")} className="min-h-11 min-w-0 flex-1 basis-64 sm:min-h-9" maxLength={2000} value={sentence} onChange={event => setSentence(event.target.value)} onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); void draft(); } }} />
-        <Button type="button" data-rule-draft className="min-h-11 sm:min-h-9" disabled={drafting || !sentence.trim()} onClick={() => void draft()}><Sparkles className="size-4" />{at("draft")}</Button>
-        <Button type="button" variant="outline" className="min-h-11 sm:min-h-9" onClick={() => setEditing({ id: null, draft: null, value: blank() })}><Plus className="size-4" />{at("new")}</Button>
-      </div>
-      <p className="text-xs text-muted-foreground">{at("describeHelp")}</p>
-      {canAskAgent && agents.length > 0 && <div data-rule-agent className="flex min-w-0 flex-wrap items-end gap-2 border-t pt-2">
-        <div className="min-w-0 flex-1 basis-48"><AssigneePicker id="rule-agent" label={at("agentPick")} placeholder={at("agentPick")} value={agent} options={agents} onChange={setAgent} /></div>
-        <Button type="button" variant="outline" className="min-h-11 sm:min-h-9" disabled={asking || !agent || !sentence.trim()} onClick={() => void askAgent()}><Bot className="size-4" />{at("agentDraft")}</Button>
-        <p className="basis-full text-xs text-muted-foreground">{at("agentHelp")}</p>
-      </div>}
-      {canAskAgent && agents.length === 0 && <p data-rule-agent-none className="border-t pt-2 text-xs text-muted-foreground">{at("agentNone")}</p>}
-    </section>}
-
-    <section aria-label={at("rules")} className="flex min-w-0 flex-col gap-2">
-      <h2 className="text-base font-semibold">{at("rules")}</h2>
-      {rules && rules.length === 0 && <div className="rounded-md border p-6"><EmptyState>{at("empty")}</EmptyState></div>}
-      <ul className="flex min-w-0 flex-col gap-2">
-        {(rules ?? []).map(rule => <li key={rule.id} data-rule={rule.id} className="flex min-w-0 flex-col gap-2 rounded-md border p-3 sm:flex-row sm:items-start">
-          <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <span className="min-w-0 break-words font-medium">{rule.name}</span>
-              {rule.proposed ? <span data-rule-proposed className="rounded-full border border-amber-500/70 px-2 text-xs text-amber-700 dark:text-amber-400">{at("proposed")}</span>
-                : !rule.enabled && <span className="rounded-full border px-2 text-xs text-muted-foreground">{at("disabled")}</span>}
-              {rule.actions.some(a => a.type === "hand_to_agent") && <Bot className="size-4 text-primary" aria-label={at("action.hand_to_agent")} />}
+    {ruleId && <a data-rule-back href={ruleHref("")} onClick={event => openRule(event, "")} className="inline-flex min-h-11 self-start items-center text-sm text-primary hover:underline">← {at("rules")}</a>}
+    <header className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+      <h2 className="min-w-0 break-words text-xl font-semibold">{selectedRule?.name ?? at("rules")}</h2>
+      {canEdit && !ruleId && <div className="flex flex-wrap gap-2">
+        <WritingPopover label={at("describe")} open={showDraft} onOpenChange={setShowDraft} wide contentAttrs={{ "data-rule-composer": true }} trigger={
+          <Button type="button" variant="outline" className="min-h-11" data-open-rule-draft><Sparkles className="size-4" aria-hidden="true" />{at("describe")}</Button>
+        }>
+            <div className="flex min-w-0 items-center justify-between gap-2">
+              <label htmlFor="rule-sentence" className="text-sm font-medium">{at("describe")}</label>
+              {canAskAgent && <AgentWritingPopover label={at("agentDraft")}>
+                {agents.length ? <>
+                  <p className="text-sm text-muted-foreground">{at("agentHelp")}</p>
+                  <AssigneePicker id="rule-agent" label={at("agentPick")} placeholder={at("agentPick")} value={agent} options={agents} disabled={asking} onChange={setAgent} />
+                  <Button type="button" disabled={asking || !agent || !sentence.trim()} onClick={() => void askAgent()}><Bot className="size-4" />{at("agentDraft")}</Button>
+                  {agentError && <InlineAlert>{agentError}</InlineAlert>}
+                </> : <p className="text-sm text-muted-foreground">{at("agentNone")}</p>}
+              </AgentWritingPopover>}
             </div>
-            <p className="min-w-0 break-words text-sm"><span className="font-medium">{at("when")}</span> {triggerText(rule.trigger)}
-              {conditionTexts(rule.conditions, names).length > 0 && <> · <span className="font-medium">{at("if")}</span> {conditionTexts(rule.conditions, names).join(", ")}</>}
-              {" · "}<span className="font-medium">{at("then")}</span> {rule.actions.map(a => actionText(a, names)).join(" → ")}</p>
+            <div className="flex min-w-0 flex-wrap gap-2">
+              <Input id="rule-sentence" placeholder={at("describePlaceholder")} className="min-h-11 min-w-0 flex-1 basis-64" maxLength={2000} value={sentence} onChange={event => setSentence(event.target.value)} onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing && !drafting) { event.preventDefault(); void draft(); } }} />
+              <Button type="button" data-rule-draft className="min-h-11" disabled={drafting || !sentence.trim()} onClick={() => void draft()}>{at("draft")}</Button>
+            </div>
+            <p className="text-xs text-muted-foreground">{at("describeHelp")}</p>
+              {draftError && <InlineAlert onDismiss={() => setDraftError("")}>{draftError}</InlineAlert>}
+        </WritingPopover>
+        <Button type="button" onClick={() => setEditing({ id: null, draft: null, value: blank() })}><Plus className="size-4" />{at("new")}</Button>
+      </div>}
+    </header>
+    {ruleError && <InlineAlert action={<RetryButton onClick={() => void load()} />}>{ruleError}</InlineAlert>}
+
+    <section aria-label={at("rules")} className="flex min-w-0 flex-col gap-2" {...(ruleId ? { "data-rule-detail": "" } : {})}>
+      {!rules && !ruleError && <LoadingSkeleton />}
+      {rules && !ruleId && rules.length === 0 && <div className="rounded-md border p-6"><EmptyState>{at(canEdit ? "empty" : "emptyRead")}</EmptyState></div>}
+      {rules && ruleId && !selectedRule && <InlineAlert>{at("missingRule")}</InlineAlert>}
+      <ul className="min-w-0 divide-y overflow-hidden rounded-lg border bg-card empty:hidden">
+        {(ruleId ? (selectedRule ? [selectedRule] : []) : (rules ?? [])).map(rule => <li key={rule.id} data-rule={rule.id} className="flex min-w-0 flex-col gap-3 p-4 sm:flex-row sm:items-start">
+          <div className="flex min-w-0 flex-1 flex-col gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              {!ruleId && <a href={ruleHref(rule.id)} onClick={event => openRule(event, rule.id)} className="inline-flex min-h-11 items-center break-words font-semibold text-primary hover:underline">{rule.name}</a>}
+              <span data-rule-proposed={rule.proposed || undefined} className="rounded-full border px-2 py-0.5 text-xs text-muted-foreground">{at(rule.proposed ? "proposed" : rule.enabled ? "enabled" : "disabled")}</span>
+            </div>
+            <dl className={`grid min-w-0 gap-2 text-sm ${ruleId ? "" : "lg:grid-cols-3"}`}>
+              <div className="min-w-0 break-words"><dt className="text-xs font-medium text-muted-foreground">{at("when")}</dt><dd>{triggerText(rule.trigger)}</dd></div>
+              <div className="min-w-0 break-words"><dt className="text-xs font-medium text-muted-foreground">{at("if")}</dt><dd>{conditionTexts(rule.conditions, names).join(" · ") || "—"}</dd></div>
+              <div className="min-w-0 break-words"><dt className="text-xs font-medium text-muted-foreground">{at("then")}</dt><dd>{ruleId ? <ol className="list-decimal space-y-1 ps-5">{rule.actions.map((action, index) => <li key={index}>{actionText(action, names)}</li>)}</ol> : rule.actions.map(action => actionText(action, names)).join(" → ")}</dd></div>
+            </dl>
             <p className="text-xs text-muted-foreground">{at("runsAs", { name: rule.runs_as_name ?? rule.runs_as })}</p>
+            {ruleId && rule.source_text && <p className="whitespace-pre-wrap break-words border-t pt-2 text-sm text-muted-foreground">{rule.source_text}</p>}
           </div>
           {canEdit && <div className="flex shrink-0 items-center gap-1">
             <Switch aria-label={at("enabled")} checked={rule.enabled} onCheckedChange={enabled => void enable(rule, enabled)} />
@@ -374,16 +436,19 @@ export function AutomationView({ workspace, permissions, assignees, iterations, 
       </ul>
     </section>
 
-    <section aria-label={at("log")} data-rule-log className="flex min-w-0 flex-col gap-2">
+    </TabsContent>
+    <TabsContent value="logs" className="min-w-0">
+    {activeTab === "logs" && <section aria-label={at("log")} data-rule-log className="flex min-w-0 flex-col gap-3">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <h2 className="mr-auto text-base font-semibold">{at("log")}</h2>
-        <select aria-label={at("rules")} className={`${select} sm:w-56`} value={runFilter} onChange={event => setRunFilter(event.target.value)}>
+        <select aria-label={at("rules")} className={`${select} sm:w-56`} value={filter} onChange={event => setFilter(event.target.value)}>
           <option value="">{at("allRules")}</option>
           {(rules ?? []).map(rule => <option key={rule.id} value={rule.id}>{rule.name}</option>)}
         </select>
         <RefreshControl loading={loading} interval={interval} remaining={remaining} onRefresh={() => void refresh()} onIntervalChange={setIntervalSeconds} />
       </div>
-      {runs.length === 0 ? <p className="text-sm text-muted-foreground">{at("logEmpty")}</p> : <ul className="flex min-w-0 flex-col divide-y rounded-md border">
+      {logError?.filter === filter && <InlineAlert action={<RetryButton onClick={() => void loadRuns()} />}>{logError.message}</InlineAlert>}
+      {runsFor !== filter ? (logError?.filter !== filter && <LoadingSkeleton />) : runs.length === 0 ? <p className="text-sm text-muted-foreground">{at("logEmpty")}</p> : <ul className="flex min-w-0 flex-col divide-y rounded-md border">
         {runs.map(run => <li key={run.id} data-run={run.result} className="flex min-w-0 flex-col gap-1 p-3 text-sm sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
           <time className="shrink-0 text-muted-foreground">{formatDate(run.created_at, timezone)}</time>
           <span className={`shrink-0 rounded-full border px-2 text-xs ${run.result === "failed" ? "border-destructive text-destructive" : run.result === "skipped" ? "text-muted-foreground" : "border-emerald-600 text-emerald-700 dark:text-emerald-400"}`}>{at(`result.${run.result}`)}</span>
@@ -393,7 +458,8 @@ export function AutomationView({ workspace, permissions, assignees, iterations, 
           {run.error && <span className="min-w-0 basis-full break-words text-destructive">{run.error}</span>}
         </li>)}
       </ul>}
-    </section>
+    </section>}
+    </TabsContent>
 
     {editing && <RuleEditor
       initial={editing.value}
@@ -414,5 +480,5 @@ export function AutomationView({ workspace, permissions, assignees, iterations, 
       await automationApi.remove(workspace, deleting.id);
       await load();
     }} />}
-  </div>;
+  </Tabs>;
 }

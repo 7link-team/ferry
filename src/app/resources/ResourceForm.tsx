@@ -7,7 +7,7 @@ import { TemplateChooserDialog } from "./TemplateChooserDialog";
 import { LoadingSkeleton } from "../../shared/ui/loading-skeleton";
 import { AutoField,AutoFields,AutoForm,FieldControl,selectDisplay } from "../../shared/forms/auto-form";
 import { EditorFormActionsContext, FormActions } from "../../shared/forms/auto-form/form-actions";
-import { workflowText, commonText,configText,optionText,useCommonTranslation } from "../../shared/i18n/i18n";
+import { pipelineConvertText, workflowText, commonText,configText,optionText,useCommonTranslation } from "../../shared/i18n/i18n";
 /**
  * The one form implementation, in three modes driven by the route:
  *
@@ -22,16 +22,16 @@ import { workflowText, commonText,configText,optionText,useCommonTranslation } f
  * set (§8 of the design doc).
  */
 import { cn } from "cn";
-import { ArrowLeft,Copy,Download,Loader2,Pencil,Play,Save,SlidersHorizontal,Upload } from "lucide-react";
+import { ArrowLeft,Copy,Download,FileInput,FileOutput,Loader2,Pencil,Play,Save,SlidersHorizontal,Upload,X } from "lucide-react";
 import { Dialog } from "radix-ui";
-import { useCallback,useEffect,useId,useRef,useState,type ReactNode } from "react";
+import { lazy,Suspense,useCallback,useEffect,useId,useRef,useState,type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
 import { ApplicationTemplateEditor } from "../../features/templates/ApplicationTemplateEditor";
 import { ActionNotification } from "../../features/notifications/ActionNotification";
 import { ActionsEditor } from "../../features/pipelines/ActionsEditor";
 import { findItem } from "../nav";
-import { WorkflowKindChoice } from "../../features/workflows/WorkflowKindChoice";
+import { WorkflowKindChoice, type WorkflowKind } from "../../features/workflows/WorkflowKindChoice";
 import { createWorkflowDraftAssets, uploadWorkflowDraftAssets, WorkflowDraftAssetsContext } from "../../features/workflows/WorkflowAssets";
 import { patchTemplateWorkflow, templateWorkflow } from "../../features/templates/workflow";
 import { CronEditor } from "../../features/scheduling/CronEditor";
@@ -50,6 +50,9 @@ import { RepositorySource } from "../pages/RepositorySource";
 import { RunnerConnection } from "../pages/RunnerConnection";
 import { href,navigate,parse,replacePath,safeLoginRedirect,useRoute } from "../router";
 import { InlineAlert } from "../../shared/ui/inline-alert";
+
+const PipelineImportDialog = lazy(() => import("../../features/pipelines/PipelineConvertDialogs").then(module => ({ default: module.PipelineImportDialog })));
+const PipelineExportDialog = lazy(() => import("../../features/pipelines/PipelineConvertDialogs").then(module => ({ default: module.PipelineExportDialog })));
 
 /** The side-menu group last opened in each grouped form during this session. */
 
@@ -102,6 +105,7 @@ export function ResourceForm<T extends Record<string, unknown>>({
   showHeading = true,
   editHref,
   headerActions,
+  creationBackdrop,
   recordHeadingActions,
   detailActionsContainer,
   groupLinks,
@@ -124,6 +128,7 @@ export function ResourceForm<T extends Record<string, unknown>>({
   showHeading?: boolean;
   editHref?: string;
   headerActions?: ReactNode;
+  creationBackdrop?: ReactNode;
   recordHeadingActions?: ReactNode;
   detailActionsContainer?: HTMLElement | null;
   groupLinks?: ReactNode;
@@ -141,6 +146,15 @@ export function ResourceForm<T extends Record<string, unknown>>({
   const route = createInPlace ? { ...pageRoute, mode: "new" as const } : editInPlace ? { ...pageRoute, mode: "edit" as const } : pageRoute;
   const creating = route.mode === "new";
   const copyId = !creating || !cloneable(config) ? null : createInPlace ? cloneFrom ?? null : new URLSearchParams(location.search).get("copy");
+  const pipeline = config.resource === "pipelines";
+  const guidedCreate = creating && !createInPlace && !copyId && (pipeline || config.resource === "workflows");
+  const currentKind: WorkflowKind = pipeline ? "actions" : "nodes";
+  const [linkedTemplate, setLinkedTemplate] = useState(() => guidedCreate && config.generator ? new URLSearchParams(location.search).get("template") ?? "" : "");
+  const [kind, setKind] = useState<WorkflowKind>(currentKind);
+  const [creationStep, setCreationStep] = useState<"kind" | "source" | "editor">(() => guidedCreate ? "source" : "editor");
+  const [platformImport, setPlatformImport] = useState(false);
+  const [platformExport, setPlatformExport] = useState<string>();
+  const [globalSettingsTarget, setGlobalSettingsTarget] = useState<HTMLDivElement | null>(null);
   const [secretsLeft, setSecretsLeft] = useState(false);
   const baseBlankDraft = creating && !createInPlace && config.resource === "alert-rules" && new URLSearchParams(location.search).get("target_kind") === "host"
     ? { ...config.blank, target_kind: "host", target_ref: new URLSearchParams(location.search).get("target_ref") ?? "" } as Partial<T>
@@ -179,7 +193,14 @@ export function ResourceForm<T extends Record<string, unknown>>({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [group, setGroup] = useQueryValue("section", "");
   const [formTab, setFormTab] = useQueryValue("form_tab", "");
-  const [templateDialog, setTemplateDialog] = useState<"start" | "import" | "export" | null>(() => config.generator && creating && !copyId ? "start" : null);
+  const [templateDialog, setTemplateDialog] = useState<"start" | "import" | "export" | null>(() => linkedTemplate && permissions.has(`${config.resource}.create`) ? "import" : config.generator && creating && !copyId && !guidedCreate ? "start" : null);
+  const [chooserBusy, setChooserBusy] = useState(false);
+  const creationPanel = useRef<HTMLElement>(null);
+  const creationContent = templateDialog === "import" ? "template" : platformImport ? "platform" : creationStep;
+  useEffect(() => {
+    const panel = creationPanel.current;
+    if (panel) { panel.scrollTop = 0; panel.focus({ preventScroll: true }); }
+  }, [creationContent]);
   const [templateName, setTemplateName] = useState("");
   const [templateDescription, setTemplateDescription] = useState("");
   const [templateBusy, setTemplateBusy] = useState(false);
@@ -197,7 +218,7 @@ export function ResourceForm<T extends Record<string, unknown>>({
 
   useUpdateGuard(() => loading || saving || (workspace === "_account" && (!scrollRef.current ||
     Array.from(scrollRef.current.querySelectorAll<HTMLInputElement>("input[name]")).some(input =>
-      ["name", "email", "new_password", "current_password"].includes(input.name) && input.value !== String(draft[input.name] ?? "")))) || templateBusy || !!templateDialog || !!pendingAction || !!pendingDelete ||
+      ["name", "email", "new_password", "current_password"].includes(input.name) && input.value !== String(draft[input.name] ?? "")))) || templateBusy || !!templateDialog || platformImport || !!pendingAction || !!pendingDelete ||
     !!pendingWorkflow || !!error || (!readOnly && (optionsBlocked || JSON.stringify(draft) !== JSON.stringify(baseline.current))),
     workspace === "_account" && config.resource === "profile" && /^\/(?:[a-z]{2}-[A-Z]{2}\/)?account\/?$/.test(location.pathname));
 
@@ -261,7 +282,7 @@ export function ResourceForm<T extends Record<string, unknown>>({
       asText={readOnly}
       framedReadOnly={config.sectionAppearance === "configuration"}
       fillHeight={workspaceEditor && (["actions-editor", "actions-template-editor"].includes(field.type) || config.editor?.field === field.key)}
-      {...(workspaceEditor ? { editorMode, onEditorModeChange: setEditorMode } : {})}
+      {...(workspaceEditor ? { editorMode, onEditorModeChange: setEditorMode, globalSettingsTarget } : {})}
       onChange={(value) => setDraft((d) => ({
         ...d,
         ...Object.fromEntries((field.resetOnChange ?? []).map((key) => [key, Array.isArray(d[key]) || Array.isArray(config.blank[key]) ? [] : ""])),
@@ -376,13 +397,72 @@ export function ResourceForm<T extends Record<string, unknown>>({
 
   const templateChooser = config.generator && (templateDialog === "start" || templateDialog === "import") && <TemplateChooserDialog
     config={config.generator} allowBlank={templateDialog === "start"}
-    presentation={templatePresentation} {...(onSelectTemplate ? { onSelectTemplate } : {})}
+    presentation={guidedCreate ? "embedded" : templatePresentation} {...(onSelectTemplate ? { onSelectTemplate } : {})}
+    {...(guidedCreate ? { initialTemplateId: linkedTemplate, onBusyChange: setChooserBusy } : {})}
     onBlank={() => setTemplateDialog(null)}
-    onCancel={() => { const initial = templateDialog === "start"; setTemplateDialog(null); if (initial) { if (onCancel) onCancel(); else replacePath(backToList); } }}
-    onGenerated={value => { setDraft(d => ({ ...d, ...value })); setTemplateDialog(null); }}
+    onCancel={() => { const initial = templateDialog === "start"; setTemplateDialog(null); if (guidedCreate) setLinkedTemplate(""); if (initial) { if (onCancel) onCancel(); else replacePath(backToList); } }}
+    onGenerated={value => { setDraft(d => ({ ...d, ...value })); setTemplateDialog(null); if (guidedCreate) setCreationStep("editor"); }}
     validate={(fields, values) => !incompleteFields(fields, values)}
     renderParameter={(field, value, onChange, busy) => <Field field={field} value={value} readOnly={busy} asText={false} stored={false} creating draft={{ [field.key]: value }} permissions={new Set<string>()} reportOptions={() => {}} onChange={onChange} />}
   />;
+  const allowedKind = (value: WorkflowKind) => permissions.has(`${value === "actions" ? "pipelines" : "workflows"}.create`);
+  const exportControl = pipeline && !creating && !!route.id && String(baseline.current.id ?? "") === route.id && permissions.has("pipelines.read") && typeof baseline.current.definition === "string" && baseline.current.definition.trim() && <Button type="button" variant="ghost" size="sm" className="min-h-11" onClick={() => setPlatformExport(String(baseline.current.definition))}><FileOutput aria-hidden="true" />{pipelineConvertText("export")}</Button>;
+  const exportDialog = platformExport && <Suspense fallback={null}><PipelineExportDialog definition={platformExport} onClose={() => setPlatformExport(undefined)} /></Suspense>;
+  if (guidedCreate && creationStep !== "editor") {
+    const canChooseSource = allowedKind(currentKind);
+    const step = canChooseSource ? creationStep : "kind";
+    const importing = step === "source" && (templateDialog === "import" || platformImport);
+    const labels = { kind: workflowText("workflowKind"), source: commonText("form.startTitle") };
+    const backToSource = () => { setTemplateDialog(null); setLinkedTemplate(""); setPlatformImport(false); };
+    const close = () => { if (onCancel) onCancel(); else replacePath(backToList); };
+    return <>
+      {creationBackdrop}
+      <Dialog.Root open onOpenChange={open => { if (!open && !chooserBusy) close(); }}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-50 bg-black/40" />
+          <Dialog.Content data-workflow-creation-dialog aria-describedby={undefined} onInteractOutside={event => event.preventDefault()}
+            onEscapeKeyDown={event => { if (chooserBusy || importing) { event.preventDefault(); if (!chooserBusy) backToSource(); } }}
+            className={cn("fixed left-1/2 top-1/2 z-50 flex max-h-[calc(100dvh-2rem)] min-h-0 -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-lg border bg-background shadow-lg", importing ? "h-[min(47rem,calc(100dvh-2rem))] w-[min(76rem,calc(100vw-2rem))]" : "w-[min(44rem,calc(100vw-2rem))]")}>
+            <header className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2 sm:px-5">
+              <Dialog.Title className="min-w-0 text-base font-semibold">{commonText("common.create")} · {workflowText(`kind.${currentKind}`)}</Dialog.Title>
+              <Dialog.Close asChild><Button disabled={chooserBusy} type="button" variant="ghost" size="icon" className="size-11 shrink-0" aria-label={commonText("common.close")}><X aria-hidden="true" /></Button></Dialog.Close>
+            </header>
+            <div className="grid min-h-0 min-w-0 flex-1 grid-rows-[auto_minmax(0,1fr)] md:grid-cols-[11rem_minmax(0,1fr)] md:grid-rows-1">
+              <nav aria-label={commonText("common.create")} className="grid grid-cols-2 items-start gap-1 border-b p-2 md:grid-cols-1 md:content-start md:border-b-0 md:border-e md:p-3">
+                {(["kind", "source"] as const).map((value, index) => <Button key={value} type="button" variant={step === value ? "secondary" : "ghost"} className="min-h-11 min-w-0 justify-start gap-2 whitespace-normal px-2 text-start" aria-label={labels[value]} aria-current={step === value ? "step" : undefined} disabled={chooserBusy || (value === "source" && (!canChooseSource || kind !== currentKind))} onClick={() => { if (importing) backToSource(); setCreationStep(value); }}>
+                  <span aria-hidden="true" className="flex size-6 shrink-0 items-center justify-center rounded-full border text-xs tabular-nums">{index + 1}</span>{labels[value]}
+                </Button>)}
+              </nav>
+              <section ref={creationPanel} tabIndex={-1} className="flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto overscroll-contain p-3 focus:outline-none sm:p-5" data-workflow-kind-step={step === "kind" ? true : undefined} data-workflow-source-step={step === "source" && !importing ? true : undefined}>
+                {!importing && <h2 className="text-lg font-semibold">{labels[step]}</h2>}
+                {step === "kind" ? <>
+                  <WorkflowKindChoice value={kind} allowed={allowedKind} choose={setKind} />
+                  <Button type="button" className="min-h-11 self-end" disabled={!allowedKind(kind)} onClick={() => {
+                    if (kind === currentKind) setCreationStep("source");
+                    else navigate({ workspace, group: "workflow", item: kind === "actions" ? "pipelines" : "workflows", mode: "new" }, {}, { replace: true });
+                  }}>{commonText("common.confirm")}</Button>
+                </> : importing ? templateChooser || <Suspense fallback={<LoadingSkeleton variant="inline" />}>
+                  <PipelineImportDialog forCreation presentation="embedded" onClose={backToSource} onApply={definition => {
+                    setDraft(d => ({ ...d, definition, executor_bindings: [], checkout_bindings: [], graph_layout: {} }));
+                    setCreationStep("editor");
+                  }} renderNotification={(inputs, onChange) => <ActionNotification workspace={workspace} inputs={inputs} readOnly={false} onChange={onChange} />} />
+                </Suspense> : <>
+                  <p className="text-sm text-muted-foreground">{workflowText(`kind.${currentKind}`)}</p>
+                  <div className="flex flex-wrap items-start gap-2">
+                    <Button type="button" className="min-h-11" disabled={!allowedKind(currentKind)} onClick={() => setCreationStep("editor")}>{commonText("form.startBlank")}</Button>
+                    {(config.generator || pipeline) && <div data-workflow-import-options className="flex min-w-0 max-w-full gap-2">
+                      {config.generator && <Button type="button" variant="outline" className="min-h-11 min-w-0 shrink whitespace-normal text-start" disabled={!allowedKind(currentKind)} onClick={() => setTemplateDialog("import")}><Download aria-hidden="true" />{commonText("form.importTemplate")}</Button>}
+                      {pipeline && <Button type="button" variant="outline" className="min-h-11 min-w-0 shrink whitespace-normal text-start" disabled={!allowedKind(currentKind)} onClick={() => setPlatformImport(true)}><FileInput aria-hidden="true" />{pipelineConvertText("import")}</Button>}
+                    </div>}
+                  </div>
+                </>}
+              </section>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+    </>;
+  }
   if (templatePresentation === "page" && templateChooser) return <div className="min-w-0 pb-6">{templateChooser}</div>;
   if (workspaceEditor) {
     const fields = config.sections.flatMap(section => section.fields).filter(field => !field.when || field.when(draft));
@@ -402,7 +482,8 @@ export function ResourceForm<T extends Record<string, unknown>>({
           <Button type="button" role="tab" aria-selected={editorMode === "visual"} variant={editorMode === "visual" ? "secondary" : "ghost"} size="sm" onClick={() => setEditorMode("visual")}>{commonText("form.visual")}</Button>
           <Button type="button" role="tab" aria-selected={editorMode === "yaml"} variant={editorMode === "yaml" ? "secondary" : "ghost"} size="sm" onClick={() => setEditorMode("yaml")}>{workflowText("advancedYaml")}</Button>
         </div>}
-        {config.generator && <Button type="button" variant="ghost" size="sm" onClick={() => setTemplateDialog("import")}><Download />{commonText("form.importTemplate")}</Button>}
+        {!guidedCreate && templateWorkspace && config.generator && <Button type="button" variant="ghost" size="sm" onClick={() => setTemplateDialog("import")}><Download />{commonText("form.importTemplate")}</Button>}
+        {exportControl}
         {!templateWorkspace && permissions.has("pipeline-templates.create") && <Button type="button" variant="ghost" size="sm" onClick={() => { setTemplateError(""); setTemplateDialog("export"); }}><Upload />{commonText("form.saveAsTemplate")}</Button>}
         <div className="ml-auto flex gap-2">
       <FormActions placement="toolbar">
@@ -414,17 +495,19 @@ export function ResourceForm<T extends Record<string, unknown>>({
           {headerActions}
         </div>
       </header>
-      {["pipelines", "workflows", "pipeline-templates"].includes(config.resource) && <WorkflowKindChoice value={config.resource === "workflows" || (templateWorkspace && !!config.editor) ? "nodes" : "actions"} creating={creating && !templateWorkspace} dirty={JSON.stringify(draft) !== JSON.stringify(blankDraft)} allowed={kind => permissions.has(`${kind === "actions" ? "pipelines" : "workflows"}.create`)} choose={kind => navigate({ workspace, group: "workflow", item: kind === "actions" ? "pipelines" : "workflows", mode: "new" }, {})} />}
       <main className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 py-3 sm:px-4">
         {error && <p role="alert" className="mb-3 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
         {settingsOpen && <div className="mb-3 space-y-4 border-b pb-3">
+            {(pipeline || templateWorkspace) && <h2 className="mb-2 text-sm font-semibold">{commonText("common.basic")}</h2>}
             <div className="grid gap-4 sm:grid-cols-2">{settings.map(renderField)}</div>
+            {(pipeline || templateWorkspace) && <div ref={setGlobalSettingsTarget} />}
         </div>}
         {editor && <div className="flex min-h-0 flex-1 flex-col">{renderField(editor)}</div>}
       </main>
 
       {pendingAction && <ResourceActionDialog action={pendingAction} row={pendingActionRow!} workspace={workspace} permissions={permissions} onClose={closeAction} onDone={() => setPendingAction(undefined)} />}
       {templateChooser}
+      {exportDialog}
       <Dialog.Root open={templateDialog === "export"} onOpenChange={open => { if (!open && !templateBusy) setTemplateDialog(null); }}><Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-black/40" />
         <Dialog.Content className="fixed left-1/2 top-1/2 z-50 max-h-[90dvh] w-[min(36rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 dialog-shell rounded-lg border bg-background p-6 shadow-lg">
@@ -460,14 +543,16 @@ export function ResourceForm<T extends Record<string, unknown>>({
   const actionsInHeading = showRecordHeading || showSectionHeading || detailActionsContainer !== undefined;
   const showDetailActions = !groupContent && readOnly && showViewNavigation && !!route.id;
   const detailEditHref = !protectedRow && canEdit ? editHref ?? href({ ...route, mode: "edit" }, {}) : undefined;
-  const headingActions = actionsInHeading && showDetailActions && (canClone || detailEditHref) && <>
+  const headingActions = actionsInHeading && showDetailActions && (canClone || detailEditHref || exportControl) && <>
+    {exportControl}
     {canClone && <ResourceHeadingLink href={href({ ...route, mode: "new" }, { copy: route.id! })}
       label={commonText("common.clone")} icon={<Copy aria-hidden="true" />} />}
     {detailEditHref && <ResourceHeadingLink href={detailEditHref}
       label={commonText("common.edit")} icon={<Pencil aria-hidden="true" />} />}
   </>;
   const formActions = <>
-      {!actionsInHeading && showDetailActions && (cloneButton || detailEditHref) && <FormActions>
+      {!actionsInHeading && showDetailActions && (cloneButton || detailEditHref || exportControl) && <FormActions>
+        {exportControl}
         {cloneButton}
         {detailEditHref && <Button asChild><a href={detailEditHref}>{commonText("common.edit")}</a></Button>}
       </FormActions>}
@@ -486,6 +571,7 @@ export function ResourceForm<T extends Record<string, unknown>>({
       </FormActions>}
   </>;
   const formContent = <>
+      {exportDialog}
       {detailActionsContainer && headingActions && createPortal(headingActions, detailActionsContainer)}
       {showRecordHeading && <ResourceHeading name={recordName} actions={recordHeadingActions ?? headingActions} />}
       {hostConnectionTabs}
@@ -506,7 +592,7 @@ export function ResourceForm<T extends Record<string, unknown>>({
         finally { setSaving(false); }
       }} />}
       {templateChooser}
-      {creating && config.generator && canEdit && <div className="flex justify-end"><Button type="button" variant="outline" onClick={() => setTemplateDialog("import")}><Download />{commonText("form.selectTemplate")}</Button></div>}
+      {!guidedCreate && creating && config.generator && canEdit && <div className="flex justify-end"><Button type="button" variant="outline" onClick={() => setTemplateDialog("import")}><Download />{commonText("form.selectTemplate")}</Button></div>}
 
       {(() => {
       const primarySection = config.sections.findIndex(section => section.fields.some(field => !field.when || field.when(draft)));
@@ -619,6 +705,7 @@ function Field<T>({
   fillHeight = false,
   editorMode,
   onEditorModeChange,
+  globalSettingsTarget,
 }: {
   field: FormField<T>;
   workspace?: string;
@@ -635,6 +722,7 @@ function Field<T>({
   fillHeight?: boolean;
   editorMode?: "visual" | "yaml";
   onEditorModeChange?: (mode: "visual" | "yaml") => void;
+  globalSettingsTarget?: HTMLElement | null;
 }) {
   useCommonTranslation();
   let field = { ...configuredField, required: !asText && !!(typeof configuredField.required === "function" ? configuredField.required(draft) : configuredField.required) };
@@ -698,7 +786,7 @@ function Field<T>({
   if (field.type === "actions-editor" || field.type === "actions-template-editor") {
     const editorDraft = envelope ? { ...envelope, definition: envelope.workflow } : draft;
     const change = (patch: Record<string, unknown>) => onChange(envelope ? patchTemplateWorkflow(envelope, patch) : patch);
-    return <div className={cn("min-w-0 sm:col-span-2", fillHeight && "flex min-h-0 flex-1 flex-col")}><ActionsEditor renderNotification={(inputs, onChange) => <ActionNotification workspace={workspace!} inputs={inputs} readOnly={readOnly} onChange={onChange} />} draft={editorDraft} options={options} readOnly={readOnly} fillHeight={fillHeight} requireExecutorBinding={!envelope} {...(editorMode && onEditorModeChange ? { mode: editorMode, onModeChange: onEditorModeChange } : {})} onChange={change} onValidityChange={reportManifest} renderCheckoutBatch={jobId=><PipelineRepositories canCreateConnection={permissions.has("repositories.create")} key={jobId} workspace={workspace!} draft={editorDraft} jobId={jobId} readOnly={readOnly} onChange={change}/>} renderCheckout={(jobId,stepIndex)=><PipelineRepository canCreateConnection={permissions.has("repositories.create")} key={`${jobId}:${stepIndex}`} workspace={workspace!} draft={editorDraft} jobId={jobId} stepIndex={stepIndex} readOnly={readOnly} onChange={change} onValidityChange={reportCheckout}/>}/></div>;
+    return <div className={cn("min-w-0 sm:col-span-2", fillHeight && "flex min-h-0 flex-1 flex-col")}><ActionsEditor globalSettingsTarget={globalSettingsTarget ?? null} renderNotification={(inputs, onChange) => <ActionNotification workspace={workspace!} inputs={inputs} readOnly={readOnly} onChange={onChange} />} draft={editorDraft} options={options} readOnly={readOnly} fillHeight={fillHeight} requireExecutorBinding={!envelope} {...(editorMode && onEditorModeChange ? { mode: editorMode, onModeChange: onEditorModeChange } : {})} onChange={change} onValidityChange={reportManifest} renderCheckoutBatch={jobId=><PipelineRepositories canCreateConnection={permissions.has("repositories.create")} key={jobId} workspace={workspace!} draft={editorDraft} jobId={jobId} readOnly={readOnly} onChange={change}/>} renderCheckout={(jobId,stepIndex)=><PipelineRepository canCreateConnection={permissions.has("repositories.create")} key={`${jobId}:${stepIndex}`} workspace={workspace!} draft={editorDraft} jobId={jobId} stepIndex={stepIndex} readOnly={readOnly} onChange={change} onValidityChange={reportCheckout}/>}/></div>;
   }
   if (field.type === "marketplace-repository") return <div className="min-w-0 sm:col-span-2"><MarketplaceRepository canCreateConnection={permissions.has("repositories.create")} workspace={workspace} draft={draft} options={options} readOnly={readOnly} onChange={onChange} onValidityChange={reportManifest} /></div>;
 

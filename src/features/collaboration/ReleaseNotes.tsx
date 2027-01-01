@@ -2,7 +2,9 @@ import { Bot, FileText } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { errorText } from "../../shared/api/api";
+import { InlineAlert } from "../../shared/ui/inline-alert";
 import { Button } from "../../shared/ui/button";
+import { AgentWritingPopover } from "./AgentWritingPopover";
 import { AssigneePicker } from "./AssigneePicker";
 import { collaborationApi } from "./api";
 import { MarkdownField } from "./MarkdownField";
@@ -29,6 +31,7 @@ export function ReleaseNotes({ workspace, milestone, value, editable, canRun, on
   const [armed, setArmed] = useState(false);
   const [agents, setAgents] = useState<Assignee[]>([]);
   const [agent, setAgent] = useState("");
+  const [agentError, setAgentError] = useState("");
   useEffect(() => {
     if (!editable || !canRun) return;
     let live = true;
@@ -46,12 +49,12 @@ export function ReleaseNotes({ workspace, milestone, value, editable, canRun, on
   const handOver = async () => {
     const id = agent.split(":")[1];
     if (!id) return;
-    setBusy(true);
+    setBusy(true); setAgentError("");
     try {
       await collaborationApi.releaseByAgent(workspace, milestone, id);
       toast.success(ct("plan.releaseAgentStarted", { name: agents.find(a => a.id === id)?.name ?? "" }));
       setAgent("");
-    } catch (failure) { onError(errorText(failure)); }
+    } catch (failure) { setAgentError(errorText(failure)); }
     finally { setBusy(false); }
   };
 
@@ -61,16 +64,17 @@ export function ReleaseNotes({ workspace, milestone, value, editable, canRun, on
       {editable && <Button type="button" variant="outline" size="sm" className="min-h-11 sm:min-h-8" disabled={busy} onClick={() => void generate()} data-release-draft>
         <FileText className="size-4" />{armed ? ct("plan.releaseReplace") : ct("plan.releaseDraft")}
       </Button>}
+      {editable && canRun && !!agents.length && <AgentWritingPopover label={ct("plan.releaseAgent")}>
+        <div className="min-w-0">
+          <AssigneePicker id="plan-release-agent" label={ct("plan.releaseAgentPick")} placeholder={ct("plan.releaseAgentPick")} value={agent} options={agents} onChange={setAgent} />
+        </div>
+        <Button type="button" variant="outline" size="sm" className="min-h-11 sm:min-h-9" disabled={busy || !agent} onClick={() => void handOver()}>
+          <Bot className="size-4" />{ct("plan.releaseAgent")}
+        </Button>
+        {agentError && <InlineAlert>{agentError}</InlineAlert>}
+      </AgentWritingPopover>}
     </div>
     <p className="text-xs text-muted-foreground">{ct("plan.releaseHelp")}</p>
     <MarkdownField id="plan-release-notes" workspace={workspace} label={ct("plan.releaseNotes")} value={value} readOnly={!editable} maxLength={RELEASE_NOTES_LIMIT} minHeight="min-h-32" onChange={next => { setArmed(false); onChange(next); }} />
-    {editable && canRun && !!agents.length && <div className="flex min-w-0 flex-wrap items-center gap-2" data-release-agent>
-      <div className="min-w-0 flex-1 basis-48">
-        <AssigneePicker id="plan-release-agent" label={ct("plan.releaseAgentPick")} placeholder={ct("plan.releaseAgentPick")} value={agent} options={agents} onChange={setAgent} />
-      </div>
-      <Button type="button" variant="outline" size="sm" className="min-h-11 sm:min-h-9" disabled={busy || !agent} onClick={() => void handOver()}>
-        <Bot className="size-4" />{ct("plan.releaseAgent")}
-      </Button>
-    </div>}
   </section>;
 }

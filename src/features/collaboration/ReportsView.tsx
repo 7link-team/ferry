@@ -7,6 +7,7 @@ import { Button } from "../../shared/ui/button";
 import { InlineAlert, RetryButton } from "../../shared/ui/inline-alert";
 import { LoadingSkeleton } from "../../shared/ui/loading-skeleton";
 import { collaborationApi } from "./api";
+import { AgentWritingPopover } from "./AgentWritingPopover";
 import { AssigneePicker } from "./AssigneePicker";
 import { Standup } from "./Assist";
 import { addDays, daysBetween } from "./dates";
@@ -222,9 +223,10 @@ function Interpret({ workspace, report, iteration, assignees, conversationHref, 
       if (created) setHanded({ ...created, conversation: "" });
     } finally { setBusy(false); }
   };
-  return <Card title={ct("report.interpret")} help={ct("report.interpretHelp")} marker="interpret">
-    {!agents.length ? <p className="text-sm text-muted-foreground">{ct("report.noAgents")}</p> : <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center">
-      <div className="min-w-0 sm:w-64"><AssigneePicker id="report-agent" label={ct("report.pickAgent")} placeholder={ct("report.pickAgent")} value={agent} options={agents} onChange={setAgent} /></div>
+  return <AgentWritingPopover label={ct("report.interpret")}><div className="flex min-w-0 flex-col gap-3" data-interpret>
+    <p className="text-sm text-muted-foreground">{ct("report.interpretHelp")}</p>
+    {!agents.length ? <p className="text-sm text-muted-foreground">{ct("report.noAgents")}</p> : <div className="flex min-w-0 flex-col gap-2">
+      <div className="min-w-0"><AssigneePicker id="report-agent" label={ct("report.pickAgent")} placeholder={ct("report.pickAgent")} value={agent} options={agents} onChange={setAgent} /></div>
       <Button type="button" className="min-h-11 sm:min-h-9" disabled={!agent || busy} onClick={() => void go()}><Bot className="size-4" />{ct("report.interpretGo")}</Button>
     </div>}
     {error && <InlineAlert>{error}</InlineAlert>}
@@ -233,7 +235,7 @@ function Interpret({ workspace, report, iteration, assignees, conversationHref, 
       {handed.conversation && handed.conversation !== "0" && <a href={conversationHref(handed.conversation)} className="inline-flex min-h-11 items-center gap-1 text-primary underline-offset-2 hover:underline sm:min-h-8"><ExternalLink className="size-3.5" />{ct("report.openConversation")}</a>}
       <button type="button" onClick={() => openItem(handed.id)} className="min-h-11 text-primary underline-offset-2 hover:underline sm:min-h-8">{ct("report.openItem")}</button>
     </p>}
-  </Card>;
+  </div></AgentWritingPopover>;
 }
 
 /**
@@ -268,44 +270,60 @@ export function ReportsView({ workspace, permissions, today, iterations, assigne
   const canInterpret = ["collaboration.create", "collaboration.update", "conversations.run"].every(p => permissions.has(p));
   const cycleKind = kind === "task" || kind === "defect" ? kind : "all";
 
-  return <div className="flex min-w-0 flex-col gap-3 pb-4" data-reports>
-    <section aria-label={ct("filters")} className="grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
-      <select aria-label={ct("filter.range")} className={selectClass} value={custom ? "custom" : (PERIODS as readonly string[]).includes(period) ? period : "30"} onChange={event => setPeriod(event.target.value)}>
+  return <div className="mx-auto flex w-full min-w-0 max-w-screen-2xl flex-col gap-7 pb-8" data-reports>
+    <section aria-label={ct("filters")} className="flex min-w-0 flex-wrap items-end gap-3 border-b pb-4 [&_select]:min-h-11">
+      <label className="min-w-0 flex-1 space-y-1 text-sm sm:flex-none"><span className="font-medium">{ct("filter.range")}</span><select aria-label={ct("filter.range")} className={selectClass} value={custom ? "custom" : (PERIODS as readonly string[]).includes(period) ? period : "30"} onChange={event => setPeriod(event.target.value)}>
         {PERIODS.map(p => <option key={p} value={p}>{ct("report.lastDays", { count: Number(p) })}</option>)}
         <option value="custom">{ct("range.custom")}</option>
-      </select>
-      <select aria-label={ct("kind")} className={selectClass} value={kind} onChange={event => setKind(event.target.value)}>
+      </select></label>
+      <label className="min-w-0 flex-1 space-y-1 text-sm sm:flex-none"><span className="font-medium">{ct("kind")}</span><select aria-label={ct("kind")} className={selectClass} value={kind} onChange={event => setKind(event.target.value)}>
         <option value="">{ct("report.tasksAndDefects")}</option>
         <option value="task">{ct("kind.task")}</option>
         <option value="defect">{ct("kind.defect")}</option>
-      </select>
-      {custom && <div className="col-span-2 flex min-w-0 gap-2 sm:col-span-1">
+      </select></label>
+      {custom && <div className="grid w-full min-w-0 grid-cols-2 gap-2 sm:w-auto">
         <input type="date" aria-label={ct("range.from")} className={selectClass} value={from} max={to || undefined} onChange={event => setFrom(event.target.value)} />
         <input type="date" aria-label={ct("range.to")} className={selectClass} value={to} min={from || undefined} onChange={event => setTo(event.target.value)} />
       </div>}
-      {!valid && <p role="status" data-range-invalid className="col-span-2 self-center text-sm text-amber-700 sm:col-span-3 lg:col-span-5 dark:text-amber-400">{ct("report.rangeInvalid", { days: MAX_DAYS })}</p>}
+      {!valid && <p role="status" data-range-invalid className="basis-full text-sm text-amber-700 dark:text-amber-400">{ct("report.rangeInvalid", { days: MAX_DAYS })}</p>}
     </section>
     {error && <InlineAlert action={<RetryButton onClick={() => void load()} />}>{error}</InlineAlert>}
     {!data ? !error && <LoadingSkeleton variant="page" /> : <>
-      <Card title={ct("report.reading")} help={ct("report.readingHelp")} marker="summary">
-        <p className="text-sm whitespace-pre-line" data-summary-text>{data.summary}</p>
-        <div className="grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-          <Tile label={ct("report.finished")} value={String(data.totals.finished)} hint={ct("report.previous", { count: data.totals.previous.finished })} />
-          <Tile label={ct("report.created")} value={String(data.totals.created)} />
-          <Tile label={ct("report.open")} value={String(data.totals.open_after)} hint={ct("report.openBefore", { count: data.totals.open_before })} />
-          <Tile label={ct("report.wip")} value={String(data.totals.wip)} />
-          <Tile label={ct("report.defectsFound")} value={String(data.totals.defects_found)} hint={ct("report.previous", { count: data.totals.previous.defects_found })} />
-          <Tile label={ct("report.logged")} value={(data.totals.logged_minutes / 60).toFixed(1)} hint={ct("report.reference")} />
+      <section aria-label={ct("report.reading")} data-summary className="min-w-0 overflow-hidden rounded-xl border bg-card">
+        <header className="flex items-start justify-between gap-3 px-4 pt-4 sm:px-6 sm:pt-5">
+          <div className="min-w-0">
+            <h2 className="text-lg font-semibold sm:text-xl">{ct("report.reading")}</h2>
+            <p className="mt-1 text-sm tabular-nums text-muted-foreground">{data.from} – {data.to}</p>
+          </div>
+          {canInterpret && <Interpret workspace={workspace} report={data} iteration={sprint} assignees={assignees} conversationHref={conversationHref} openItem={openItem} />}
+        </header>
+        <dl data-key-metrics className="grid min-w-0 grid-cols-1 gap-px bg-border sm:grid-cols-3 [&>div]:min-w-0 [&>div]:bg-card [&>div]:px-4 [&>div]:py-4 sm:[&>div]:px-6">
+          <div><dt className="text-sm text-muted-foreground">{ct("report.finished")}</dt><dd className="break-words text-3xl font-semibold tabular-nums sm:text-4xl">{data.totals.finished}</dd><dd className="mt-1 text-xs text-muted-foreground">{ct("report.previous", { count: data.totals.previous.finished })}</dd></div>
+          <div><dt className="text-sm text-muted-foreground">{ct("report.created")}</dt><dd className="break-words text-3xl font-semibold tabular-nums sm:text-4xl">{data.totals.created}</dd></div>
+          <div><dt className="text-sm text-muted-foreground">{ct("report.open")}</dt><dd className="break-words text-3xl font-semibold tabular-nums sm:text-4xl">{data.totals.open_after}</dd><dd className="mt-1 text-xs text-muted-foreground">{ct("report.openBefore", { count: data.totals.open_before })}</dd></div>
+        </dl>
+        <div className="border-t bg-muted/35 px-4 py-4 sm:px-6">
+          <p className="break-words whitespace-pre-line text-sm leading-relaxed" data-summary-text>{data.summary}</p>
+          <dl className="mt-4 grid gap-3 text-sm sm:grid-cols-3 [&_dd]:mt-0.5 [&_dd]:font-medium [&_dd]:tabular-nums [&_dt]:text-xs [&_dt]:text-muted-foreground">
+            <div><dt>{ct("report.wip")}</dt><dd>{data.totals.wip}</dd></div>
+            <div><dt>{ct("report.defectsFound")}</dt><dd>{data.totals.defects_found} <span className="text-xs font-normal text-muted-foreground">· {ct("report.previous", { count: data.totals.previous.defects_found })}</span></dd></div>
+            <div><dt>{ct("report.logged")}</dt><dd>{(data.totals.logged_minutes / 60).toFixed(1)} <span className="text-xs font-normal text-muted-foreground">· {ct("report.reference")}</span></dd></div>
+          </dl>
         </div>
-      </Card>
-      {canInterpret && <Interpret workspace={workspace} report={data} iteration={sprint} assignees={assignees} conversationHref={conversationHref} openItem={openItem} />}
-      <div className="grid min-w-0 gap-3 lg:grid-cols-2">
-        <Card title={ct("report.velocity")} help={ct("report.velocityHelp")}><VelocityChart rows={data.velocity} /></Card>
-        <Card title={ct("report.flow")} help={ct("report.flowHelp")}><FlowChart days={data.flow} /></Card>
-      </div>
-      <Card title={ct("report.cycleTime")} help={ct("report.cycleHelp", { count: data.cycle_time[cycleKind].count })}><CycleChart data={data.cycle_time[cycleKind]} buckets={data.cycle_time.bucket_days} /></Card>
+      </section>
+      <section aria-label={ct("report.trends")} className="grid min-w-0 gap-3">
+        <h2 className="text-lg font-semibold">{ct("report.trends")}</h2>
+        <div className="grid min-w-0 gap-3 xl:grid-cols-2">
+          <Card title={ct("report.flow")} help={ct("report.flowHelp")} className="p-4 sm:p-5"><FlowChart days={data.flow} /></Card>
+          <Card title={ct("report.velocity")} help={ct("report.velocityHelp")} className="p-4 sm:p-5"><VelocityChart rows={data.velocity} /></Card>
+        </div>
+        <Card title={ct("report.cycleTime")} help={ct("report.cycleHelp", { count: data.cycle_time[cycleKind].count })} className="p-4 sm:p-5"><CycleChart data={data.cycle_time[cycleKind]} buckets={data.cycle_time.bucket_days} /></Card>
+      </section>
     </>}
     <IterationSection workspace={workspace} iterations={iterations} today={today} openItem={openItem} onLoaded={setSprint} />
-    <Standup workspace={workspace} permissions={permissions} iterations={iterations} today={today} assignees={assignees} conversationHref={conversationHref} openItem={openItem} />
+    <section aria-label={ct("report.tools")} className="min-w-0 space-y-3 border-t pt-5">
+      <h2 className="text-lg font-semibold">{ct("report.tools")}</h2>
+      <Standup workspace={workspace} permissions={permissions} iterations={iterations} today={today} assignees={assignees} conversationHref={conversationHref} openItem={openItem} />
+    </section>
   </div>;
 }

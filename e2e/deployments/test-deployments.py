@@ -300,6 +300,20 @@ RUN sed -i 's|http://archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu
                         return False
                     return True
                 eventually(removed)
+                # The manager can release an overlay subnet before a worker has
+                # removed its local copy. Do not hand the next fixture that subnet
+                # while an old stack task or network still exists on any node.
+                label='label=com.docker.stack.namespace='+stack
+                def clean():
+                    return all(
+                        not engine(['ps','-q','--filter',label],node).strip()
+                        and not engine(['network','ls','-q','--filter',label],node).strip()
+                        for node in swarm_nodes
+                    )
+                try:
+                    eventually(clean,120)
+                except AssertionError as error:
+                    raise AssertionError('Swarm stack cleanup did not converge on all nodes: '+stack) from error
             def daemon_ready(node):
                 state=json.loads(command(['docker','inspect',name+'-'+node]))[0]['State']
                 assert state['Running'], command(['docker','logs',name+'-'+node]).decode()
@@ -1074,6 +1088,15 @@ RUN sed -i 's|http://archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu
                                 peer_path.write_text('\n'.join(peer),encoding='utf8')
                                 report_log_tail(peer_path,'NATS '+kind+' '+node+'/'+container+' peer placement diagnostics')
                         if mode=='stack':
+                            network_format='{{.Name}} {{.ID}} {{.Driver}} {{.Scope}} {{json .IPAM.Config}}'
+                            output.append('### outer Swarm fixture network')
+                            capture(['docker','network','inspect','--format',network_format,name+'-swarm'])
+                            for node in swarm_nodes:
+                                output.append('### '+node+' Docker network allocations')
+                                prefix=['docker','exec',name+'-'+node,'/usr/bin/docker']
+                                networks=capture(prefix+['network','ls','-q','--no-trunc'])
+                                if networks:
+                                    capture(prefix+['network','inspect','--format',network_format,*networks])
                             for member in ['nats-a','nats-b','nats-c']:
                                 capture(['docker','exec',name+'-manager','/usr/bin/docker','service','ps','--no-trunc',sample_project+'_'+member])
                     except Exception as cause: output.append('Diagnostic collection: '+type(cause).__name__)

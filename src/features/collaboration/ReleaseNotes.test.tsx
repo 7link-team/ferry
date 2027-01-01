@@ -28,7 +28,17 @@ it("drafts release notes from finished work, asks before replacing, and saves th
   await act(async () => root.render(<PlanDialog workspace="1" kind="milestones" value={{ id: "5", name: "MVP", release_notes: "旧的说明" }} milestones={[]} permissions={permissions} onClose={() => {}} onSaved={() => {}} />));
   await act(async () => {});
   expect(document.querySelector("[data-release-notes]")).toBeTruthy();
-  expect(document.querySelector("[data-release-agent]"), "an Agent can be asked to write them").toBeTruthy();
+  const trigger = document.querySelector<HTMLButtonElement>(`[aria-label="${ct("plan.releaseAgent")}"]`);
+  expect(document.getElementById("plan-release-agent"), "the picker is not inline").toBeNull();
+  expect(trigger).toBeTruthy();
+  await act(async () => trigger!.click());
+  const picker = document.querySelector<HTMLSelectElement>("#plan-release-agent")!;
+  expect(picker).toBeTruthy();
+  await act(async () => { picker.value = "agent:9"; picker.dispatchEvent(new Event("change", { bubbles: true })); });
+  await act(async () => picker.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(document.getElementById("plan-release-agent")).toBeNull();
+  // The old draft still requires a replacement confirmation below.
+  expect(calls.some(c => c.method !== "GET")).toBe(false);
 
   // Written notes are not replaced on the first click.
   await act(async () => button(ct("plan.releaseDraft"))!.click());

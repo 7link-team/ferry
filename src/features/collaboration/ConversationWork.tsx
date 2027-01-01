@@ -9,7 +9,7 @@ import { ct, type WorkItem } from "./types";
 
 /** Where a work item opens: its type's list with the item's drawer. */
 export const workItemHref = (workspace: string, item: Pick<WorkItem, "id" | "kind">) =>
-  `/${currentLocale()}/workspaces/${encodeURIComponent(workspace)}/work-items?view=${item.kind === "goal" ? "goals" : item.kind === "requirement" ? "requirements" : item.kind === "defect" ? "defects" : "tasks"}&item=${encodeURIComponent(item.id)}`;
+  `/${currentLocale()}/workspaces/${encodeURIComponent(workspace)}/work-items?view=${item.kind === "goal" ? "overview" : item.kind === "requirement" ? "requirements" : item.kind === "defect" ? "defects" : "tasks"}&item=${encodeURIComponent(item.id)}`;
 
 /**
  * The work items an Agent tracks for this conversation, above the composer:

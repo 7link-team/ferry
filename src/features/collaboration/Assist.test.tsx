@@ -67,10 +67,15 @@ it("proposes children from the description, creates the ticked ones, and offers 
 
   await act(async () => button(ct("assist.breakdown.open"))!.click());
   await settle();
+  expect(document.querySelector("#breakdown-agent-11")).toBeNull();
+  const trigger = document.querySelector<HTMLButtonElement>(`[aria-label="${ct("assist.breakdown.agent")}"]`)!;
+  await act(async () => trigger.click());
+  expect(calls.filter(c => c.url.endsWith("/breakdown/agent"))).toHaveLength(0);
   const picker = document.querySelector<HTMLSelectElement>("#breakdown-agent-11")!;
   await act(async () => { picker.value = "agent:5"; picker.dispatchEvent(new Event("change", { bubbles: true })); });
   await act(async () => button(ct("assist.breakdown.agent"))!.click());
   await settle();
+  expect(calls.filter(c => c.url.endsWith("/breakdown/agent"))).toHaveLength(1);
   expect(calls.find(c => c.url.endsWith("/breakdown/agent"))?.body).toEqual({ agent_id: "5", note: "" });
   expect(document.querySelector("a[href='/c/77']")).toBeTruthy();
 });

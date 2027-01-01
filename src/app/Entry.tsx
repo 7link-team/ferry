@@ -1,4 +1,3 @@
-import { VersionButton } from "./ClientUpdates";
 import { useUpdateGuard } from "../shared/api/updateSafety";
 import { detectedTimezone } from "../shared/timezone";
 import { TimezoneField, validTimeZone } from "../shared/forms/TimezoneField";
@@ -370,7 +369,6 @@ export function Entry({ onReady, error: outerError, signedIn = false, initialize
             </AutoForm>
           </div>
         )}
-        {step === "sign-in" && <VersionButton />}
       </div>
     </div>
   );

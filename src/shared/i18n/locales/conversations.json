@@ -274,7 +274,6 @@
   "shareWithWorkspace": ["Share with a workspace", "共享到工作区", "共享到工作區", "ワークスペースに共有", "워크스페이스에 공유", "Kongsi dengan ruang kerja"],
   "sharedOutgoingHelp": ["Invite a workspace on this instance. Its administrator chooses who can access this conversation.", "邀请本实例内的工作区，由对方管理员指定可访问此群聊的成员。", "邀請本執行個體內的工作區，由對方管理員指定可存取此群聊的成員。", "同じインスタンスのワークスペースを招待します。アクセスできるメンバーは相手の管理者が選びます。", "이 인스턴스의 워크스페이스를 초대합니다. 접근할 구성원은 상대 관리자가 선택합니다.", "Jemput ruang kerja dalam tika ini. Pentadbirnya memilih ahli yang boleh mengakses perbualan ini."],
   "sharedUnavailable": ["This shared conversation is unavailable.", "此共享会话已不可用。", "此共享會話已無法使用。", "この共有会話は利用できません。", "이 공유 대화를 사용할 수 없습니다.", "Perbualan dikongsi ini tidak tersedia."],
-  "conversationTabs": ["Conversation tabs", "会话标签页", "會話分頁", "会話タブ", "대화 탭", "Tab perbualan"],
   "conversationWebhook": ["External Agent webhook", "外部智能体 Webhook", "外部智慧體 Webhook", "外部エージェントの Webhook", "외부 에이전트 웹훅", "Webhook ejen luaran"],
   "connectExternalAgent": ["Connect an external Agent", "接入外部智能体", "接入外部智慧體", "外部エージェントを接続", "외부 에이전트 연결", "Sambungkan ejen luaran"],
   "externalFileHelp": ["To post a file, send multipart form data using the same Bearer token.", "如需发送文件，请使用相同 Bearer 凭证提交 multipart 表单。", "如需傳送檔案，請使用相同 Bearer 憑證提交 multipart 表單。", "ファイルの投稿には、同じ Bearer トークンで multipart フォームを送信します。", "파일을 보내려면 같은 Bearer 토큰으로 multipart 양식을 전송합니다.", "Untuk menghantar fail, hantar borang multipart dengan token Bearer yang sama."],

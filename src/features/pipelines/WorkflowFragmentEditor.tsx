@@ -1,3 +1,4 @@
+import { ExpressionInput, ExpressionTextarea } from "./ActionsVariableHelper";
 import { Switch } from "../../shared/ui/switch";
 import { LoadingSkeleton } from "../../shared/ui/loading-skeleton";
 import { lazy, Suspense, useState, type ReactNode } from "react";
@@ -31,7 +32,10 @@ export function WorkflowFragmentEditor({ source, job, index, original, readOnly,
     try { onChange(editActionStep(source, job, index, values)); setFormError(""); }
     catch (cause) { setFormError(cause instanceof Error ? cause.message : String(cause)); }
   };
-  const field = (key: string, label: string) => <AutoField key={key} label={label} className="block space-y-2 text-sm"><Input data-action-expression={key !== "id" ? "" : undefined} aria-label={label} value={String(step[key] ?? "")} disabled={readOnly} onChange={event => update({ [key]: event.target.value === "" ? null : key === "timeout-minutes" && /^\d+$/.test(event.target.value) ? Number(event.target.value) : event.target.value })} /></AutoField>;
+  const field = (key: string, label: string) => {
+    const Control = ["working-directory", "timeout-minutes", "continue-on-error"].includes(key) ? ExpressionInput : Input;
+    return <AutoField key={key} label={label} className="block space-y-2 text-sm"><Control aria-label={label} value={String(step[key] ?? "")} disabled={readOnly} onChange={event => update({ [key]: event.target.value === "" ? null : key === "timeout-minutes" && /^\d+$/.test(event.target.value) ? Number(event.target.value) : event.target.value })} /></AutoField>;
+  };
   return <div className="space-y-2">
     {formError && <InlineAlert>{formError}</InlineAlert>}
     {field("name", executionText("editor.stepName"))}
@@ -54,7 +58,7 @@ export function WorkflowFragmentEditor({ source, job, index, original, readOnly,
       {field("uses", executionText("editor.actionReference"))}
       <ActionInputs reference={String(step.uses)} value={step.with} readOnly={readOnly} checkoutBound={checkoutBound} suggestions={/^actions\/download-artifact@/.test(String(step.uses)) ? { name: artifactNames(jobs, job, index) } : undefined} change={value => update({ with: value })} />
     </> : <>
-      <AutoField label={executionText("shared.resource.cron.commandAction")} className="block space-y-2 text-sm"><textarea data-action-expression aria-label={executionText("shared.resource.cron.commandAction")} className="min-h-32 w-full rounded-md border border-input bg-background p-3 font-mono text-sm" value={String(step.run ?? "")} readOnly={readOnly} onChange={event => update({ run: event.target.value })} /></AutoField>
+      <AutoField label={executionText("shared.resource.cron.commandAction")} className="block space-y-2 text-sm"><ExpressionTextarea aria-label={executionText("shared.resource.cron.commandAction")} className="min-h-32 w-full rounded-md border border-input bg-background p-3 font-mono text-sm" value={String(step.run ?? "")} readOnly={readOnly} onChange={event => update({ run: event.target.value })} /></AutoField>
     </>}
     {field("timeout-minutes", executionText("editor.timeout"))}
     </ActionsPhase>

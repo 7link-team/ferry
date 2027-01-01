@@ -116,9 +116,12 @@ it("drafts from a sentence into the editor and saves only on Save", async () => 
   await act(async () => {});
   expect(host.querySelector("#draft-fields")).toBeNull();
   await act(async () => host.querySelector<HTMLButtonElement>('[data-open-draft="draft-fields"]')!.click());
-  const box = host.querySelector<HTMLInputElement>("#draft-fields")!;
+  expect(host.querySelector("#draft-fields")).toBeNull();
+  const box = document.body.querySelector<HTMLInputElement>("[role=dialog] #draft-fields")!;
+  expect(box).not.toBeNull();
+  expect(fetch.mock.calls.some(([url]) => url.endsWith("/work-item-schemes-draft"))).toBe(false);
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, "Customer (text, required, max 100), Region: APAC/EMEA"); box.dispatchEvent(new Event("input", { bubbles: true })); });
-  await act(async () => host.querySelector<HTMLButtonElement>('[data-draft="draft-fields"]')!.click());
+  await act(async () => document.body.querySelector<HTMLButtonElement>('[data-draft="draft-fields"]')!.click());
   expect(host.querySelectorAll("[data-field-row]")).toHaveLength(2);
   expect(host.querySelector("[data-drafted]")).not.toBeNull();
   expect(fetch.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);

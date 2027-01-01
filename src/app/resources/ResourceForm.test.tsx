@@ -171,6 +171,12 @@ const click = async (text: string) => {
   expect(button).toBeDefined();
   await act(async () => button!.click());
 };
+const wizardClick = async (text: string) => {
+  const button = [...document.querySelectorAll<HTMLButtonElement>("[data-workflow-creation-dialog] button")].find(button => button.textContent?.trim() === text || button.getAttribute("aria-label") === text);
+  expect(button).toBeDefined();
+  await act(async () => button!.click());
+};
+const startBlankWorkflow = async () => { await wizardClick("空白创建"); };
 beforeEach(() => {
   void i18n.changeLanguage("zh-CN");
   localStorage.setItem("ui.locale", "zh-CN");
@@ -418,26 +424,24 @@ it("pipeline creation uses a wide form and keeps repository/host settings out of
   vi.stubGlobal("fetch", vi.fn(async () => ({ok:true,status:200,json:async()=>({items:[],total:0,page:1,page_size:200})})));
   const permissions = new Set(["pipelines.create","hosts.read","tags.read","tags.create","pipeline-environments.read","pipeline-environments.create"]);
   await act(async () => root.render(<ResourceForm config={formConfigs("ops", permissions).pipelines!} workspace="ops" permissions={permissions}/>));
+  await startBlankWorkflow();
   expect(host.querySelector("form")?.className).not.toContain("max-w-3xl");
   expect(host.textContent).not.toContain("构建代码来源");
   expect(host.textContent).not.toContain("目标类型");
   expect(host.textContent).toContain("新建标签");
   expect(host.textContent).not.toContain("执行环境");
 });
-it("uses the same initial blank/template chooser for pipeline and deployment creation", async () => {
+it("preserves the deployment template chooser independently of the workflow creation steps", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => ({ok:true,status:200,json:async()=>({items:[],total:0,page:1,page_size:12})})));
-  const permissions = new Set(["pipelines.create", "pipeline-templates.read", "deployments.create", "app-templates.read"]);
-  for (const [path, resource] of [["/ops/build/pipelines/new", "pipelines"], ["/ops/deploy/deployments/new", "deployments"]]) {
-    await act(async () => root.render(<div />));
-    history.replaceState({}, "", path!);
-    await act(async () => root.render(<ResourceForm config={formConfigs("ops", permissions)[resource!]!} workspace="ops" permissions={permissions} pipelineWorkspace={resource === "pipelines"} />));
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("选择创建方式");
-    expect(document.querySelector('[role="dialog"] [type="radio"]')).not.toBeNull();
-    expect(document.querySelector('[role="dialog"] nav[aria-label="分页"]')).not.toBeNull();
-    expect(host.querySelector('section[aria-label="从模板生成"]')).toBeNull();
-    await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] button[type="submit"]')!.click());
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
-  }
+  const permissions = new Set(["deployments.create", "app-templates.read"]);
+  history.replaceState({}, "", "/ops/deploy/deployments/new");
+  await act(async () => root.render(<ResourceForm config={formConfigs("ops", permissions).deployments!} workspace="ops" permissions={permissions} />));
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("选择创建方式");
+  expect(document.querySelector('[role="dialog"] [type="radio"]')).not.toBeNull();
+  expect(document.querySelector('[role="dialog"] nav[aria-label="分页"]')).not.toBeNull();
+  expect(host.querySelector('section[aria-label="从模板生成"]')).toBeNull();
+  await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] button[type="submit"]')!.click());
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
 });
 it("exports the current Actions workflow and executor bindings as a pipeline template", async () => {
   history.replaceState({}, "", "/ops/build/pipelines/new");
@@ -447,6 +451,7 @@ it("exports the current Actions workflow and executor bindings as a pipeline tem
     return { ok: true, status: init.method === "POST" ? 201 : 200, json: async () => init.method === "POST" ? { id: "template-1" } : { items: [], total: 0, page: 1, page_size: 200 } };
   }));
   await act(async () => root.render(<ResourceForm config={formConfigs("ops", permissions).pipelines!} workspace="ops" permissions={permissions} pipelineWorkspace />));
+  await startBlankWorkflow();
   await click("保存为模板");
   const name = document.querySelector<HTMLInputElement>('[role="dialog"] input')!;
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "Build template"); name.dispatchEvent(new Event("input", { bubbles: true })); });
@@ -478,6 +483,7 @@ it("saves and runs a pipeline from the full-page action bar", async () => {
   const config = formConfigs("ops", permissions).pipelines!;
   config.blank = { ...config.blank, definition: DEFAULT_ACTIONS, executor_bindings: [{ job_id: "build", target_kind: "host", target_ref: "1", image: "host" }] };
   await act(async () => root.render(<ResourceForm config={config} workspace="ops" permissions={permissions} pipelineWorkspace />));
+  await startBlankWorkflow();
   const name = host.querySelector('input[aria-label="流水线名称"]')! as HTMLInputElement;
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "Build"); name.dispatchEvent(new Event("input", { bubbles: true })); });
   await act(async () => host.querySelector<HTMLButtonElement>('button[value="save-run"]')!.click());
@@ -500,6 +506,7 @@ it("asks for a bound environment after saving before starting a pipeline", async
   const config = formConfigs("ops", permissions).pipelines!;
   config.blank = { ...config.blank, definition: DEFAULT_ACTIONS, executor_bindings: [{ job_id: "build", target_kind: "host", target_ref: "1", image: "host" }] };
   await act(async () => root.render(<ResourceForm config={config} workspace="ops" permissions={permissions} pipelineWorkspace />));
+  await startBlankWorkflow();
   const name = host.querySelector('input[aria-label="流水线名称"]')! as HTMLInputElement;
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "Build"); name.dispatchEvent(new Event("input", { bubbles: true })); });
   await act(async () => host.querySelector<HTMLButtonElement>('button[value="save-run"]')!.click());
@@ -556,6 +563,7 @@ it("creates a classification tag in place and selects it without losing the pipe
  }));
  const permissions=new Set(['pipelines.create','tags.read','tags.create']);
  await act(async()=>root.render(<ResourceForm config={formConfigs('ops',permissions).pipelines!} workspace="ops" permissions={permissions}/>));
+  await startBlankWorkflow();
  const name=host.querySelector('input')!;
  await act(async()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(name,'Draft kept');name.dispatchEvent(new Event('input',{bubbles:true}));});
  await click('新建标签');
@@ -647,4 +655,62 @@ it("clones into an unsaved draft without the secret and creates a new record on 
   expect(host.textContent).toContain(i18n.t("common-domain:form.cloneSecrets"));
   expect(requests.map(request => request.method ?? "GET")).not.toContain("POST");
   expect([...host.querySelectorAll("a,button")].some(node => node.textContent === "取消")).toBe(true);
+});
+
+
+it("locks the pipeline type before choosing its source and mounting the canvas", async () => {
+  history.replaceState({}, "", "/zh-CN/workspaces/ops/pipelines/new");
+  stored = { items: [], total: 0 };
+  const permissions = new Set(["pipelines.read", "pipelines.create", "workflows.create", "pipeline-templates.read"]);
+  await act(async () => root.render(<ResourceForm config={formConfigs("ops", permissions).pipelines!} workspace="ops" permissions={permissions} pipelineWorkspace />));
+  const wizard = document.querySelector('[role="dialog"][data-workflow-creation-dialog]')!;
+  expect(wizard).not.toBeNull();
+  expect(wizard.querySelector('[data-workflow-kind-step]')).toBeNull();
+  expect(wizard.querySelector('[aria-current="step"]')?.getAttribute('aria-label')).toBe("选择创建方式");
+  expect(host.querySelector('.react-flow')).toBeNull();
+  await wizardClick("编排类型");
+  expect(wizard.querySelector('[data-workflow-kind-step] [aria-pressed="true"]')?.textContent).toContain("流水线");
+  await wizardClick("确认");
+  const source = wizard.querySelector('[data-workflow-source-step]')!;
+  const imports = source.querySelector("[data-workflow-import-options]")!;
+  expect(imports).not.toBeNull();
+  expect([...imports.querySelectorAll("button")].map(button => button.textContent)).toEqual(["从模板导入", "从其他平台导入"]);
+  expect(host.querySelector('.react-flow')).toBeNull();
+  await startBlankWorkflow();
+  expect(document.querySelector("[data-workflow-creation-dialog]")).toBeNull();
+  expect(host.querySelector('.react-flow')).not.toBeNull();
+  expect(host.querySelector('[data-workflow-kind-step], [data-actions-toolbar]')).toBeNull();
+  expect(host.textContent).not.toContain("导出到其他平台");
+  await click("流水线设置");
+  expect(host.querySelector('[data-pipeline-global-settings]')).not.toBeNull();
+});
+
+it("keeps create permissions enforced when a new URL defaults to its entry type", async () => {
+  history.replaceState({}, "", "/zh-CN/workspaces/ops/pipelines/new?template=12");
+  const permissions = new Set(["pipelines.read", "workflows.create"]);
+  await act(async () => root.render(<ResourceForm config={formConfigs("ops", permissions).pipelines!} workspace="ops" permissions={permissions} pipelineWorkspace />));
+  const wizard = document.querySelector("[data-workflow-creation-dialog]")!;
+  expect(wizard.querySelector('[data-workflow-kind-step] [aria-label="流水线"][disabled]')).not.toBeNull();
+  expect(wizard.querySelector('[aria-label="选择创建方式"][disabled]')).not.toBeNull();
+  expect(wizard.querySelector("[data-workflow-source-step]")).toBeNull();
+  expect(host.querySelector(".react-flow")).toBeNull();
+  expect(requests.some(request => request.url.endsWith("/pipeline-templates/12"))).toBe(false);
+});
+
+it("opens a linked pipeline template before the canvas and keeps cancellation in source selection", async () => {
+  history.replaceState({}, "", "/zh-CN/workspaces/ops/pipelines/new?template=12");
+  stored = { id: "12", name: "Pinned template", version: 1, parameters: "[]" };
+  const permissions = new Set(["pipelines.create", "pipeline-templates.read"]);
+  await act(async () => root.render(<ResourceForm config={formConfigs("ops", permissions).pipelines!} workspace="ops" permissions={permissions} pipelineWorkspace />));
+  const dialog = document.querySelector('[role="dialog"][data-workflow-creation-dialog]')!;
+  expect(dialog).not.toBeNull();
+  expect(dialog.textContent).toContain("Pinned template");
+  expect(dialog.querySelector('nav [aria-current="step"]')?.getAttribute('aria-label')).toBe("选择创建方式");
+  expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+  expect(dialog.closest('[aria-hidden="true"]')).toBeNull();
+  expect(host.querySelector('.react-flow')).toBeNull();
+  await act(async () => [...dialog.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "返回")!.click());
+  expect(document.querySelector('[data-workflow-creation-dialog]')).toBe(dialog);
+  expect(dialog.querySelector('[data-workflow-import-options]')).not.toBeNull();
+  expect(host.querySelector('.react-flow')).toBeNull();
 });

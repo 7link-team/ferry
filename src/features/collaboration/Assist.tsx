@@ -6,6 +6,7 @@ import { Button } from "../../shared/ui/button";
 import { Checkbox } from "../../shared/ui/checkbox";
 import { InlineAlert, RetryButton } from "../../shared/ui/inline-alert";
 import { Input } from "../../shared/ui/input";
+import { AgentWritingPopover } from "./AgentWritingPopover";
 import { AssigneePicker } from "./AssigneePicker";
 import { collaborationApi, type WorkItemInput } from "./api";
 import { assistApi, BREAKDOWN_MAX, TITLE_MAX, type GroupConversation, type HandedOver, type Proposal, type StandupCounts, type TriageRow } from "./assist-api";
@@ -42,7 +43,7 @@ export function HandToAgent({ id, agents, label, hand, conversationHref, openIte
     finally { setBusy(false); }
   };
   const room = handed?.run.conversation_id;
-  return <div className="flex min-w-0 flex-col gap-2" data-hand-to-agent={id}>
+  return <div className="ml-auto shrink-0" data-hand-to-agent={id}><AgentWritingPopover label={label}>
     <div className="flex min-w-0 flex-wrap items-center gap-2">
       <div className="min-w-0 flex-1 basis-48"><AssigneePicker id={id} label={ct("report.pickAgent")} placeholder={ct("report.pickAgent")} value={agent} options={agents} onChange={setAgent} /></div>
       <Button type="button" variant="outline" className="min-h-11 sm:min-h-9" disabled={busy || !agent} onClick={() => void go()}><Bot className="size-4" />{label}</Button>
@@ -53,7 +54,7 @@ export function HandToAgent({ id, agents, label, hand, conversationHref, openIte
       {conversationHref && room && room !== "0" && <a href={conversationHref(room)} className="inline-flex min-h-11 items-center gap-1 text-primary underline-offset-2 hover:underline sm:min-h-8"><ExternalLink className="size-3.5" />{ct("report.openConversation")}</a>}
       {openItem && <button type="button" onClick={() => openItem(handed.item.id)} className="min-h-11 text-primary underline-offset-2 hover:underline sm:min-h-8">{ct("report.openItem")}</button>}
     </p>}
-  </div>;
+  </AgentWritingPopover></div>;
 }
 
 type Row = Proposal & { pick: boolean };
@@ -109,6 +110,7 @@ export function Breakdown({ workspace, item, assignees, canRun, conversationHref
         <h3 className="text-sm font-semibold">{ct("assist.breakdown.title", { kind: ct(`kind.${child}`) })}</h3>
         <p className="text-xs text-muted-foreground">{ct("assist.breakdown.help")}</p>
       </div>
+      {canRun && <HandToAgent id={`breakdown-agent-${item.id}`} agents={agents} label={ct("assist.breakdown.agent")} hand={agent => assistApi.breakdownByAgent(workspace, item.id, agent)} conversationHref={conversationHref} openItem={openItem} />}
       <Button type="button" variant="ghost" size="icon" className="size-11 shrink-0 md:size-8" aria-label={ct("assist.close")} disabled={busy} onClick={() => setRows(null)}><X className="size-4" /></Button>
     </header>
     {!rows.length && <p className="text-sm text-muted-foreground" data-breakdown-empty>{ct("assist.breakdown.none")}</p>}
@@ -131,7 +133,6 @@ export function Breakdown({ workspace, item, assignees, canRun, conversationHref
         <Check className="size-4" />{ct("assist.breakdown.create", { count: picked.length })}
       </Button>
     </div>
-    {canRun && <HandToAgent id={`breakdown-agent-${item.id}`} agents={agents} label={ct("assist.breakdown.agent")} hand={agent => assistApi.breakdownByAgent(workspace, item.id, agent)} conversationHref={conversationHref} openItem={openItem} />}
   </section>;
 }
 
@@ -203,6 +204,7 @@ export function DefectTriage({ workspace, permissions, refreshKey, open, changed
       <h2 className="text-sm font-semibold">{ct("assist.triage.title")}</h2>
       <span className="rounded-full bg-destructive/10 px-2 py-0.5 text-xs text-destructive tabular-nums">{rows.length}</span>
       {editable && acceptable.length > 1 && <Button type="button" size="sm" variant="outline" className="ml-auto min-h-11 sm:min-h-8" disabled={busy} onClick={() => void acceptAll()} data-triage-accept-all><Check className="size-4" />{ct("assist.triage.acceptAll", { count: acceptable.length })}</Button>}
+      {canRun && <HandToAgent id="triage-agent" agents={agents} label={ct("assist.triage.agent")} hand={agent => assistApi.triageByAgent(workspace, agent)} conversationHref={conversationHref} openItem={id => { const row = rows.find(r => r.item.id === id); if (row) open(row.item); }} />}
     </header>
     <p className="text-xs text-muted-foreground">{ct("assist.triage.help")}</p>
     {error && <InlineAlert onDismiss={() => setError("")}>{error}</InlineAlert>}
@@ -232,7 +234,6 @@ export function DefectTriage({ workspace, permissions, refreshKey, open, changed
       })}
     </ul>
     {rows.length > SHOWN && <button type="button" className="min-h-11 self-start text-xs text-primary hover:underline sm:min-h-6" onClick={() => setAll(!all)}>{all ? ct("attention.fewer") : ct("mine.all")}</button>}
-    {canRun && <HandToAgent id="triage-agent" agents={agents} label={ct("assist.triage.agent")} hand={agent => assistApi.triageByAgent(workspace, agent)} conversationHref={conversationHref} openItem={id => { const row = rows.find(r => r.item.id === id); if (row) open(row.item); }} />}
   </section>;
 }
 
@@ -292,9 +293,12 @@ export function Standup({ workspace, permissions, iterations, today, assignees, 
   };
 
   return <section aria-label={ct("assist.standup.title")} data-standup className="flex min-w-0 flex-col gap-2 rounded-lg border bg-card p-3">
-    <header className="min-w-0">
-      <h2 className="text-sm font-semibold">{ct("assist.standup.title")}</h2>
-      <p className="text-xs text-muted-foreground">{ct("assist.standup.help")}</p>
+    <header className="flex min-w-0 items-start gap-2">
+      <div className="min-w-0 flex-1">
+        <h2 className="text-sm font-semibold">{ct("assist.standup.title")}</h2>
+        <p className="text-xs text-muted-foreground">{ct("assist.standup.help")}</p>
+      </div>
+      {canHandOver(permissions) && <HandToAgent id="standup-agent" agents={agents} label={ct("assist.standup.agent")} hand={agent => assistApi.standupByAgent(workspace, agent, values)} conversationHref={conversationHref} openItem={openItem} />}
     </header>
     <div className="grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-4">
       <select aria-label={ct("plan.iteration")} className={selectClass} value={iteration} onChange={event => setIteration(event.target.value)}>
@@ -324,6 +328,5 @@ export function Standup({ workspace, permissions, iterations, today, assignees, 
         </>}
       </div>
     </>}
-    {canHandOver(permissions) && <HandToAgent id="standup-agent" agents={agents} label={ct("assist.standup.agent")} hand={agent => assistApi.standupByAgent(workspace, agent, values)} conversationHref={conversationHref} openItem={openItem} />}
   </section>;
 }

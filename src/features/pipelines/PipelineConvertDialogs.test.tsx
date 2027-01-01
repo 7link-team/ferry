@@ -44,6 +44,22 @@ describe("pipeline import dialog", () => {
     expect(parseActions(onApply.mock.calls[0]![0] as string).jobs[0]!.name).toBe("Build");
     expect(onClose).toHaveBeenCalled();
   });
+  it("keeps embedded review and confirmation in the owning surface", async () => {
+    const onApply = vi.fn(), onClose = vi.fn();
+    await show(<div role="dialog" aria-label="Create"><PipelineImportDialog presentation="embedded" forCreation onApply={onApply} onClose={onClose} /></div>);
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    await change("textarea", jenkins);
+    await click(button("Use this pipeline"));
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    expect(body()).toContain("New pipeline draft");
+    expect(onApply).not.toHaveBeenCalled();
+    await click(button("Back"));
+    expect(preview()).toContain("run: make");
+    expect(onClose).not.toHaveBeenCalled();
+    await click(button("Use this pipeline"));
+    await click(button("Confirm"));
+    expect(onApply).toHaveBeenCalledOnce();
+  });
   it("guides through the items and applies the decisions", async () => {
     const onApply = vi.fn();
     await show(<PipelineImportDialog onApply={onApply} onClose={vi.fn()} />);

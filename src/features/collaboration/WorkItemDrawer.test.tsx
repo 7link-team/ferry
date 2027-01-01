@@ -130,7 +130,6 @@ it("puts collaboration between conversations and applications", () => {
     ["roadmap", "work-items", "roadmap", "collaboration.read"],
     ["milestones", "work-items", "milestones", "collaboration.read"],
     ["iterations", "work-items", "iterations", "collaboration.read"],
-    ["goals", "work-items", "goals", "collaboration.read"],
     ["requirements", "work-items", "requirements", "collaboration.read"],
     ["tasks", "work-items", "tasks", "collaboration.read"],
     ["defects", "work-items", "defects", "collaboration.read"],

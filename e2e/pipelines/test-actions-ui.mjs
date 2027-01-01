@@ -81,7 +81,6 @@ jobs:
  await setYaml('name: Compile source\nrun: echo ACTIONS_BROWSER_OK ${{ env.WORKFLOW_MARKER }} ${{ env.JOB_MARKER }}\ntimeout-minutes: 2\n');
  await page.getByRole('dialog').getByRole('button',{name:'应用到工作流',exact:true}).click();
  await page.getByRole('button',{name:'关闭配置面板',exact:true}).click();
- await page.getByRole('button',{name:'工作流设置',exact:true}).click();
  await page.getByLabel('工作流名称',{exact:true}).fill('Shared form and YAML');
  await page.getByRole('region',{name:'环境变量',exact:true}).getByRole('button',{name:'添加参数',exact:true}).click();
  await page.getByLabel('环境变量 · 参数名 key',{exact:true}).fill('WORKFLOW_MARKER');
@@ -89,6 +88,7 @@ jobs:
  await page.getByLabel('环境变量.WORKFLOW_MARKER',{exact:true}).fill('WORKFLOW_ENV_OK');
  await page.getByLabel('命令默认设置 · working-directory',{exact:true}).fill('.');
  await page.getByRole('tab',{name:'高级 YAML',exact:true}).click();
+ await page.getByRole('button',{name:'流水线设置',exact:true}).click();
  const workflowYaml=await readYaml();
  assert.equal(parseDocument(workflowYaml).toJS().env.WORKFLOW_MARKER,'WORKFLOW_ENV_OK');
  assert.equal(parseDocument(workflowYaml).toJS().defaults.run['working-directory'],'.');
@@ -147,10 +147,10 @@ jobs:
  assert.equal(pipeline.group_name,'Browser group');assert.equal(pipeline.tag_ids.length,1);
  assert.deepEqual(pipeline.executor_bindings.find(binding=>binding.job_id==='build'),{job_id:'build',target_kind:'host',target_ref:host.id,image:'host'});
  assert.deepEqual(parseDocument(pipeline.definition).toJS().jobs.job_1.needs,['build']);assert.deepEqual(parseDocument(pipeline.definition).toJS().jobs.job_2.needs,['build']);
- await page.getByRole('button',{name:'工作流设置',exact:true}).click();
+ await page.getByRole('button',{name:'流水线设置',exact:true}).click();
  assert.equal(await page.getByLabel('工作流名称',{exact:true}).inputValue(),'Shared form and YAML');
  assert.equal(await page.getByLabel('环境变量.WORKFLOW_MARKER',{exact:true}).inputValue(),'WORKFLOW_ENV_OK');
- await page.getByRole('button',{name:'关闭配置面板',exact:true}).click();
+ await page.getByRole('button',{name:'流水线设置',exact:true}).click();
  await page.getByRole('button',{name:'Compile edited',exact:true}).click();assert.equal(await page.getByLabel('任务执行器',{exact:true}).inputValue(),host.id);
  for(const width of [1280,900,390]) {await page.setViewportSize({width,height:1000});await eventually(async()=>page.getByLabel('流水线画布',{exact:true}).evaluate(canvas=>{const bounds=canvas.getBoundingClientRect();return [...canvas.querySelectorAll('.react-flow__node')].every(node=>{const box=node.getBoundingClientRect();return box.left>=bounds.left-1&&box.right<=bounds.right+1;});}));assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`canvas overflow at ${width}`);}
  await page.setViewportSize({width:1440,height:1000});

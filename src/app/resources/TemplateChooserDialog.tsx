@@ -14,7 +14,7 @@ const PAGE_SIZE = 12;
 type TemplateRow = { id: string; name: string; description?: string; version: number };
 
 /** One creation/import chooser for applications, Actions and node workflows. */
-export function TemplateChooserDialog<T>({ config, allowBlank, onBlank, onCancel, onGenerated, renderParameter, validate, presentation = "dialog", onSelectTemplate }: {
+export function TemplateChooserDialog<T>({ config, allowBlank, onBlank, onCancel, onGenerated, renderParameter, validate, presentation = "dialog", onSelectTemplate, initialTemplateId, onBusyChange }: {
   config: NonNullable<FormConfig<T>["generator"]>;
   allowBlank: boolean;
   onBlank: () => void;
@@ -22,12 +22,14 @@ export function TemplateChooserDialog<T>({ config, allowBlank, onBlank, onCancel
   onGenerated: (value: Partial<T>) => void;
   renderParameter: (field: FormField<Record<string, unknown>>, value: unknown, onChange: (value: unknown) => void, busy: boolean) => ReactNode;
   validate: (fields: FormField<Record<string, unknown>>[], values: Record<string, unknown>) => boolean;
-  presentation?: "dialog" | "page";
+  presentation?: "dialog" | "page" | "embedded";
+  initialTemplateId?: string;
+  onBusyChange?: (busy: boolean) => void;
   onSelectTemplate?: (id: string) => Promise<boolean>;
 }) {
   const radioName = useId();
-  const [selected, setSelected] = useState(() => new URLSearchParams(location.search).get("template") ?? "");
-  const [step, setStep] = useState<"catalog" | "parameters">(() => new URLSearchParams(location.search).get("template") ? "parameters" : "catalog");
+  const [selected, setSelected] = useState(() => initialTemplateId ?? new URLSearchParams(location.search).get("template") ?? "");
+  const [step, setStep] = useState<"catalog" | "parameters">(() => selected ? "parameters" : "catalog");
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
@@ -40,6 +42,8 @@ export function TemplateChooserDialog<T>({ config, allowBlank, onBlank, onCancel
   const [loadingTemplate, setLoadingTemplate] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  useEffect(() => { onBusyChange?.(busy); }, [busy, onBusyChange]);
+  useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
   const alive = useRef(true);
   const body = useRef<HTMLDivElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
@@ -95,7 +99,7 @@ export function TemplateChooserDialog<T>({ config, allowBlank, onBlank, onCancel
   const content = <>
       <div className="space-y-2 pb-4">
         {presentation === "dialog" ? <Dialog.Title ref={title} tabIndex={-1} className="text-lg font-semibold">{commonText(step === "parameters" ? "form.templateParametersStep" : allowBlank ? "form.startTitle" : "form.importTemplate")}</Dialog.Title>
-          : <h2 ref={title} tabIndex={-1} className="text-lg font-semibold">{commonText(step === "parameters" ? "form.templateParametersStep" : "form.startTitle")}</h2>}
+          : <h2 ref={title} tabIndex={-1} className="text-lg font-semibold">{commonText(step === "parameters" ? "form.templateParametersStep" : presentation === "embedded" ? "form.importTemplate" : "form.startTitle")}</h2>}
         {presentation === "dialog" ? <Dialog.Description className="text-sm text-muted-foreground">{commonText(step === "parameters" ? "form.templateParametersHelp" : "form.templateSelectionHelp")}</Dialog.Description>
           : <p className="text-sm text-muted-foreground">{commonText(step === "parameters" ? "form.templateParametersHelp" : "form.templateSelectionHelp")}</p>}
         <ol className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground" aria-label={commonText("form.templateSteps")}>
@@ -143,12 +147,13 @@ export function TemplateChooserDialog<T>({ config, allowBlank, onBlank, onCancel
           <div className="flex items-center gap-2"><Button type="button" variant="outline" className="min-h-11" disabled={loading || busy || page <= 1} onClick={() => setPage(n => n - 1)}>{commonText("table.previous")}</Button><span className="tabular-nums">{page} / {pages}</span><Button type="button" variant="outline" className="min-h-11" disabled={loading || busy || !!listError || page >= pages} onClick={() => setPage(n => n + 1)}>{commonText("table.next")}</Button></div>
         </nav>}
         <div className="dialog-footer grid grid-cols-2 pb-[env(safe-area-inset-bottom)] [&>button]:h-auto [&>button]:min-w-0 [&>button]:whitespace-normal [&>button]:py-2 sm:flex sm:flex-wrap sm:[&>button]:flex-1">
-          <Button type="button" variant="outline" className="min-h-11" disabled={busy} onClick={cancel}>{commonText("common.cancel")}</Button>
+          <Button type="button" variant="outline" className="min-h-11" disabled={busy} onClick={cancel}>{commonText(presentation === "embedded" ? "account.back" : "common.cancel")}</Button>
           {step === "parameters" && <Button type="button" variant="outline" className="min-h-11" disabled={busy} onClick={() => { setStep("catalog"); if (body.current) body.current.scrollTop = 0; }}>{commonText("form.changeTemplate")}</Button>}
           <Button type="submit" className={`min-h-11 ${step === "parameters" ? "col-span-2 sm:col-auto" : ""}`} disabled={busy || (selected ? step === "parameters" && (!current || loadingTemplate || !validate(current.fields, values)) : !allowBlank)}>{busy ? commonText("common.processing") : commonText(selected ? step === "catalog" ? "form.configureTemplate" : "form.useTemplate" : "form.startBlank")}</Button>
         </div>
       </AutoForm>
   </>;
+  if (presentation === "embedded") return <div data-template-import-panel className="flex min-w-0 flex-col">{content}</div>;
   if (presentation === "page") return <section data-template-selection className="flex min-h-0 min-w-0 flex-col">{content}</section>;
   return <Dialog.Root open onOpenChange={open => { if (!open) cancel(); }}><Dialog.Portal>
     <Dialog.Overlay className="fixed inset-0 z-50 bg-black/40" />

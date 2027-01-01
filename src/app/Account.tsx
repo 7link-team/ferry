@@ -1,4 +1,3 @@
-import { VersionButton } from "./ClientUpdates";
 import { useMemo,useState,type ReactNode } from "react";
 import { toast } from "sonner";
 import type { Identity } from "../shared/api/api";
@@ -72,7 +71,7 @@ export function Account({ identity, reload, headerActions }: { identity: Identit
   return <div className="h-full min-w-0 overflow-auto bg-background">
     <AppHeader navigation={<Button variant="ghost" className="min-h-11 shrink-0" onClick={back}>{commonText("account.back")}</Button>} actions={headerActions} />
     <main className="mx-auto w-full max-w-5xl p-4 sm:p-6">
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3"><h1 className="text-xl font-semibold">{commonText("account.title")}</h1><VersionButton /></div>
+      <h1 className="mb-6 text-xl font-semibold">{commonText("account.title")}</h1>
       <ResourceForm key={saves} config={config} workspace="_account" permissions={permissions} showHeading={false} editInPlace
         onCancel={() => setSaves(count => count + 1)}
         onSaved={() => { toast.success(commonText("account.saved")); reload(); }} />

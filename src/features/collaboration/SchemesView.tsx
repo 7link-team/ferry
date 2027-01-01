@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowRight, ArrowUp, Plus, Sparkles, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowRight, ArrowUp, Plus, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { cn } from "cn";
@@ -8,6 +8,7 @@ import { Button } from "../../shared/ui/button";
 import { InlineAlert, RetryButton } from "../../shared/ui/inline-alert";
 import { Input } from "../../shared/ui/input";
 import { LoadingSkeleton } from "../../shared/ui/loading-skeleton";
+import { AgentWritingPopover } from "./AgentWritingPopover";
 import { collaborationApi } from "./api";
 import { KindIcon } from "./StatusBadge";
 import { ct, DEFAULT_TEXT, FIELD_TYPES, KINDS, MAX_TEXT, nextStatuses, statusLabel, STATUSES, type FieldDef, type FieldType, type Kind, type Scheme, type Stage, type Status, type Workflow } from "./types";
@@ -106,15 +107,13 @@ export function SchemesView({ workspace }: { workspace: string }) {
     finally { setBusy(false); }
   };
   const draft = async (target: "fields" | "workflow", text: string) => {
-    setBusy(true); setError("");
+    setBusy(true);
     try {
       const result = await collaborationApi.draftScheme(workspace, target, text);
-      if (result.fields) setFields(result.fields.map(toRow));
-      if (result.workflow) setWorkflow(result.workflow);
+      if (target === "fields" && result.fields) setFields(result.fields.map(toRow));
+      if (target === "workflow" && result.workflow) setWorkflow(result.workflow);
       setDrafted(true);
-      return true;
-    } catch (failure) { setError(errorText(failure)); return false; }
-    finally { setBusy(false); }
+    } finally { setBusy(false); }
   };
   const switchKind = (next: Kind) => {
     if (next === kind) return;
@@ -126,7 +125,7 @@ export function SchemesView({ workspace }: { workspace: string }) {
   return <div className="flex min-w-0 max-w-5xl flex-col gap-4 pb-4" data-schemes>
     <p className="max-w-3xl text-sm text-muted-foreground">{ct("schemes.help")}</p>
     <div role="tablist" aria-label={ct("schemes.editing")} className="flex min-w-0 gap-1 overflow-x-auto border-b">
-      {KINDS.map(k => <button key={k} type="button" role="tab" id={`schemes-tab-${k}`} aria-controls="schemes-panel" aria-selected={kind === k} data-kind-tab={k} onClick={() => switchKind(k)}
+      {KINDS.map(k => <button key={k} type="button" role="tab" id={`schemes-tab-${k}`} aria-controls="schemes-panel" aria-selected={kind === k} data-kind-tab={k} disabled={busy} onClick={() => switchKind(k)}
         className={cn("relative inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-t-md px-3 text-sm font-medium transition-colors sm:min-h-10",
           "after:absolute after:inset-x-2 after:-bottom-px after:h-[3px] after:rounded-full after:transition-colors",
           kind === k ? "text-foreground after:bg-primary" : "text-muted-foreground after:bg-transparent hover:bg-accent/60 hover:text-foreground")}>
@@ -140,7 +139,7 @@ export function SchemesView({ workspace }: { workspace: string }) {
 
     <section aria-labelledby="schemes-fields" className="flex min-w-0 flex-col gap-3 rounded-lg border p-4">
       <SectionHeading id="schemes-fields" step={1} title={ct("schemes.fields")} help={ct("schemes.fieldsHelp", { kind: kindName })}
-        ai={canManage ? <DraftBox id="draft-fields" placeholder={ct("schemes.fieldsExample")} busy={busy} onDraft={text => draft("fields", text)} /> : null} />
+        ai={canManage ? <DraftBox key={kind} id="draft-fields" section={ct("schemes.fields")} placeholder={ct("schemes.fieldsExample")} busy={busy} onDraft={text => draft("fields", text)} /> : null} />
       {fields.length ? <div className="flex min-w-0 flex-col gap-2">
         <div aria-hidden className="hidden grid-cols-[minmax(0,2fr)_minmax(0,1fr)_5rem_minmax(0,2fr)_auto] gap-2 px-2 text-xs text-muted-foreground sm:grid">
           <span>{ct("schemes.fieldName")}</span><span>{ct("schemes.fieldType")}</span><span>{ct("schemes.required")}</span><span>{ct("schemes.fieldDetail")}</span><span className="w-[6.5rem]" />
@@ -159,7 +158,7 @@ export function SchemesView({ workspace }: { workspace: string }) {
 
     <section aria-labelledby="schemes-workflow" className="flex min-w-0 flex-col gap-3 rounded-lg border p-4">
       <SectionHeading id="schemes-workflow" step={2} title={ct("schemes.workflow")} help={ct("schemes.workflowIntro", { kind: kindName })}
-        ai={canManage ? <DraftBox id="draft-workflow" placeholder={ct("schemes.workflowExample")} busy={busy} onDraft={text => draft("workflow", text)} /> : null} />
+        ai={canManage ? <DraftBox key={kind} id="draft-workflow" section={ct("schemes.workflow")} placeholder={ct("schemes.workflowExample")} busy={busy} onDraft={text => draft("workflow", text)} /> : null} />
       <div role="radiogroup" aria-labelledby="schemes-workflow" className="grid min-w-0 gap-2 sm:grid-cols-2">
         {(["builtin", "custom"] as const).map(mode => {
           const active = mode === "custom" ? !!workflow : !workflow;
@@ -185,35 +184,35 @@ export function SchemesView({ workspace }: { workspace: string }) {
 }
 
 function SectionHeading({ id, step, title, help, ai }: { id: string; step: number; title: string; help: string; ai: ReactNode }) {
-  return <div className="flex min-w-0 flex-col gap-2">
-    <div className="flex min-w-0 flex-wrap items-start gap-2">
-      <span aria-hidden className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold">{step}</span>
-      <div className="min-w-0 flex-1">
-        <h2 id={id} className="text-sm font-semibold">{title}</h2>
-        <p className="text-sm text-muted-foreground">{help}</p>
-      </div>
+  return <div className="flex min-w-0 items-start gap-2">
+    <span aria-hidden className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold">{step}</span>
+    <div className="min-w-0 flex-1">
+      <h2 id={id} className="text-sm font-semibold">{title}</h2>
+      <p className="text-sm text-muted-foreground">{help}</p>
     </div>
     {ai}
   </div>;
 }
 
-/** AI help, folded behind a button: one sentence in, a draft out (not saved). */
-function DraftBox({ id, placeholder, busy, onDraft }: { id: string; placeholder: string; busy: boolean; onDraft: (text: string) => Promise<boolean> }) {
+/** One sentence in, an editable draft out. Saving remains explicit. */
+function DraftBox({ id, section, placeholder, busy, onDraft }: { id: string; section: string; placeholder: string; busy: boolean; onDraft: (text: string) => Promise<void> }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
-  const run = async () => { if (text.trim() && await onDraft(text.trim())) { setText(""); setOpen(false); } };
-  if (!open) return <div><Button type="button" variant="ghost" size="sm" className="min-h-11 text-primary sm:min-h-8" data-open-draft={id} onClick={() => setOpen(true)}><Sparkles className="size-4" />{ct("schemes.aiOpen")}</Button></div>;
-  return <div className="flex min-w-0 flex-col gap-2 rounded-md border border-primary/30 bg-primary/5 p-3">
-    <div className="flex items-start gap-2">
-      <label htmlFor={id} className="min-w-0 flex-1 text-sm">{ct("schemes.aiPrompt")}</label>
-      <Button type="button" variant="ghost" size="icon" className="size-11 shrink-0 sm:size-7" aria-label={commonText("common.close")} onClick={() => setOpen(false)}><X className="size-4" /></Button>
-    </div>
-    <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
-      <Input id={id} autoFocus className="min-h-11 bg-background sm:min-h-9" maxLength={2000} placeholder={placeholder} value={text} onChange={event => setText(event.target.value)}
-        onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); void run(); } }} />
-      <Button type="button" className="min-h-11 shrink-0 sm:min-h-9" data-draft={id} disabled={busy || !text.trim()} onClick={() => void run()}><Sparkles className="size-4" />{ct("schemes.draft")}</Button>
-    </div>
-  </div>;
+  const [error, setError] = useState("");
+  const label = `${section} · ${ct("schemes.aiOpen")}`;
+  const run = async () => {
+    if (busy || !text.trim()) return;
+    setError("");
+    try { await onDraft(text.trim()); setText(""); setOpen(false); }
+    catch (failure) { setError(errorText(failure)); }
+  };
+  return <AgentWritingPopover label={label} open={open} onOpenChange={setOpen} triggerProps={{ "data-open-draft": id }}>
+    <label htmlFor={id} className="text-sm text-muted-foreground">{ct("schemes.aiPrompt")}</label>
+    <Input id={id} className="min-h-11 bg-background" maxLength={2000} placeholder={placeholder} value={text} readOnly={busy} onChange={event => setText(event.target.value)}
+      onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); void run(); } }} />
+    {error && <InlineAlert onDismiss={() => setError("")}>{error}</InlineAlert>}
+    <Button type="button" className="min-h-11 self-end" data-draft={id} disabled={busy || !text.trim()} onClick={() => void run()}>{ct("schemes.draft")}</Button>
+  </AgentWritingPopover>;
 }
 
 function RowButtons({ index, count, readOnly, label, onMove, onRemove }: { index: number; count: number; readOnly: boolean; label: string; onMove: (step: number) => void; onRemove: () => void }) {

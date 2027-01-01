@@ -675,6 +675,11 @@ it("blocks an editor with an unavailable node catalog and retries without creati
   expect(retry).toBeDefined();
   await act(async () => retry.click());
   expect(host.textContent).not.toContain("Catalog unavailable");
+  expect(host.querySelector(".react-flow")).toBeNull();
+  expect(document.querySelector('[data-workflow-kind-step]')).toBeNull();
+  const sourceStep = document.querySelector('[role="dialog"][data-workflow-creation-dialog] [data-workflow-source-step]')!;
+  expect(sourceStep).not.toBeNull();
+  await act(async () => [...sourceStep.querySelectorAll("button")].find(button => button.textContent === "空白创建")!.click());
   expect(host.querySelector(".react-flow")).not.toBeNull();
   // Pageview telemetry is allowed; opening/retrying the editor must not mutate business data.
   expect(vi.mocked(fetch).mock.calls.filter(([, options]) => options?.method === "POST").map(([url]) => String(url))).toEqual(["/api/monitor/pageview"]);
@@ -726,6 +731,11 @@ it("gives pipeline creation a full-page editor with its own action bar", async (
   await act(async () => root.render(<App />));
   expect(host.querySelector('nav[aria-label="模块"]')).toBeNull();
   expect(host.querySelector('nav[aria-label="构建"]')).toBeNull();
+  expect(host.querySelector('[aria-label="流水线画布"]')).toBeNull();
+  expect(document.querySelector('[data-workflow-kind-step]')).toBeNull();
+  const sourceStep = document.querySelector('[role="dialog"][data-workflow-creation-dialog] [data-workflow-source-step]')!;
+  expect(sourceStep).not.toBeNull();
+  await act(async () => [...sourceStep.querySelectorAll("button")].find(button => button.textContent === "空白创建")!.click());
   expect(host.querySelector('input[aria-label="流水线名称"]')).not.toBeNull();
   expect(host.querySelector('button[value="save-run"]')?.textContent).toContain("保存并执行");
   expect(host.querySelector('[aria-label="流水线画布"]')).not.toBeNull();

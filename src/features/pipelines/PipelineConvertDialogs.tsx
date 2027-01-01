@@ -1,6 +1,6 @@
 import { Copy, Download, FileUp } from "lucide-react";
 import { Dialog } from "radix-ui";
-import { useDeferredValue, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useDeferredValue, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { CodeEditor } from "../../shared/editor/CodeEditor";
 import { commonText, pipelineConvertText as text, useCommonTranslation } from "../../shared/i18n/i18n";
@@ -99,7 +99,7 @@ function Preview({ result, format }: { result: ConvertResult | undefined; format
 }
 
 /** Convert a file of another platform; the editor changes only after a confirmation. */
-export function PipelineImportDialog({ onApply, onClose, renderNotification }: { renderNotification?: RenderNotification | undefined; onApply: (definition: string) => void; onClose: () => void }) {
+export function PipelineImportDialog({ onApply, onClose, renderNotification, forCreation = false, presentation = "dialog" }: { forCreation?: boolean; presentation?: "dialog" | "embedded"; renderNotification?: RenderNotification | undefined; onApply: (definition: string) => void; onClose: () => void }) {
   useCommonTranslation();
   const id = useId(), input = useRef<HTMLInputElement>(null);
   const [source, setSource] = useState(""), [fileName, setFileName] = useState(""), [chosen, setChosen] = useState<SourceFormat | "auto">("auto"), [tooLarge, setTooLarge] = useState(false), [confirming, setConfirming] = useState(false);
@@ -122,11 +122,24 @@ export function PipelineImportDialog({ onApply, onClose, renderNotification }: {
     if (file.size > MAX_SOURCE) { setTooLarge(true); setSource(""); return; }
     setTooLarge(false); setSource(await file.text());
   };
-  return <>
-    <Shell title={text("import")} description={text("importHelp")} onClose={onClose} footer={<>
-      <Button type="button" variant="outline" className="min-h-11" onClick={onClose}>{commonText("common.cancel")}</Button>
-      <Button type="button" className="min-h-11" disabled={!result?.text || deferred !== source} onClick={() => setConfirming(true)}>{text("apply")}</Button>
-    </>}>
+  const embedded = presentation === "embedded";
+  const confirmationHeading = useRef<HTMLHeadingElement>(null);
+  const review = useRef<HTMLButtonElement>(null);
+  const restoreReviewFocus = useRef(false);
+  useEffect(() => {
+    if (!embedded) return;
+    if (confirming) confirmationHeading.current?.focus();
+    else if (restoreReviewFocus.current) { review.current?.focus(); restoreReviewFocus.current = false; }
+  }, [embedded, confirming]);
+  const applyLabel = text(forCreation ? "applyNew" : "apply");
+  const target = text(forCreation ? "applyTargetNew" : "applyTarget");
+  const description = text(forCreation ? "applyHelpNew" : "applyHelp", { errors: remaining });
+  const apply = () => { if (result?.text && deferred === source) { onApply(resolved?.text ?? result.text); onClose(); } };
+  const footer = <>
+    <Button type="button" variant="outline" className="min-h-11" onClick={onClose}>{commonText(embedded ? "account.back" : "common.cancel")}</Button>
+    <Button ref={review} type="button" className="min-h-11" disabled={!result?.text || deferred !== source} onClick={() => setConfirming(true)}>{applyLabel}</Button>
+  </>;
+  const content = <>
       <div className="grid min-w-0 gap-4 lg:grid-cols-2">
         <div className="min-w-0 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -147,8 +160,25 @@ export function PipelineImportDialog({ onApply, onClose, renderNotification }: {
       </div>
       {Object.keys(includes).length > 0 && <ul aria-label={text("includes")} className="mt-4 space-y-2">{Object.keys(includes).map(name => <li key={name} className="flex flex-wrap items-center gap-2 text-sm"><span className="min-w-0 flex-1 break-all">{text("included", { name })}</span><Button type="button" variant="ghost" className="min-h-11" onClick={() => setIncludes(({ [name]: _old, ...rest }) => rest)}>{text("removeInclude")}</Button></li>)}</ul>}
       {result && <div className="mt-4"><Notes notes={result.notes} {...(guide ? { guide } : {})} /></div>}
-    </Shell>
-    {confirming && result?.text && <DeleteConfirmDialog action={text("apply")} target={text("applyTarget")} description={text("applyHelp", { errors: remaining })} onClose={() => setConfirming(false)} onConfirm={() => { onApply(resolved?.text ?? result.text); onClose(); }} />}
+  </>;
+  if (embedded) return <div data-platform-import-panel className="min-w-0 space-y-4">
+    {confirming ? <>
+      <h2 ref={confirmationHeading} tabIndex={-1} className="text-lg font-semibold">{target}</h2>
+      <p className="text-sm text-muted-foreground">{description}</p>
+      <div className="dialog-footer pb-[env(safe-area-inset-bottom)]">
+        <Button type="button" variant="outline" className="min-h-11" onClick={() => { restoreReviewFocus.current = true; setConfirming(false); }}>{commonText("account.back")}</Button>
+        <Button type="button" className="min-h-11" onClick={apply}>{commonText("common.confirm")}</Button>
+      </div>
+    </> : <>
+      <h2 className="text-lg font-semibold">{text("import")}</h2>
+      <p className="text-sm text-muted-foreground">{text("importHelp")}</p>
+      {content}
+      <div className="dialog-footer pb-[env(safe-area-inset-bottom)]">{footer}</div>
+    </>}
+  </div>;
+  return <>
+    <Shell title={text("import")} description={text("importHelp")} onClose={onClose} footer={footer}>{content}</Shell>
+    {confirming && result?.text && <DeleteConfirmDialog action={applyLabel} target={target} description={description} onClose={() => setConfirming(false)} onConfirm={apply} />}
   </>;
 }
 

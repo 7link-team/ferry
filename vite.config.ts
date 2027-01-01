@@ -1,22 +1,11 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { fileURLToPath } from "node:url";
 
-const releaseConfig = new URL("./desktop/tauri.conf.json", import.meta.url);
-const releaseRepository: unknown = existsSync(releaseConfig)
-  ? JSON.parse(readFileSync(releaseConfig, "utf8"))?.plugins?.release?.repository
-  : undefined;
-const feedbackUrl = typeof releaseRepository === "string" &&
-  /^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/.exec(releaseRepository)?.[0] === releaseRepository &&
-  ![".", ".."].includes(releaseRepository.split("/")[1]!)
-  ? `https://github.com/${releaseRepository}/issues/new`
-  : "";
-
 export default defineConfig({
-  define: { __CLIENT_UPDATE_FEEDBACK_URL__: JSON.stringify(feedbackUrl) },
   plugins: [react(), tailwindcss(), {
     name: "client-build",
     apply: "build",

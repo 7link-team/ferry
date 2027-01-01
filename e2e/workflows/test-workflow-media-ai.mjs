@@ -1,3 +1,4 @@
+import { startBlank } from '../lib/ui-template-chooser.mjs';
 import { launchBrowser } from '../lib/env.mjs';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
@@ -95,6 +96,7 @@ try{
   let imageRow=await create([{id:'image',type:'image.input',params:files.find(n=>n.type==='image.input').example_params}]);await page.goto(`${origin}/zh-CN${root}/workflows/${imageRow.id}/edit`);await page.locator('.react-flow__node[data-id="image"]').click();const uploadResponse=page.waitForResponse(r=>r.url().endsWith(`/workflows/${imageRow.id}/assets`)&&r.request().method()==='POST');await page.getByLabel('上传文件',{exact:true}).setInputFiles({name:'ui-pixel.png',mimeType:'image/png',buffer:png});assert.equal((await uploadResponse).status(),201);await page.locator('img[alt="ui-pixel.png"]').waitFor();const savedResponse=page.waitForResponse(r=>r.url().endsWith(`/workflows/${imageRow.id}`)&&r.request().method()==='PATCH');await page.getByRole('button',{name:'保存',exact:true}).click();assert.equal((await savedResponse).status(),200);imageRow=await api(`${root}/workflows/${imageRow.id}`);assert.equal(JSON.parse(imageRow.definition).nodes[1].params.file.name,'ui-pixel.png');await page.reload();await page.locator('.react-flow__node[data-id="image"]').click();const img=page.locator('img[alt="ui-pixel.png"]');await img.waitFor();await page.waitForFunction(()=>document.querySelector('img[alt="ui-pixel.png"]')?.naturalWidth===1);await page.screenshot({path:join(directory,'image-upload.png'),fullPage:true});await run(imageRow);
   pass('browser uploads and previews an actual image, persists it and runs the saved file node; ledger is accessible');
   await page.goto(`${origin}/zh-CN${root}/workflows/new`);
+  await startBlank(page);
   await page.getByRole('button',{name:'添加第一个节点',exact:true}).click();
   await page.getByRole('dialog').getByRole('button',{name:'手动触发',exact:true}).click();
   await page.locator('.react-flow__node').getByRole('button',{name:'向右添加节点',exact:true}).click();

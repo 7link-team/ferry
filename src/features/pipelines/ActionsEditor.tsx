@@ -6,17 +6,18 @@ import { ActionsConditionField, ActionsPhase } from "./ActionsExecutionFields";
 import { StepMap } from "./ActionMapFields";
 import { FieldCaption, FieldHelpContext } from "../../shared/forms/FieldHelp";
 import { actionsFieldHelp } from "./ActionsFieldHelp";
-import { ActionsVariableHelper } from "./ActionsVariableHelper";
+import { ActionVariableContext } from "./ActionsVariableHelper";
 import { Background,Controls,Handle,Position,ReactFlow,type Connection,type Node,type NodeProps } from "@xyflow/react";
 import { FitCanvas } from "../../shared/editor/FitCanvas";
 import { InsertEdge } from "../../shared/editor/InsertEdge";
 import { insertLayout } from "../../shared/editor/insertion-layout";
 import "@xyflow/react/dist/style.css";
 import { cn } from "cn";
-import { ArrowRight,FileInput,FileOutput,GitFork,GripVertical,Plus,Trash2,Unlink2,X } from "lucide-react";
+import { ArrowRight,GitFork,GripVertical,Plus,Trash2,Unlink2,X } from "lucide-react";
+import { createPortal } from "react-dom";
 import { lazy,Suspense,useEffect,useMemo,useRef,useState,type ReactNode } from "react";
 import { AutoField } from "../../shared/forms/auto-form";
-import { commonText,executionText,pipelineConvertText,useCommonTranslation,workflowText } from "../../shared/i18n/i18n";
+import { commonText,executionText,useCommonTranslation,workflowText } from "../../shared/i18n/i18n";
 import type { Option } from "../../shared/resources/types";
 import { Button } from "../../shared/ui/button";
 import { DeleteConfirmDialog } from "../../shared/ui/DeleteConfirmDialog";
@@ -26,8 +27,6 @@ import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuIte
 import { addActionJob,addActionStep,connectActionJobs,duplicateActionJob,duplicateActionStep,editActionJob,editActionStep,editActionWorkflow,insertActionJob,parseActions,removeActionJob,removeActionStep,setActionJobApproval,type ActionJob } from "./actions-workflow";
 import { InlineAlert } from "../../shared/ui/inline-alert";
 
-const PipelineImportDialog = lazy(() => import("./PipelineConvertDialogs").then(module => ({ default: module.PipelineImportDialog })));
-const PipelineExportDialog = lazy(() => import("./PipelineConvertDialogs").then(module => ({ default: module.PipelineExportDialog })));
 type Binding = { job_id: string; target_kind: string; target_ref: string; image: string };
 type Selection = { job: string; step?: number };
 type JobData = { job: ActionJob; selected?: Selection; readOnly: boolean; canDelete: boolean; missingHost: boolean; select: (value: Selection) => void; addJob: (job: string, mode: "serial" | "parallel") => void; addStep: (job: string, kind?: "run" | "checkout" | "action" | "notification") => void; removeJob: (job: string) => void };
@@ -54,11 +53,12 @@ const edgeTypes = { insert: InsertEdge };
 const YamlEditor = lazy(() => import("./YamlEditor").then(module => ({ default: module.YamlEditor })));
 const inputClass = "w-full rounded-md border border-input bg-background px-3 py-2 text-sm";
 
-export function ActionsEditor({ draft, options, readOnly, fillHeight = false, requireExecutorBinding = true, mode, onModeChange, onChange, onValidityChange, renderCheckout, renderCheckoutBatch, renderNotification }: {
+export function ActionsEditor({ draft, options, readOnly, fillHeight = false, requireExecutorBinding = true, mode, onModeChange, globalSettingsTarget, onChange, onValidityChange, renderCheckout, renderCheckoutBatch, renderNotification }: {
   draft: Record<string, unknown>; options: Option[]; readOnly: boolean;
   fillHeight?: boolean;
   requireExecutorBinding?: boolean;
   mode?: "visual" | "yaml";
+  globalSettingsTarget?: HTMLElement | null;
   onModeChange?: (mode: "visual" | "yaml") => void;
   onChange: (patch: Record<string, unknown>) => void; onValidityChange: (invalid: boolean) => void;
   renderCheckout?: (jobId: string, stepIndex: number) => ReactNode;
@@ -72,8 +72,7 @@ export function ActionsEditor({ draft, options, readOnly, fillHeight = false, re
   const tab = mode ?? internalTab;
   const setTab = onModeChange ?? setInternalTab;
   const [selection, setSelection] = useState<Selection>();
-  const [workflowSettings, setWorkflowSettings] = useState(false);
-  const select = (value: Selection) => { setWorkflowSettings(false); setSelection(value); };
+  const select = setSelection;
   const [measurements, setMeasurements] = useState<Record<string, { width: number; height: number }>>({});
   const [selectedNodes, setSelectedNodes] = useState<string[]>([]);
   const [selectedEdge, setSelectedEdge] = useState<{ source: string; target: string }>();
@@ -81,9 +80,6 @@ export function ActionsEditor({ draft, options, readOnly, fillHeight = false, re
   const [pendingDelete, setPendingDelete] = useState<{ action: string; target: string; run: () => void }>();
   const [pendingApproval, setPendingApproval] = useState<string>();
   const panel = useRef<HTMLElement>(null);
-  const variableTarget = useRef<HTMLInputElement | HTMLTextAreaElement>(null);
-  const [variableHelper, setVariableHelper] = useState(false);
-  const [converting, setConverting] = useState<"import" | "export">();
   const undo = useRef<Record<string, unknown>[]>([]), redo = useRef<Record<string, unknown>[]>([]);
   const snapshot = () => ({ definition: source, executor_bindings: draft.executor_bindings ?? [], checkout_bindings: draft.checkout_bindings ?? [], graph_layout: draft.graph_layout ?? {} });
   function commit(patch: Record<string, unknown>) { undo.current = [...undo.current.slice(-99), snapshot()]; redo.current = []; onChange(patch); }
@@ -97,7 +93,7 @@ export function ActionsEditor({ draft, options, readOnly, fillHeight = false, re
   const bindings = (draft.executor_bindings ?? []) as Binding[];
   const missingHosts = requireExecutorBinding ? parsed.jobs.filter(job => job.raw["ferry-approval"] !== true && !bindings.some(binding => binding.job_id === job.id && (binding.target_kind === "pool" || (binding.target_ref && binding.target_ref !== "0")))) : [];
   useEffect(() => { onValidityChange(!!parsed.error || !parsed.jobs.length || missingHosts.length > 0); return () => onValidityChange(false); }, [parsed.error, parsed.jobs.length, missingHosts.length, onValidityChange]);
-  useEffect(() => { panel.current?.querySelector<HTMLInputElement>("input")?.focus(); }, [selection?.job, selection?.step, workflowSettings]);
+  useEffect(() => { panel.current?.querySelector<HTMLInputElement>("input")?.focus(); }, [selection?.job, selection?.step]);
   const layout = (draft.graph_layout ?? {}) as Record<string, { x: number; y: number }>;
   // checkout_bindings use { job_id, step_id, ...repository fields }; step_id is the stable YAML step.id assigned by the checkout form.
   const checkoutBindings = (draft.checkout_bindings ?? []) as { job_id: string; step_id: string }[];
@@ -218,38 +214,23 @@ export function ActionsEditor({ draft, options, readOnly, fillHeight = false, re
     else if (command && event.key.toLowerCase() === "y") {event.preventDefault();history(true);}
     else if (command && event.key.toLowerCase() === "d") {event.preventDefault();duplicate();}
     else if (event.key === "Delete" || event.key === "Backspace") {event.preventDefault();deleteSelection();}
-    else if (event.key === "Escape") {setSelection(undefined);setSelectedEdge(undefined);setWorkflowSettings(false);}
+    else if (event.key === "Escape") {setSelection(undefined);setSelectedEdge(undefined);}
     else if (event.key === "Enter") { const id=(event.target as HTMLElement).closest<HTMLElement>(".react-flow__node")?.dataset.id;if(id)select({job:id}); }
-  }} onFocusCapture={event => {
-    const element = event.target;
-    if ((element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) && element.closest("[data-action-expression]") && !element.closest("[data-action-helper]") && !element.readOnly && !element.disabled && (element instanceof HTMLTextAreaElement || ["text", "search", ""].includes(element.type))) variableTarget.current = element;
   }}>
-    {variableHelper && !readOnly && <ActionsVariableHelper jobs={parsed.jobs} job={job?.id} step={selection?.step} envNames={[...new Set([...Object.keys(parsed.document?.toJS()?.env ?? {}), ...Object.keys(job?.raw.env && typeof job.raw.env === "object" ? job.raw.env : {})])]} target={variableTarget} close={() => setVariableHelper(false)} />}
     {pendingDelete && <DeleteConfirmDialog action={executionText(pendingDelete.action)} target={pendingDelete.target} description={executionText("editor.deleteHelp")} onClose={() => setPendingDelete(undefined)} onConfirm={pendingDelete.run} />}
     {pendingApproval && <DeleteConfirmDialog action={workflowText("actions.convertApproval")} target={parsed.jobs.find(row => row.id === pendingApproval)?.name ?? pendingApproval} description={workflowText("actions.convertApprovalHelp")} onClose={() => setPendingApproval(undefined)} onConfirm={() => change(() => setActionJobApproval(source, pendingApproval, true))} />}
-    {converting && <Suspense fallback={null}>{converting === "import" ? <PipelineImportDialog renderNotification={renderNotification} onClose={() => setConverting(undefined)} onApply={definition => {
-      // Bindings and positions belong to the replaced jobs, even where an id is the same.
-      setSelection(undefined); change(() => definition, { executor_bindings: [], checkout_bindings: [], graph_layout: {} });
-    }} /> : <PipelineExportDialog definition={source} onClose={() => setConverting(undefined)} />}</Suspense>}
-    <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-      {mode === undefined && <div className="flex min-w-0 flex-wrap gap-1" role="tablist" aria-label={executionText("editor.mode")}>
-        {([["visual", executionText("shared.common.form.visual")], ["yaml", workflowText("advancedYaml")]] as const).map(([key, title]) => (
-          <Button key={key} type="button" role="tab" aria-selected={tab === key}
-            variant={tab === key ? "secondary" : "ghost"} className="max-xl:min-h-11 pointer-coarse:min-h-11"
-            onClick={() => setTab(key)}>{title}</Button>
-        ))}
-      </div>}
-      <div className="ml-auto flex flex-wrap items-center gap-2">
-        {!readOnly && <Button type="button" variant="outline" size="sm" className="max-xl:min-h-11 pointer-coarse:min-h-11" onClick={() => setConverting("import")}>
-          <FileInput aria-hidden="true" />{pipelineConvertText("import")}
-        </Button>}
-        <Button type="button" variant="outline" size="sm" className="min-w-11 max-xl:min-h-11 pointer-coarse:min-h-11"
-          aria-label={pipelineConvertText("export")} title={pipelineConvertText("export")} onClick={() => setConverting("export")}>
-          <FileOutput aria-hidden="true" /><span className="hidden sm:inline">{pipelineConvertText("export")}</span>
-        </Button>
-      </div>
-    </div>
-    {tab === "visual" && !parsed.error && <div className="flex flex-wrap items-center justify-between gap-3"><span className="text-xs text-muted-foreground">GitHub Actions</span><div className="flex gap-2">{!readOnly && <Button type="button" variant="outline" size="sm" aria-pressed={variableHelper} onClick={() => setVariableHelper(current => !current)}>{workflowText("actions.variableHelper")}</Button>}<Button type="button" variant="outline" size="sm" aria-pressed={workflowSettings} onClick={() => { setSelection(undefined); setWorkflowSettings(true); }}>{workflowText("actions.workflowSettings")}</Button></div></div>}
+    {globalSettingsTarget && parsed.document && !parsed.error && createPortal(
+      <ActionVariableContext.Provider value={{ jobs: parsed.jobs, envNames: [] }}>
+        <section data-pipeline-global-settings className="mt-4 space-y-3 border-t pt-3" aria-label={workflowText("actions.globalConfiguration")}>
+          <h2 className="text-sm font-semibold">{workflowText("actions.globalConfiguration")}</h2>
+          <ActionsWorkflowSettings value={parsed.document.toJS()} readOnly={readOnly} update={values => change(() => editActionWorkflow(source, values))} />
+        </section>
+      </ActionVariableContext.Provider>, globalSettingsTarget)}
+    {mode === undefined && <div className="flex min-w-0 flex-wrap gap-1" role="tablist" aria-label={executionText("editor.mode")}>
+      {([["visual", executionText("shared.common.form.visual")], ["yaml", workflowText("advancedYaml")]] as const).map(([key, title]) => (
+        <Button key={key} type="button" role="tab" aria-selected={tab === key} variant={tab === key ? "secondary" : "ghost"} className="min-h-11" onClick={() => setTab(key)}>{title}</Button>
+      ))}
+    </div>}
     {tab === "yaml" && missingHosts.length > 0 && <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive">{executionText("editor.missingHosts")}{missingHosts.map(row => <Button key={row.id} type="button" variant="outline" size="sm" onClick={() => { setSelection({ job: row.id }); setTab("visual"); }}>{row.name}</Button>)}</div>}
     {tab === "yaml" ? <Suspense fallback={<LoadingSkeleton variant="editor" label={executionText("editor.loadingYaml")} className="h-[520px]" />}><YamlEditor value={source} originalValue={originalSource.current} readOnly={readOnly} fillHeight={fillHeight} onChange={definition => {
       try { parseActions(definition); } catch { onChange({ definition }); return; }
@@ -288,10 +269,7 @@ export function ActionsEditor({ draft, options, readOnly, fillHeight = false, re
         <ContextMenu.Separator className="my-1 h-px bg-border" />
         <ContextMenu.Item disabled={!job || (step ? job.steps.length <= 1 : parsed.jobs.length <= 1)} className="rounded px-3 py-2 text-sm text-destructive outline-none focus:bg-accent data-[disabled]:opacity-50" onSelect={deleteSelection}>{workflowText("delete")} · Del / ⌫</ContextMenu.Item>
       </ContextMenu.Content></ContextMenu.Portal>}</ContextMenu.Root>
-      {workflowSettings && !parsed.error && <aside ref={panel} aria-label={workflowText("actions.workflowSettings")} className={cn("w-full max-h-[620px] space-y-4 overflow-y-auto border-t bg-background p-4 lg:w-80 lg:shrink-0 lg:border-l lg:border-t-0", fillHeight && "lg:max-h-none")}>
-        <div className="flex items-center justify-between gap-2"><h3 className="font-semibold">{workflowText("actions.workflowSettings")}</h3><Button type="button" variant="ghost" size="icon" aria-label={executionText("editor.closeSettings")} onClick={() => setWorkflowSettings(false)}><X className="size-4" /></Button></div>
-        <ActionsWorkflowSettings value={parsed.document!.toJS()} readOnly={readOnly} update={values => change(() => editActionWorkflow(source, values))} />
-      </aside>}
+      <ActionVariableContext.Provider value={{ jobs: parsed.jobs, job: job?.id, step: selection?.step, envNames: [...new Set([...Object.keys(parsed.document?.toJS()?.env ?? {}), ...Object.keys(job?.raw.env && typeof job.raw.env === "object" ? job.raw.env : {})])] }}>
       {job && <aside ref={panel} aria-label={step ? executionText("editor.stepSettings") : executionText("editor.jobSettings")} className={cn("w-full space-y-4 overflow-y-auto border-t bg-background p-4 max-h-[620px] lg:w-80 lg:shrink-0 lg:border-l lg:border-t-0", fillHeight && "lg:max-h-none")}>
         <div className="flex items-center justify-between gap-2"><h3 className="min-w-0 font-semibold">{step ? executionText("editor.stepSettings") : executionText("editor.jobSettings")}</h3><div className="flex shrink-0 items-center gap-1">{!readOnly && step && selection?.step !== undefined && <Button type="button" variant="destructive" size="icon" aria-label={executionText("editor.deleteStepName", { name: step.name || step.uses || selection.step + 1 })} title={executionText("editor.deleteStep")} onClick={() => {
           const jobId = job.id, index = selection.step!;
@@ -332,6 +310,7 @@ export function ActionsEditor({ draft, options, readOnly, fillHeight = false, re
         </>}
         {!step && <ActionFragmentYaml key={job.id} source={source} job={job.id} original={originalSource.current} readOnly={readOnly} onChange={definition => change(() => definition)} />}
       </aside>}
+      </ActionVariableContext.Provider>
     </div>}
     {(parsed.error || error || !parsed.jobs.length) && <InlineAlert>{parsed.error || error || executionText("workflow.jobsRequired")}</InlineAlert>}
   </div></FieldHelpContext.Provider>;

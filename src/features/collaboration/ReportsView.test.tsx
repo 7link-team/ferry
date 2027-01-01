@@ -78,10 +78,16 @@ it("shows the reading, velocity, flow, cycle time and the iteration report", asy
 
 it("hands the numbers to the picked Agent as a task and links its conversation", async () => {
   const { fetch } = await render(["collaboration.read", "collaboration.create", "collaboration.update", "conversations.run"]);
-  const picker = host.querySelector<HTMLSelectElement>("#report-agent")!;
+  const summary = host.querySelector("[data-summary]")!;
+  expect(summary.querySelector("[data-key-metrics]")!.compareDocumentPosition(host.querySelector("[data-summary-text]")!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(host.querySelector("[data-cycle]")!.compareDocumentPosition(host.querySelector("[data-iteration-summary]")!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(host.querySelector("[data-iteration-summary]")!.compareDocumentPosition(host.querySelector("[data-standup]")!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(document.getElementById("report-agent")).toBeNull();
+  await act(async () => summary.querySelector<HTMLButtonElement>('[aria-label="让智能体解读"]')!.click());
+  const picker = document.querySelector<HTMLSelectElement>("#report-agent")!;
   expect([...picker.options].map(o => o.value)).toEqual(["", "agent:5"]);
   await act(async () => { picker.value = "agent:5"; picker.dispatchEvent(new Event("change", { bubbles: true })); });
-  const go = [...host.querySelectorAll<HTMLButtonElement>("[data-interpret] button")].find(b => b.textContent?.includes("开始解读"))!;
+  const go = [...document.querySelectorAll<HTMLButtonElement>("[data-interpret] button")].find(b => b.textContent?.includes("开始解读"))!;
   await act(async () => go.click());
   await act(async () => {});
   const create = fetch.mock.calls.find(([url, init]) => String(url).endsWith("/work-items") && init?.method === "POST")!;
@@ -90,7 +96,7 @@ it("hands the numbers to the picked Agent as a task and links its conversation",
   expect(body.description).toContain(report.summary);
   expect(body.description).toContain("\"finished\": 5");
   expect(fetch.mock.calls.some(([url]) => String(url).endsWith("/work-items/40/execute"))).toBe(true);
-  expect(host.querySelector<HTMLAnchorElement>('[data-interpret] a[href="/c/77"]')).not.toBeNull();
+  expect(document.querySelector<HTMLAnchorElement>('[data-interpret] a[href="/c/77"]')).not.toBeNull();
 });
 
 it("keeps the brief short and leaves ids out", () => {
@@ -99,4 +105,11 @@ it("keeps the brief short and leaves ids out", () => {
   expect(data.flow).toHaveLength(6);
   expect(data.velocity[0]).not.toHaveProperty("id");
   expect(brief.startsWith("Read this.")).toBe(true);
+});
+
+it("preserves a custom date range and item type from a shared report URL", async () => {
+  history.replaceState(null, "", "/?period=custom&from=2026-12-01&to=2026-12-07&kind=defect");
+  const { fetch } = await render(["collaboration.read"]);
+  expect(fetch.mock.calls.map(([url]) => url)).toContain("/api/workspaces/1/work-items-reports?from=2026-12-01&to=2026-12-07&kind=defect");
+  expect(host.querySelector("[data-range-invalid]")).toBeNull();
 });

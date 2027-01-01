@@ -1,3 +1,4 @@
+import { startBlank } from '../lib/ui-template-chooser.mjs';
 /** Browser acceptance against the production frontend, with isolated API fixtures. */
 import { launchBrowser } from '../lib/env.mjs';
 import assert from 'node:assert/strict';
@@ -152,6 +153,7 @@ try {
 
   permissions = ['pipelines.read', 'pipelines.create', 'pipeline-groups.read'];
   await page.goto(`${origin}/zh-CN/workspaces/109124796398174208/pipelines/new`);
+  await startBlank(page);
   await page.getByRole('tab', { name: '高级 YAML', exact: true }).click();
   await page.locator('.monaco-editor').waitFor({ timeout: 20000 });
   assert.equal(await page.getByRole('textbox', { name: 'GitHub Actions YAML' }).count(), 1);

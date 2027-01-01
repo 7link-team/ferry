@@ -1,3 +1,4 @@
+import { ExpressionInput } from "./ActionsVariableHelper";
 import { useState } from "react";
 import { AutoField } from "../../shared/forms/auto-form";
 import { executionText, workflowText as t } from "../../shared/i18n/i18n";
@@ -19,7 +20,7 @@ export function StepMap({ label, value, readOnly, change, output = false }: { la
         setNames(current => { const next = { ...current }; delete next[key]; return next; });
       }} />
       {names[key] !== undefined && (!names[key]!.trim() || (names[key]!.trim() !== key && Object.hasOwn(map, names[key]!.trim()))) && <p role="alert" className="w-full text-xs text-destructive">{t("actions.uniqueKey")}</p>}
-      <Input className="min-w-0 flex-1 basis-24" placeholder={output ? t("actions.outputValue") : undefined} data-action-expression aria-label={`${label}.${key}`} readOnly={readOnly || (typeof item === "object" && item !== null)} value={typeof item === "object" && item !== null ? JSON.stringify(item) : String(item ?? "")} onChange={event => change({ ...map, [key]: event.target.value })} />
+      <ExpressionInput fieldClassName="flex-1 basis-24" className="min-w-0 flex-1 basis-24" placeholder={output ? t("actions.outputValue") : undefined} aria-label={`${label}.${key}`} readOnly={readOnly || (typeof item === "object" && item !== null)} value={typeof item === "object" && item !== null ? JSON.stringify(item) : String(item ?? "")} onChange={event => change({ ...map, [key]: event.target.value })} />
       {!readOnly && <Button type="button" variant="ghost" size="sm" aria-label={`${output ? t("actions.deleteOutput") : executionText("editor.deleteParameter")} ${label}.${key}`} onClick={() => change(Object.fromEntries(Object.entries(map).filter(([name]) => name !== key)))}>{output ? t("actions.deleteOutput") : t("delete")}</Button>}
     </div>)}
     {!readOnly && <div className="flex justify-end"><Button type="button" variant="outline" size="sm" onClick={() => { const prefix = output ? "output" : "key"; let key = prefix, index = 2; while (Object.hasOwn(map, key)) key = `${prefix}_${index++}`; change({ ...map, [key]: "" }); }}>{output ? t("actions.addOutput") : executionText("editor.addParameter")}</Button></div>}

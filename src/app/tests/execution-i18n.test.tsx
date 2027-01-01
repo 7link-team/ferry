@@ -57,6 +57,36 @@ it("accepts an explicit shared pool binding without requiring a specific host", 
   expect(host.textContent).not.toContain(executionText("editor.missingHosts"));
 });
 
+it("anchors the variable helper to the exact editable field without an editor toolbar", async () => {
+  const settings = document.createElement("div");
+  document.body.append(settings);
+  const changed = vi.fn();
+  try {
+    await act(async () => root.render(<ActionsEditor draft={{ definition: `env:\n  EXAMPLE: hello-world\n${DEFAULT_ACTIONS}` }} mode="visual" globalSettingsTarget={settings} options={[]} readOnly={false} onChange={changed} onValidityChange={() => {}} />));
+    expect(host.querySelector('[data-actions-toolbar]')).toBeNull();
+    const field = settings.querySelector<HTMLInputElement>('input[aria-label$=".EXAMPLE"]')!;
+    expect(field).not.toBeNull();
+    field.setSelectionRange(5, 6);
+    await act(async () => field.closest('[data-expression-field]')!.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!.click());
+    const panel = document.body.querySelector('[data-action-helper]')!;
+    expect(panel).not.toBeNull();
+    expect(changed).not.toHaveBeenCalled();
+    const reference = [...panel.querySelectorAll('button')].find(button => button.textContent?.startsWith('GITHUB_SHA'))!;
+    await act(async () => reference.click());
+    expect(parseActions(changed.mock.lastCall![0].definition).document.toJS().env.EXAMPLE).toBe('hello${{ github.sha }}world');
+  } finally { settings.remove(); }
+});
+
+it("does not offer variable insertion in a read-only global field", async () => {
+  const settings = document.createElement("div");
+  document.body.append(settings);
+  try {
+    await act(async () => root.render(<ActionsEditor draft={{ definition: `env:\n  EXAMPLE: value\n${DEFAULT_ACTIONS}` }} mode="visual" globalSettingsTarget={settings} options={[]} readOnly onChange={vi.fn()} onValidityChange={() => {}} />));
+    expect(settings.querySelector<HTMLInputElement>('input[aria-label$=".EXAMPLE"]')?.readOnly).toBe(true);
+    expect(settings.querySelector('[data-expression-field]')).toBeNull();
+  } finally { settings.remove(); }
+});
+
 it("keeps loaded pipeline logs and collapsed steps while translating the execution shell", async () => {
   const rawLog = "用户日志 / user log / 日本語ログ\n";
   const fetcher = vi.fn(async (url: string) => ({ ok: true, status: 200, json: async () => url.includes("/logs?")

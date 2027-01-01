@@ -22,6 +22,7 @@ import { useTranslation } from "react-i18next";
 import { Dashboard } from "../features/dashboard/Dashboard";
 import { CollaborationPage } from "../features/collaboration/CollaborationPage";
 import { GoalsPage } from "../features/collaboration/goals/GoalsPage";
+import { OkrTeamsSettings } from "../features/collaboration/goals/OkrTeamsSettings";
 import { SECTION_KEYS, sectionOf } from "../features/collaboration/types";
 import { Invitation } from "../features/workspaces/Invitation";
 import { api,ApiError,errorText,type Identity } from "../shared/api/api";
@@ -84,7 +85,7 @@ export function App() {
   // A conversation may still own a draft after its composer has unmounted.
   useUpdateGuard(() => {
     for (const session of conversationSessions.values()) {
-      for (const snapshot of session.tabSnapshots?.values() ?? [session.snapshot]) {
+      for (const snapshot of session.snapshots?.values() ?? []) {
         const data = snapshot?.data;
         if (data?.turns.some(turn => turn.owner_id === data.viewer_id && ["queued", "running", "stopping", "waiting"].includes(turn.state))) return true;
       }
@@ -396,11 +397,18 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
     ? <div className="space-y-3 p-4"><p role="alert">{nodeCatalogError}</p><Button variant="outline" onClick={() => setNodeCatalogRetry(value => value + 1)}>{commonText("common.retry")}</Button></div>
     : <LoadingSkeleton variant="editor" />;
 
+  const creationList = route.mode === "new" && !cloning && listConfig && (item.resource === "pipelines" || item.resource === "workflows")
+    ? <div className="flex h-full min-h-0 min-w-0 flex-col overflow-auto p-3 sm:p-5">
+        {item.resource === "pipelines" ? <PipelineList config={listConfig} workspace={current.id} permissions={permissions} />
+          : <WorkflowList config={listConfig} workspace={current.id} permissions={permissions} />}
+      </div>
+    : undefined;
+
   if ((formConfig?.editor && route.mode !== "list") || (item.resource === "pipelines" && (route.mode === "new" || route.mode === "edit")) ||
       (item.resource === "pipeline-templates" && ["new", "edit", "view"].includes(route.mode)))
     return <div className="h-full min-h-0 min-w-0">
       {!canVisit(item) ? <><AppearanceActions floating /><p role="alert">{commonText("shell.forbidden")}</p></> : nodeCatalogPending ? <><AppearanceActions floating />{nodeCatalogFeedback}</> : formConfig ? (
-        <ResourceForm key={`${current.id}/${item.resource}/${route.id ?? "new"}/${route.mode}`} config={formConfig} workspace={current.id} permissions={permissions} pipelineWorkspace headerActions={<AppearanceActions />} />
+        <ResourceForm key={`${current.id}/${item.resource}/${route.id ?? "new"}/${route.mode}`} config={formConfig} workspace={current.id} permissions={permissions} pipelineWorkspace creationBackdrop={creationList} headerActions={<AppearanceActions />} />
       ) : <><AppearanceActions floating /><UnavailablePage onBack={() => navigate({ mode: "list" }, {})} /></>}
     </div>;
 
@@ -515,7 +523,9 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
             item.resource === "dashboard" ? <Dashboard key={current.id} workspace={current.id} /> :
             item.resource === "notification-inbox" || item.resource === "notification-push-deliveries" ?
               <NotificationCenter key={`${current.id}/${item.resource}`} workspace={current.id} inbox={item.resource === "notification-inbox"} permissions={permissions} machineAlerts={identity.cluster_machine_alerts} /> :
+            item.resource === "okr-teams" ? <OkrTeamsSettings key={current.id} workspace={current.id} me={identity.user.id} canListPeople={permissions.has("collaboration.read")} /> :
             item.resource === "okr-objectives" ? <GoalsPage key={current.id} workspace={current.id} permissions={permissions} me={identity?.user.id ?? "0"}
+              teamsSettingsHref={href({ workspace: current.id, group: "ops", item: "okr-teams", mode: "list" }, {})}
               renderTable={(config, refreshKey) => <ResourceTable config={config} workspace={current.id} permissions={permissions} refreshKey={refreshKey} />} /> :
             item.resource === "work-items" ? <CollaborationPage
               key={current.id}

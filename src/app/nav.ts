@@ -48,7 +48,7 @@ export const nav: NavGroup[] = [
     key: "collaboration",
     get label() { return commonText("collaboration:nav"); },
     // Views of everything at a glance, then one managed list per type.
-    items: [...(["overview", "board", "calendar", "reports", "roadmap", "milestones", "iterations", "goals", "requirements", "tasks", "defects", "knowledge", "files", "testing", "automation", "customize"] as const).map(view => ({
+    items: [...(["overview", "board", "calendar", "reports", "roadmap", "milestones", "iterations", "requirements", "tasks", "defects", "knowledge", "files", "testing", "automation", "customize"] as const).map(view => ({
       key: view,
       get label() { return commonText(["overview", "board", "calendar", "reports"].includes(view) ? `collaboration:view.${view}` : `collaboration:nav.${view}`); },
       resource: "work-items",
@@ -121,6 +121,7 @@ export const nav: NavGroup[] = [
     get label() { return commonText("nav.maintenance"); },
     items: [
       { key: "workspace-settings", get label() { return commonText("resource-domain:workspace.settings"); }, resource: "workspace-settings", permission: "settings.update" },
+      { key: "okr-teams", get label() { return commonText("collaboration:okr.teams"); }, resource: "okr-teams", permission: "okr.manage", section: "nav.sections.access" },
       { key: "notification-channels", get label() { return commonText("notifications:emailChannels"); }, resource: "notification-channels", permission: "notifications.read", params: {scope:"email"}, section:"nav.sections.notifications" },
       { key: "notification-sms", get label() { return commonText("notifications:smsChannels"); }, resource: "notification-channels", permission: "notifications.read", params: {scope:"sms"}, section:"nav.sections.notifications" },
       { key: "notification-platforms", get label() { return commonText("notifications:platformChannels"); }, resource: "notification-channels", permission: "notifications.read", params: {scope:"platforms"}, section:"nav.sections.notifications" },

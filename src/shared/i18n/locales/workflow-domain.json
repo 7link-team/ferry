@@ -744,6 +744,14 @@
     "이 작업의 단계, 환경, 조건 및 기본 설정을 삭제합니다. 다른 작업은 유지됩니다. 취소하면 원래 설정을 유지합니다.",
     "Ini membuang langkah dan tetapan pelaksanaan tugas, termasuk persekitaran, syarat dan tetapan lalai. Tugas lain dikekalkan. Batal untuk mengekalkan tetapan asal."
   ],
+  "actions.globalConfiguration": [
+    "Global configuration",
+    "全局配置",
+    "全域設定",
+    "グローバル設定",
+    "전역 설정",
+    "Konfigurasi global"
+  ],
   "actions.workflowSettings": [
     "Workflow settings",
     "工作流设置",
@@ -2257,12 +2265,12 @@
     "Aliran kerja"
   ],
   "kindHelp.actions": [
-    "Build, test and deploy · GitHub Actions YAML",
-    "构建、测试、部署 · GitHub Actions YAML",
-    "建置、測試、部署 · GitHub Actions YAML",
-    "ビルド・テスト・デプロイ · GitHub Actions YAML",
-    "빌드·테스트·배포 · GitHub Actions YAML",
-    "Bina, uji dan guna · GitHub Actions YAML"
+    "Build, test and deploy",
+    "构建、测试、部署",
+    "建置、測試、部署",
+    "ビルド・テスト・デプロイ",
+    "빌드·테스트·배포",
+    "Bina, uji dan kerah"
   ],
   "kindHelp.nodes": [
     "Connect triggers, data processing and branches on a canvas",

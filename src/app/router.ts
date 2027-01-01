@@ -114,7 +114,9 @@ export function href(route: Partial<Route>, query?: Record<string, string>) {
   for (const [key, value] of Object.entries(query ?? {})) if (value) params.set(key, value);
   if (legacyHealth && r.id) params.set("tab", "health");
   const groupKey = r.group === "build" && movedRepositoryItems.has(r.item) ? "repository" : r.group === "build" ? "workflow" : r.group === "monitoring" ? "deploy" : movedGroups[r.group] ?? r.group;
-  const item = nav.find(group => group.key === groupKey)?.items.find(item => item.key === r.item);
+  const legacyGoals = groupKey === "collaboration" && r.item === "goals";
+  if (legacyGoals) params.set("view", "overview");
+  const item = nav.find(group => group.key === groupKey)?.items.find(item => item.key === (legacyGoals ? "overview" : r.item));
   for (const [key, value] of Object.entries(item?.params ?? {})) if (!query?.[key]) params.set(key, value);
   if (["_login","_register","_initialize"].includes(r.workspace)) return localizedPath(`/${r.workspace.slice(1)}`, r.locale ?? currentLocale());
   if (r.workspace === "_workspaces") return localizedPath("/workspaces", r.locale ?? currentLocale());

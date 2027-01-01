@@ -169,6 +169,23 @@ try {
     await page.goto(url.replace('/zh-CN/', `/${locale}/`));
     await page.getByRole('button', { name: label, exact: true }).waitFor();
   }
+  // The old teams tab URL opens the same team and membership in workspace administration.
+  await page.goto(url + '?goals_view=teams');
+  await page.waitForURL('**/okr-teams');
+  await page.getByRole('button', { name: /Platform/ }).click();
+  const teamAdmin = page.getByRole('dialog', { name: 'Platform' });
+  await teamAdmin.getByRole('heading', { name: '团队成员', exact: true }).waitFor();
+  const versionBefore = (await request(base + `/okr-teams/${team.id}/members`)).version;
+  const [rosterSaved] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === 'PUT' && new URL(response.url()).pathname.endsWith(`/okr-teams/${team.id}/members`)),
+    teamAdmin.locator('form').last().getByRole('button', { name: '保存', exact: true }).click(),
+  ]);
+  assert(rosterSaved.ok(), `roster save: ${rosterSaved.status()}`);
+  await teamAdmin.getByRole('heading', { name: '团队成员', exact: true }).waitFor();
+  const rosterAfter = await request(base + `/okr-teams/${team.id}/members`);
+  assert(rosterAfter.version > versionBefore);
+  assert(rosterAfter.items.some(row => row.user_id === owner && row.team_role === 'manager'));
+  await page.screenshot({ path: resolve(evidence, 'workspace-team-management.png') });
   assert.deepEqual(errors, []);
   console.log(`PASS goal detail and alignment at four widths. Evidence: ${evidence}`);
 } finally {

@@ -14,6 +14,17 @@ it("parses and builds a localized result review detail outside the menu", () => 
   expect(parse(`/workspaces/${workspace}/result-reviews`, "").mode).toBe("list");
   expect(nav.flatMap(group => group.items).some(item => item.resource === "result-reviews")).toBe(false);
 });
+it("retires the delivery goals list without breaking old item links or changing OKR", () => {
+  const workItems = `/zh-CN/workspaces/${workspace}/work-items`;
+  expect(nav.find(group => group.key === "collaboration")!.items.some(item => item.key === "goals")).toBe(false);
+  expect(parse(workItems, "?view=goals")).toMatchObject({ group: "collaboration", item: "overview" });
+  const oldItemQuery = "?view=goals&item=42";
+  const route = parse(workItems, oldItemQuery);
+  expect(route).toMatchObject({ group: "collaboration", item: "overview" });
+  expect(href({ ...route, item: "goals" }, { view: "goals", item: "42" })).toBe(`${workItems}?view=overview&item=42`);
+  expect(href(route, { item: "42" })).toBe(`${workItems}?item=42&view=overview`);
+  expect(parse(`/zh-CN/workspaces/${workspace}/okr-objectives`, "")).toMatchObject({ group: "collaboration", item: "okr-objectives" });
+});
 it("routes a workspace-settings list destination to its read-only singleton", () => {
   expect(parse(`/en-US/workspaces/${workspace}/workspace-settings`)).toMatchObject({ workspace, item: "workspace-settings", id: "1", mode: "view" });
   expect(parse(`/en-US/workspaces/${workspace}/workspace-settings/1/edit`)).toMatchObject({ workspace, item: "workspace-settings", id: "1", mode: "edit" });
@@ -140,7 +151,7 @@ it("keeps shared resource menu contexts in query parameters", () => {
 });
 
 it("opens the collaboration section named in the link", () => {
-  for (const view of ["overview", "board", "calendar", "reports", "goals", "requirements", "tasks", "defects"]) {
+  for (const view of ["overview", "board", "calendar", "reports", "requirements", "tasks", "defects"]) {
     const url = new URL(href({ workspace, group: "collaboration", item: view, mode: "list" }, { view, goal: "5" }), "http://localhost");
     expect(url.pathname).toBe(`/en-US/workspaces/${workspace}/work-items`);
     expect(parse(url.pathname, url.search)).toMatchObject({ group: "collaboration", item: view, mode: "list" });
@@ -186,4 +197,11 @@ it("routes legacy application-health pages to deployments and preserves health d
     expect(parse(legacy + "/123", "")).toMatchObject({ group: "deploy", item: "apps", id: "123", mode: "view" });
   }
   expect(href({ workspace, locale: "en-US", group: "deploy", item: "overview", mode: "view", id: "123" }, { page: "2" })).toBe(`/en-US/workspaces/${workspace}/deployments/123?page=2&tab=health`);
+});
+
+it("offers OKR teams in workspace administration under its existing specialized permission", () => {
+  const route = parse(`/en-US/workspaces/${workspace}/okr-teams`, "");
+  expect(route).toMatchObject({ workspace, group: "ops", item: "okr-teams", mode: "list" });
+  expect(nav.find(group => group.key === "ops")!.items.find(item => item.key === "okr-teams")).toMatchObject({ permission: "okr.manage" });
+  expect(href(route, {})).toBe(`/en-US/workspaces/${workspace}/okr-teams`);
 });
