@@ -68,12 +68,12 @@ try {
     if(width<1200) assert(layout.touchTargets,`${name} actions must measure at least 44×44px`);
     assert.equal(await page.locator(`form.resource-detail a[href*="/${id}/edit"]`).count(),0);
     if(name==='pipeline') {
-      const exportButton=page.getByRole('button',{name:'导出到其他平台',exact:true});
+      const exportButton=actions.getByRole('button',{name:'导出到其他平台',exact:true});
       const visualTab=page.getByRole('tab',{name:'可视化',exact:true});
       await exportButton.waitFor();
-      const [button,tab]=await Promise.all([exportButton.boundingBox(),visualTab.boundingBox()]);
-      assert(Math.abs(button.y+button.height/2-tab.y-tab.height/2)<=2,
-        `Pipeline export and mode tabs must share a row at ${width}px`);
+      const [button,tab,titleBox]=await Promise.all([exportButton.boundingBox(),visualTab.boundingBox(),heading.getByRole('heading',{name:title,exact:true}).boundingBox()]);
+      assert(Math.abs(button.y+button.height/2-titleBox.y-titleBox.height/2)<=2&&button.x>=titleBox.x+titleBox.width,
+        `Pipeline export must share the saved record's title row at ${width}px`);
       if(width<1200) assert(button.width>=44&&button.height>=44&&tab.width>=44&&tab.height>=44,
         `Pipeline export and mode tabs must measure at least 44×44px at ${width}px`);
       await exportButton.click();

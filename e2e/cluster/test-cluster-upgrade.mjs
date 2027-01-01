@@ -574,10 +574,20 @@ async function mixedRaft(registryPort, next, oldImage, targetImage, targetNode) 
       const journal = JSON.parse(readState(host, 'cluster-versions.json'));
       return journal.current?.version ?? journal.initial;
     });
-    await until(() => {
-      const [databaseVersion, ...others] = versions();
-      return databaseVersion === oldVersion && others.includes(version) && raft().reachable;
-    }, 'Raft serves a majority with both node versions', 360);
+    let mixed;
+    try {
+      await until(() => {
+        const observed = versions();
+        const [databaseVersion, ...others] = observed;
+        const status = raft();
+        mixed = { versions: observed, reachable: status?.reachable, voterCount: status?.voters?.length };
+        return databaseVersion === oldVersion && others.includes(version) && status?.reachable;
+      }, 'Raft serves a majority with both node versions', 360);
+    } catch (error) {
+      console.error(`Mixed-version Raft evidence: ${JSON.stringify({ expected: { oldVersion, version }, observed: mixed })}`);
+      reportUpgradeFailure(primary.name, primary.state, resumed);
+      throw error;
+    }
     const result = await resumed.done;
     assert.equal(result.code, 0, result.output);
     assert.deepEqual(versions(), [version, version, version]);
