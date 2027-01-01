@@ -191,15 +191,17 @@ pub(super) async fn supersede(
                     .column(links::Column::Id)
                     .filter(links::Column::ConversationId.eq(room))
                     .filter(links::Column::ChatAgentId.is_in(ids))
-                    .filter(links::Column::MessageId.in_subquery(
-                        messages::Entity::find()
-                            .select_only()
-                            .column(messages::Column::Id)
-                            .filter(messages::Column::ConversationId.eq(room))
-                            .filter(messages::Column::OwnerId.eq(actor))
-                            .filter(messages::Column::Role.eq("user"))
-                            .into_query(),
-                    ))
+                    .filter(
+                        links::Column::MessageId.in_subquery(
+                            messages::Entity::find()
+                                .select_only()
+                                .column(messages::Column::Id)
+                                .filter(messages::Column::ConversationId.eq(room))
+                                .filter(messages::Column::OwnerId.eq(actor))
+                                .filter(messages::Column::Role.eq("user"))
+                                .into_query(),
+                        ),
+                    )
                     .into_query(),
             ),
         );

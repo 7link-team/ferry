@@ -498,7 +498,10 @@ pub(super) async fn direct_turn_owner_alive(s: &AppState, owner: &str) -> Result
     )
 }
 
-pub(super) async fn preceding_turn(conn: &impl ConnectionTrait, row: &turns::Model) -> Result<bool> {
+pub(super) async fn preceding_turn(
+    conn: &impl ConnectionTrait,
+    row: &turns::Model,
+) -> Result<bool> {
     use crate::entities::ai_chat_turns as links;
     use sea_orm::QueryTrait;
     // One turn at a time per room Agent (and per private conversation), in
