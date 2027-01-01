@@ -178,12 +178,12 @@ pub(super) async fn supersede(
     actor: Id,
     agent_ids: Option<Vec<i64>>,
 ) -> Result<()> {
-    use crate::entities::ai_chat_turns as links;
+    use crate::entities::{ai_chat_messages as messages, ai_chat_turns as links};
     let mut waiting = turns::Entity::find()
         .filter(turns::Column::ConversationId.eq(room))
-        .filter(turns::Column::OwnerId.eq(actor))
         .filter(turns::Column::State.eq(WAITING));
     if let Some(ids) = agent_ids {
+        // A group turn runs as the room Agent's sponsor, not the sender.
         waiting = waiting.filter(
             turns::Column::Id.in_subquery(
                 links::Entity::find()
@@ -191,9 +191,20 @@ pub(super) async fn supersede(
                     .column(links::Column::Id)
                     .filter(links::Column::ConversationId.eq(room))
                     .filter(links::Column::ChatAgentId.is_in(ids))
+                    .filter(links::Column::MessageId.in_subquery(
+                        messages::Entity::find()
+                            .select_only()
+                            .column(messages::Column::Id)
+                            .filter(messages::Column::ConversationId.eq(room))
+                            .filter(messages::Column::OwnerId.eq(actor))
+                            .filter(messages::Column::Role.eq("user"))
+                            .into_query(),
+                    ))
                     .into_query(),
             ),
         );
+    } else {
+        waiting = waiting.filter(turns::Column::OwnerId.eq(actor));
     }
     for mut turn in waiting.all(tx).await? {
         clear(tx, turn.id, true).await?;

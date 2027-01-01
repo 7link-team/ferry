@@ -2241,6 +2241,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn api_chat_rate_limit_keeps_capacity_for_an_unrelated_conversation() {
+        let (url, server, _) = retry_upstream(vec![StatusCode::TOO_MANY_REQUESTS]).await;
+        let (_dir, s, room) = fixture(&url).await;
+        advertise_retry(&s).await;
+        let parked = execute_turn(&s, room, "blocking-retry").await;
+        crate::entities::ai_turn_retries::Entity::update_many()
+            .col_expr(
+                crate::entities::ai_turn_retries::Column::NextAttemptAt,
+                Expr::value(db::now() + 60_000),
+            )
+            .filter(crate::entities::ai_turn_retries::Column::TurnId.eq(parked.id))
+            .exec(&s.db)
+            .await
+            .unwrap();
+        let mut sibling = parked.clone();
+        sibling.id = s.next_id().unwrap().into();
+        sibling.client_id = "queued-sibling".into();
+        sibling.state = "queued".into();
+        turns::Entity::insert(sibling.clone().into_active_model())
+            .exec(&s.db)
+            .await
+            .unwrap();
+        let mut other = conversations::Entity::find_by_id(room)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        other.id = s.next_id().unwrap().into();
+        conversations::Entity::insert(other.clone().into_active_model())
+            .exec(&s.db)
+            .await
+            .unwrap();
+        let unrelated = sent(&s, other.id.into(), "independent-turn").await;
+        assert!(run::claim(&s, sibling.id.into()).await.unwrap().is_none());
+        let rows = admission::candidates(&s, Some(1)).await.unwrap();
+        assert_eq!(
+            rows.iter().map(|row| Id::from(row.id)).collect::<Vec<_>>(),
+            [unrelated]
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn api_chat_retry_rollback_requires_parked_and_claimed_attempts_to_finish() {
         use crate::migration::Migrator;
         use sea_orm_migration::{MigratorTrait, SchemaManager};

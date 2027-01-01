@@ -536,6 +536,12 @@ pub(super) async fn candidates(s: &AppState, slots: Option<u64>) -> Result<Vec<t
                 }
                 Ok(None) => (),
             }
+            // A queued sibling blocked by an earlier turn cannot use a slot.
+            if matches!(row.state.as_str(), "queued" | super::retries::WAITING)
+                && super::run::preceding_turn(&s.db, &row).await?
+            {
+                continue;
+            }
             rows.push(row);
             if slots.is_some_and(|limit| rows.len() as u64 >= limit) {
                 return Ok(rows);

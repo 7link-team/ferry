@@ -498,6 +498,47 @@ pub(super) async fn direct_turn_owner_alive(s: &AppState, owner: &str) -> Result
     )
 }
 
+pub(super) async fn preceding_turn(conn: &impl ConnectionTrait, row: &turns::Model) -> Result<bool> {
+    use crate::entities::ai_chat_turns as links;
+    use sea_orm::QueryTrait;
+    // One turn at a time per room Agent (and per private conversation), in
+    // order; different room Agents run in parallel on their own hosts.
+    let mut earlier = turns::Entity::find()
+        .filter(turns::Column::ConversationId.eq(row.conversation_id))
+        .filter(turns::Column::Id.ne(row.id));
+    if let Some(link) = links::Entity::find_by_id(row.id).one(conn).await? {
+        // Agents sharing a working directory also run one at a time.
+        let peers = sharing_directory(conn, row.conversation_id, link.chat_agent_id).await?;
+        earlier = earlier.filter(
+            turns::Column::Id.in_subquery(
+                links::Entity::find()
+                    .select_only()
+                    .column(links::Column::Id)
+                    .filter(links::Column::ConversationId.eq(row.conversation_id))
+                    .filter(links::Column::ChatAgentId.is_in(peers))
+                    .into_query(),
+            ),
+        );
+    }
+    Ok(earlier
+        .filter(
+            sea_orm::Condition::any()
+                .add(turns::Column::State.is_in(["running", "stopping"]))
+                .add(
+                    sea_orm::Condition::all()
+                        .add(turns::Column::State.is_in([
+                            "queued",
+                            "waiting",
+                            super::retries::WAITING,
+                        ]))
+                        .add(turns::Column::Id.lt(row.id)),
+                ),
+        )
+        .one(conn)
+        .await?
+        .is_some())
+}
+
 pub(crate) async fn claim(
     s: &AppState,
     id: Id,
@@ -628,53 +669,7 @@ pub(crate) async fn claim(
             .await;
         return Ok(None);
     }
-    // One turn at a time per room Agent (and per private conversation), in
-    // order; different room Agents run in parallel on their own hosts.
-    let room_agent = crate::entities::ai_chat_turns::Entity::find_by_id(row.id)
-        .one(&tx)
-        .await?
-        .map(|link| link.chat_agent_id);
-    let same_agent: Option<Vec<i64>> = match room_agent {
-        Some(agent) => {
-            // Room Agents working in the same directory take turns too: the Runner
-            // allows one Agent per directory, so parallel turns there would fail.
-            let peers = sharing_directory(&tx, c.id, agent).await?;
-            Some(
-                crate::entities::ai_chat_turns::Entity::find()
-                    .select_only()
-                    .column(crate::entities::ai_chat_turns::Column::Id)
-                    .filter(crate::entities::ai_chat_turns::Column::ChatAgentId.is_in(peers))
-                    .into_tuple()
-                    .all(&tx)
-                    .await?,
-            )
-        }
-        None => None,
-    };
-    let mut earlier = turns::Entity::find()
-        .filter(turns::Column::ConversationId.eq(c.id))
-        .filter(turns::Column::Id.ne(row.id));
-    if let Some(ids) = same_agent {
-        earlier = earlier.filter(turns::Column::Id.is_in(ids));
-    }
-    if earlier
-        .filter(
-            sea_orm::Condition::any()
-                .add(turns::Column::State.is_in(["running", "stopping"]))
-                .add(
-                    sea_orm::Condition::all()
-                        .add(turns::Column::State.is_in([
-                            "queued",
-                            "waiting",
-                            super::retries::WAITING,
-                        ]))
-                        .add(turns::Column::Id.lt(row.id)),
-                ),
-        )
-        .count(&tx)
-        .await?
-        > 0
-    {
+    if preceding_turn(&tx, &row).await? {
         return Ok(None);
     }
     let execution = match groups::execution(&tx, &row, c.clone()).await {

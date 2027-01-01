@@ -3140,6 +3140,67 @@ async fn outsiders_cannot_add_and_only_sponsor_or_owner_removes_room_agents() {
 }
 
 #[tokio::test]
+async fn group_retry_supersession_follows_sender_when_turns_share_a_sponsor() {
+    use crate::entities::{ai_chat_agents as room_agents, ai_chat_turns as links};
+
+    let (_dir, s, room, owner, member) = sponsored_room().await;
+    let agent = room_agents::Entity::find()
+        .filter(room_agents::Column::ConversationId.eq(room))
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    for (sender, client_id) in [
+        (owner.clone(), "owner-first"),
+        (member.clone(), "member-first"),
+    ] {
+        groups::send_message(
+            State(s.clone()),
+            sender,
+            Path(("1".into(), room)),
+            message(
+                json!({"prompt":client_id,"client_id":client_id,"agents":[Id::from(agent.id)]}),
+            ),
+        )
+        .await
+        .unwrap();
+    }
+    let parked = links::Entity::find()
+        .filter(links::Column::ChatAgentId.eq(agent.id))
+        .order_by_asc(links::Column::Id)
+        .all(&s.db)
+        .await
+        .unwrap();
+    assert_eq!(parked.len(), 2);
+    let load = |id| turns::Entity::find_by_id(id).one(&s.db);
+    for link in &parked {
+        let turn = load(link.id).await.unwrap().unwrap();
+        assert_eq!(turn.owner_id, agent.added_by);
+        let mut turn = turn.into_active_model();
+        turn.state = sea_orm::Set(super::retries::WAITING.into());
+        turn.update(&s.db).await.unwrap();
+    }
+    groups::send_message(
+        State(s.clone()),
+        member,
+        Path(("1".into(), room)),
+        message(
+            json!({"prompt":"follow-up","client_id":"member-next","agents":[Id::from(agent.id)]}),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        load(parked[0].id).await.unwrap().unwrap().state,
+        super::retries::WAITING
+    );
+    assert_eq!(
+        load(parked[1].id).await.unwrap().unwrap().state,
+        "cancelled"
+    );
+}
+
+#[tokio::test]
 async fn room_agents_run_as_their_sponsor_with_their_own_approval_mode() {
     use super::room_agents;
     use crate::entities::ai_chat_turns as links;
