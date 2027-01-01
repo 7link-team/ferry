@@ -11,6 +11,9 @@
  * FERRY_RUNNER_BINARY and FERRY_E2E_OUTPUT select the fixed binaries and lab.
  * --build-sha records the source revision declared by the artifact producer.
  * The report hashes the binaries used and identifies the harness separately.
+ * --enable-terminal-fixture enables terminal conversations only in the lab
+ * processes when using binaries built without the test feature. It does not
+ * add fault hooks to those binaries.
  * --real-approval verifies a genuine Bash menu that is already waiting when
  * the second send arrives. The measured `approval` case uses the fault hook.
  * Node change also needs NATS_SERVER_BINARY or nats-server on PATH.
@@ -62,6 +65,7 @@ async function smoke() {
     'android-device': { type: 'string' },
     'android-apk': { type: 'string' },
     'build-sha': { type: 'string' },
+    'enable-terminal-fixture': { type: 'boolean' },
     measure: { type: 'string' },
     case: { type: 'string', multiple: true },
   } });
@@ -101,7 +105,8 @@ async function smoke() {
   delete baseEnv.NO_COLOR;
   if (baseEnv.TERM === 'dumb') delete baseEnv.TERM;
   const logEnv = { ...baseEnv, RUST_LOG: 'ferry_server=info,ferry_runner=info' };
-  const report = { result: 'FAIL', checks: [] };
+  const terminalFixtureOptIn = android || Boolean(values['enable-terminal-fixture']);
+  const report = { result: 'FAIL', checks: [], terminalFixtureOptIn };
   const binaries = {
     'ferry-server': await realpath(builtBinary('ferry-server')),
     'ferry-runner': await realpath(builtBinary('ferry-runner')),
@@ -131,8 +136,7 @@ async function smoke() {
     }
     const log = await open(join(output, name + '.log'), mode);
     try {
-      // The Android smoke exercises the normal terminal API with release-style binaries.
-      const processEnv = android && name.startsWith('ferry-')
+      const processEnv = terminalFixtureOptIn && name.startsWith('ferry-')
         ? { ...env, FERRY_TERMINAL_CONVERSATIONS: 'true' } : env;
       const child = spawn(binary, args, {
         env: processEnv, cwd: root, windowsHide: true, stdio: ['ignore', log.fd, log.fd],
