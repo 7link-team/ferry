@@ -366,6 +366,10 @@ try {
   await current.stop();
   await mustCluster(current, ['leave']);
   await expectRows(replacementPrimary, acknowledgedRows);
+  // Membership and Raft can settle before the replacement's HTTPS entry reopens.
+  await replacement.working(120);
+  await until(async () => (await ready(replacement)).ready,
+    'the replacement entry is ready after retirement', 120);
   await expectAssets(replacement, acknowledgedFiles, cookies);
   passed('the original primary can be replaced after the new machine catches up');
 

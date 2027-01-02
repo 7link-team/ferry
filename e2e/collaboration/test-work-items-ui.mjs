@@ -95,8 +95,9 @@ try {
     await page.goto(view('board'));
     await page.locator('[data-card]').first().waitFor();
     await noPageScroll(page, `board ${width}`); await shot(page, `board-${width}`);
-    await page.goto(view('calendar'));
-    await page.locator('[data-item]').first().waitFor();
+    // The default week can begin in the previous month. Open the fixture's month.
+    await page.goto(view('calendar', `&range=custom&from=${t2.due_date}&to=${t2.due_date}`));
+    await page.locator(`[data-item="${t2.id}"]`).waitFor();
     await noPageScroll(page, `calendar ${width}`); await shot(page, `calendar-${width}`);
     await page.goto(view('list'));
     await page.getByText('实现看板拖拽与排序').first().waitFor();
@@ -194,7 +195,8 @@ try {
   await subs.getByText('还没有拆解子项').waitFor();
   await subs.getByRole('button', { name: '任务', exact: true }).click();
   await page.locator('[data-work-item-drawer] h2, [data-work-item-drawer] [role="heading"]').filter({ hasText: '新建任务' }).first().waitFor();
-  assert.equal(await page.locator('#wi-parent').inputValue(), t1.id);
+  // The drawer can mount before the selected parent's option has been fetched.
+  await wait(async () => (await page.locator('#wi-parent').inputValue()) === t1.id, 40);
   await page.locator('#wi-title').fill('拆出的子任务');
   await page.locator('#wi-collaborators').selectOption({ index: 1 });
   await page.locator('[data-collaborators] li').first().waitFor();
