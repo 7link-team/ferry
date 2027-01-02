@@ -150,6 +150,21 @@ final class ClientAcceptanceTests: XCTestCase {
             XCTAssertTrue(delete.isHittable, "The native Delete key must remain tappable")
             delete.press(forDuration: 3)
         }
+        // A hosted simulator can stop repeating Delete with a short prefix still
+        // in the field. Finish with actual key taps and verify each tap makes progress.
+        let tail = address.value as? String ?? ""
+        for _ in 0..<tail.count {
+            let before = address.value as? String ?? ""
+            if before.isEmpty || before == "https://" { break }
+            XCTAssertTrue(delete.isHittable, "The native Delete key must remain tappable")
+            delete.tap()
+            let progress = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@", before), object: address)
+            XCTAssertEqual(XCTWaiter.wait(for: [progress], timeout: 3), .completed,
+                           "Tapping the native Delete key did not change the remaining address")
+            let after = address.value as? String ?? ""
+            XCTAssertTrue(after == "https://" || (before.hasPrefix(after) && after.count < before.count),
+                          "The native Delete key did not shorten the remaining address")
+        }
         let cleared = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "value == %@ OR value == %@", "", "https://"),
             object: address
