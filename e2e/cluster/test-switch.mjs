@@ -109,20 +109,28 @@ async function upload(machine, assets, name, cookies) {
   return { path: `${assets}/${json.asset.slice(7)}`, digest: hash(bytes), name, uploadedTo: machine.name };
 }
 
-async function expectAssets(machine, files, cookies) {
-  for (const { path, digest, name, uploadedTo } of files) {
+async function expectAssets(machine, files, cookies, inspectFailure) {
+  for (const file of files) {
+    const { path, digest, name, uploadedTo } = file;
     try {
       const { bytes } = await machine.ok('GET', path, undefined, cookies);
       assert.equal(hash(bytes), digest, `${path} has the acknowledged bytes`);
     } catch (cause) {
+      if (inspectFailure) {
+        try {
+          await inspectFailure(file);
+        } catch (error) {
+          console.error(`${machine.name}: asset diagnostics failed: ${error.message}`);
+        }
+      }
       throw new Error(`File ${name} acknowledged by ${uploadedTo} is unreadable from ${machine.name}`, { cause });
     }
   }
 }
 
-function recoveryFileInventory(machine, database, workspace, files) {
+function recoveryFileInventory(machine, database, workspace, files, catalogue = machine) {
   assert.match(String(workspace), /^\d+$/);
-  const objects = readDatabase(machine, database, `
+  const objects = readDatabase(catalogue, database, `
     SELECT id, convert_from(object_key, 'UTF8'), sha256 FROM file_objects
     WHERE state = 'ready' AND head_key IS NOT NULL
       AND convert_from(object_key, 'UTF8') LIKE 'assets/${workspace}/%'
@@ -172,9 +180,16 @@ async function runRecovery(machine, args, answer) {
   for (let retry = 0; ; retry++) {
     const result = await machine.cluster(args, answer);
     // This lock is acquired before selecting a copy or changing installation state.
-    if (retry === 4 || result.status !== 1 ||
+    if (result.status !== 1 ||
         !result.stderr.includes('Could not acquire upgrade-actions.lock') ||
         !result.stderr.includes('lock acquisition failed because the operation would block')) return result;
+    if (retry === 4) {
+      const locks = machine.exec('lslocks', '--noheadings', '--notruncate', '--output', 'PID,COMMAND,TYPE,MODE,PATH');
+      const matching = locks.stdout?.split('\n').filter(line => line.trimEnd().endsWith('/upgrade-actions.lock'));
+      console.error(`${machine.name}: recovery action lock snapshot: ${locks.status !== 0
+        ? `lslocks exited ${locks.status}` : matching?.join('\n') || 'no matching lock visible'}`);
+      return result;
+    }
     console.warn(`${machine.name}: recovery action lock busy, retrying (${retry + 1}/4)`);
     await sleep(500);
   }
@@ -370,7 +385,19 @@ try {
   await replacement.working(120);
   await until(async () => (await ready(replacement)).ready,
     'the replacement entry is ready after retirement', 120);
-  await expectAssets(replacement, acknowledgedFiles, cookies);
+  await expectAssets(replacement, acknowledgedFiles, cookies, async file => {
+    // Capture the serving process before the broader cluster dump scrolls past this request.
+    const logs = replacement.exec('docker', 'logs', '--since', '2m', 'ferry-cluster-ferry');
+    const failures = `${logs.stdout ?? ''}\n${logs.stderr ?? ''}`.split('\n')
+      .filter(line => /file storage (operation failed|unavailable)|cluster file operation failed/i.test(line));
+    console.error(`${replacement.name}: recent storage errors (docker logs status ${logs.status}):\n${failures.slice(-20).join('\n') || 'none'}`);
+    const database = await databaseOn(replacementPrimary, false);
+    assert(database, 'the primary database serves the file catalogue for diagnostics');
+    for (const machine of [replacement, replacementPrimary]) {
+      const [inventory] = recoveryFileInventory(machine, database, workspace, [file], replacementPrimary);
+      console.error(`${machine.name}: acknowledged asset ${file.name} has ${inventory.missing.length}/${inventory.objects.length} objects missing locally or failing their checksum`);
+    }
+  });
   passed('the original primary can be replaced after the new machine catches up');
 
   const third = [one, two, three].find(machine => machine !== current && machine !== replacementPrimary);
